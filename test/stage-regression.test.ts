@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { diffArea, pairElements } from '../src/domain/dom-diff.js';
 import { parseElementsData } from '../src/domain/elements.js';
+import { labelChange } from '../src/domain/classify.js';
+import { explainMoves } from '../src/domain/move-causes.js';
 
 // Real page structure from stage build mcp-e2e-changes (2 Dec 2026): a heading rename, a new banner above the card,
 // a 40px narrower sidebar, new price and time, and "Remember me" removed from the login form.
@@ -31,6 +33,24 @@ describe('stage account page', () => {
       ]),
     );
     expect(moved.some((c) => c.elementId.startsWith('/html/body/div/main/table/'))).toBe(false);
+  });
+
+  it('traces every move to the narrower sidebar and the inserted banner', () => {
+    const moved = diffArea(pairs, { x: 0, y: 0, width: 1280, height: 800 }, undefined, explainMoves(pairs)).changes.filter((c) => c.kind === 'moved');
+    const byId = new Map(moved.map((c) => [c.elementId, c]));
+    const causes = (id: string) => byId.get(id)?.causedBy?.map((c) => [c.kind, c.elementId]);
+
+    expect(causes('/html/body/div/main')).toEqual([['resized', '/html/body/div/aside']]);
+    expect(byId.get('/html/body/div/main')?.causedBy?.[0]).toMatchObject({ dw: -40 });
+    for (const id of ['/html/body/div/main/div[2]', '/html/body/div/main/table']) {
+      expect(causes(id)).toEqual(
+        expect.arrayContaining([
+          ['resized', '/html/body/div/aside'],
+          ['new', '/html/body/div/main/div[1]'],
+        ]),
+      );
+      expect(labelChange(byId.get(id)!)).toBe('knock_on');
+    }
   });
 
   it('finds the heading rename and the price and time changes', () => {

@@ -20,7 +20,7 @@ export interface ScreenshotPlanInput {
 }
 
 const PIXEL_GRID = 16;
-const LABEL_ORDER: ChangeLabel[] = ['bug_candidate', 'needs_verdict', 'dynamic_candidate', 'minor_drift'];
+const LABEL_ORDER: ChangeLabel[] = ['bug_candidate', 'needs_verdict', 'dynamic_candidate', 'minor_drift', 'knock_on'];
 
 // One group per distinct change: the same page change on every browser, viewport or page is reviewed once.
 export function planGroups(inputs: readonly ScreenshotPlanInput[], maxGroups: number): { groups: ReviewGroup[]; truncated: number } {
@@ -67,7 +67,8 @@ function addMember(
   const draft = byKey.get(key) ?? { kind, summary, labels: new Set<ChangeLabel>(), largestMovePx: 0, members: new Map<string, ReviewMember>() };
   for (const change of changes) {
     draft.labels.add(change.label);
-    draft.largestMovePx = Math.max(draft.largestMovePx, Math.abs(change.dx ?? 0), Math.abs(change.dy ?? 0));
+    // A move another change accounts for is judged through that change, not as a layout break of its own.
+    if (change.label !== 'knock_on') draft.largestMovePx = Math.max(draft.largestMovePx, Math.abs(change.dx ?? 0), Math.abs(change.dy ?? 0));
   }
   const member = draft.members.get(input.screenshot.id) ?? {
     screenshotId: input.screenshot.id,

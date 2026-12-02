@@ -7,6 +7,7 @@ import { toAreas } from '../domain/areas.js';
 import { buildLocation, diffBoxesKey, elementsKeyForImage } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
+import { explainMoves } from '../domain/move-causes.js';
 import { pad } from '../domain/geometry.js';
 import type { Area, AreaSide, Box, DiffBoxes, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
@@ -115,7 +116,8 @@ export class EvidenceService {
       for (const area of areas) byArea.set(area.id, null);
       return { available, byArea };
     }
-    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect) }));
+    const moves = explainMoves(pairs);
+    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect, undefined, moves) }));
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
     for (const { area, diff } of perArea) {
       const changes = diff.changes.filter((c) => owner.get(changeKey(c)) === area.id).map((c) => ({ ...c, label: labelChange(c) }));

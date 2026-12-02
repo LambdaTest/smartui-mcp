@@ -1,5 +1,6 @@
 import { depth, isAncestor, type PageElement } from './elements.js';
 import { areaOf, intersects, pad } from './geometry.js';
+import type { MoveCause, MoveExplanation } from './move-causes.js';
 import type { Box } from './types.js';
 
 export const CHANGE_KINDS = ['missing', 'new', 'text', 'moved', 'resized', 'style', 'state'] as const;
@@ -19,6 +20,9 @@ export interface ElementChange {
   dh?: number;
   styles?: { property: string; before: string; after: string }[];
   descendants?: number;
+  // For moves: the inserted, removed or resized elements that pushed this one, and whether they account for all of it.
+  causedBy?: MoveCause[];
+  knockOn?: boolean;
 }
 
 export interface AreaDomDiff {
@@ -94,20 +98,25 @@ function parentOf(elementId: string): string {
   return elementId.slice(0, elementId.lastIndexOf('/'));
 }
 
-export function diffArea(pairs: readonly ElementPair[], area: Box, options: DomDiffOptions = DEFAULT_DOM_DIFF_OPTIONS): AreaDomDiff {
+export function diffArea(
+  pairs: readonly ElementPair[],
+  area: Box,
+  options: DomDiffOptions = DEFAULT_DOM_DIFF_OPTIONS,
+  moves: ReadonlyMap<string, MoveExplanation> = new Map(),
+): AreaDomDiff {
   const window = pad(area, options.areaPadding);
   const candidates: ElementChange[] = [];
   for (const pair of pairs) {
     const inArea = (pair.current && intersects(pair.current.box, window)) || (pair.baseline && intersects(pair.baseline.box, window));
     if (!inArea) continue;
     const isWrapper = [pair.current, pair.baseline].some((e) => e && areaOf(e.box) > options.wrapperRatio * areaOf(area));
-    candidates.push(...changesFor(pair, isWrapper, options));
+    candidates.push(...changesFor(pair, isWrapper, options, moves));
   }
   const changes = collapse(candidates);
   return { changes: changes.slice(0, options.maxChanges), truncated: Math.max(0, changes.length - options.maxChanges) };
 }
 
-function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptions): ElementChange[] {
+function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptions, moves: ReadonlyMap<string, MoveExplanation>): ElementChange[] {
   const { baseline, current } = pair;
   if (baseline && !current) return [{ kind: 'missing', elementId: baseline.elementId, tag: baseline.tag, box: baseline.box, ...textIf('before', baseline.text) }];
   if (current && !baseline) return [{ kind: 'new', elementId: current.elementId, tag: current.tag, box: current.box, ...textIf('after', current.text) }];
@@ -118,7 +127,11 @@ function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptio
   if (baseline.text !== current.text) changes.push({ kind: 'text', ...base, before: baseline.text, after: current.text });
   const dx = round(current.box.x - baseline.box.x);
   const dy = round(current.box.y - baseline.box.y);
-  if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) changes.push({ kind: 'moved', ...base, dx, dy });
+  if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
+    const explanation = moves.get(current.elementId);
+    const cause = explanation && explanation.causes.length > 0 ? { causedBy: explanation.causes, knockOn: explanation.explained } : {};
+    changes.push({ kind: 'moved', ...base, dx, dy, ...cause });
+  }
   // A large block that moved is a real layout change; its size and styles are what churn on page wrappers.
   if (isWrapper) return changes;
 

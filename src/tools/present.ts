@@ -1,4 +1,5 @@
 import type { Area, Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { MoveCause } from '../domain/move-causes.js';
 import type { AreaDom, CropFile, LabelledChange } from '../services/evidence-service.js';
 
 // Tool output uses snake_case field names, like the hosted SmartUI MCP server.
@@ -58,8 +59,19 @@ export function presentChange(change: LabelledChange) {
     ...(change.after !== undefined ? { after: change.after } : {}),
     ...(change.dx !== undefined ? { dx: change.dx, dy: change.dy } : {}),
     ...(change.dw !== undefined ? { dw: change.dw, dh: change.dh } : {}),
+    ...(change.causedBy ? { caused_by: change.causedBy.map(presentCause) } : {}),
     ...(change.styles ? { styles: change.styles } : {}),
     ...(change.descendants ? { descendants: change.descendants } : {}),
+  };
+}
+
+function presentCause(cause: MoveCause) {
+  return {
+    kind: cause.kind,
+    element: cause.elementId,
+    tag: cause.tag,
+    ...(cause.text ? { text: cause.text } : {}),
+    ...(cause.dw !== undefined ? { dw: cause.dw, dh: cause.dh } : {}),
   };
 }
 

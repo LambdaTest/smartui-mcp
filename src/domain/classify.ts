@@ -1,6 +1,6 @@
 import type { ElementChange } from './dom-diff.js';
 
-export const CHANGE_LABELS = ['bug_candidate', 'dynamic_candidate', 'minor_drift', 'needs_verdict'] as const;
+export const CHANGE_LABELS = ['bug_candidate', 'dynamic_candidate', 'minor_drift', 'needs_verdict', 'knock_on'] as const;
 export type ChangeLabel = (typeof CHANGE_LABELS)[number];
 
 // Moves and size changes over this many pixels are visible layout breaks, the same bar Applitools' review uses.
@@ -9,6 +9,7 @@ export const DRIFT_LIMIT_PX = 3;
 export function labelChange(change: ElementChange): ChangeLabel {
   switch (change.kind) {
     case 'moved':
+      if (change.knockOn) return 'knock_on';
       return exceeds(change.dx, change.dy) ? 'bug_candidate' : 'minor_drift';
     case 'resized':
       return exceeds(change.dw, change.dh) ? 'bug_candidate' : 'minor_drift';
