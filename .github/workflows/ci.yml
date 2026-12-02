@@ -5,6 +5,10 @@ on:
     branches:
       - stage
       - prod
+  # Promote PRs are opened with the workflow token, which starts no workflows, so stage pushes are checked here.
+  push:
+    branches:
+      - stage
 
 jobs:
   check:
