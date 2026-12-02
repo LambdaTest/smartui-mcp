@@ -71,6 +71,16 @@ describe('smartui_get_dom_changes', () => {
     expect(ctx.cropper.regions[0]).toEqual({ x: 36, y: 36, width: 248, height: 158 });
   });
 
+  it('removes a review\'s crops when the review is reset', async () => {
+    const ctx = setup();
+    ctx.api.builds.set('b', build({ id: 'b' }));
+    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
+    await ctx.registry.call('smartui_get_change_evidence', REF);
+    expect(fs.existsSync(`${ctx.cropDir}/ss-1`)).toBe(true);
+    await ctx.registry.call('smartui_reset_review', { project_id: 'p', build_id: 'b' });
+    expect(fs.existsSync(`${ctx.cropDir}/ss-1`)).toBe(false);
+  });
+
   it('counts only the areas the page changes explain as seen', async () => {
     const ctx = setup();
     ctx.api.builds.set('b', build({ id: 'b' }));

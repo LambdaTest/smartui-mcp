@@ -3,6 +3,7 @@ import path from 'node:path';
 import { EVIDENCE } from '../constants/index.js';
 import { readDiffBoxes, readElements } from '../artefacts/readers.js';
 import type { ArtefactStore } from '../artefacts/artefact-store.js';
+import { safeSegment } from '../artefacts/file-names.js';
 import { toAreas } from '../domain/areas.js';
 import { buildLocation, diffBoxesKey, elementsKeyForImage } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
@@ -304,6 +305,3 @@ function selectAreas(areas: readonly Area[], ids: readonly string[] | undefined)
   return areas.filter((a) => ids.includes(a.id));
 }
 
-function safeSegment(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]/g, '_');
-}

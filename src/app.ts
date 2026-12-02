@@ -13,6 +13,7 @@ import type { ToolDefinition } from './mcp/tool.js';
 import { FileReviewStore } from './review/review-store.js';
 import { ActionsService } from './services/actions-service.js';
 import { EvidenceService } from './services/evidence-service.js';
+import { LocalFilesService } from './services/local-files.js';
 import { ReviewService } from './services/review-service.js';
 import { DesSmartUIApi, type SmartUIApi } from './smartui/smartui-api.js';
 import { allTools } from './tools/index.js';
@@ -57,8 +58,13 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
     differ: overrides.differ ?? new SharpPixelDiffer(),
     cropDir: path.join(envHome, 'crops'),
   });
-  const review = new ReviewService({ api, evidence, store: new FileReviewStore(path.join(envHome, 'reviews')) });
+  const files = new LocalFilesService({ cropDir: path.join(envHome, 'crops'), reviewDir: path.join(envHome, 'reviews'), cacheDir: path.join(envHome, 'cache') });
+  files.prune().then(
+    (report) => log.debug('local files pruned', { ...report, keptReviews: report.keptReviews.length }),
+    (error: unknown) => log.warn('local file prune failed', { error: String(error) }),
+  );
+  const review = new ReviewService({ api, evidence, files, store: new FileReviewStore(path.join(envHome, 'reviews')) });
   const actions = new ActionsService({ api, evidence, approver: () => requireCredentials(config).username });
-  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, log });
+  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, files, log });
   return { server: createMcpServer(registry, version, config.inlineImages, log), registry, log };
 }

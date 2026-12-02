@@ -10,6 +10,7 @@ import type { ToolResult } from '../../src/mcp/results.js';
 import type { ToolContext } from '../../src/mcp/tool.js';
 import { FileReviewStore } from '../../src/review/review-store.js';
 import { ActionsService } from '../../src/services/actions-service.js';
+import { LocalFilesService } from '../../src/services/local-files.js';
 import { EvidenceService, type EvidenceBudget } from '../../src/services/evidence-service.js';
 import { ReviewService } from '../../src/services/review-service.js';
 import { allTools } from '../../src/tools/index.js';
@@ -57,6 +58,7 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     api,
     evidence,
     store: new FileReviewStore(reviewDir),
+    files: { removeCrops: (ids) => new LocalFilesService({ cropDir, reviewDir, cacheDir: '' }).removeCrops(ids) },
     now: () => new Date('2026-12-02T10:00:00Z'),
     ...(options.maxGroups ? { maxGroups: options.maxGroups } : {}),
   });
@@ -69,7 +71,8 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
       sleeps.push(ms);
     },
   });
-  const context: ToolContext = { api, evidence, review, actions, log: silentLogger };
+  const files = new LocalFilesService({ cropDir, reviewDir, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')) });
+  const context: ToolContext = { api, evidence, review, actions, files, log: silentLogger };
   return { api, cropper, differ, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context) };
 }
 

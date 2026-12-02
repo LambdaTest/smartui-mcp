@@ -6,6 +6,7 @@ import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
 import type { ReviewStore } from '../review/review-store.js';
 import { checkFinding, summarize, toFinding, type FindingInput, type ReviewSummary } from '../review/verdicts.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
+import { screenshotIdsOf, type LocalFilesService } from './local-files.js';
 import type { EvidenceService } from './evidence-service.js';
 
 export interface ReviewScope {
@@ -25,6 +26,8 @@ export interface ReviewServiceDeps {
   api: SmartUIApi;
   evidence: EvidenceService;
   store: ReviewStore;
+  // Removes a reset review's crops with it; left out in tests that do not touch files.
+  files?: Pick<LocalFilesService, 'removeCrops'>;
   now?: () => Date;
   maxGroups?: number;
 }
@@ -80,7 +83,12 @@ export class ReviewService {
   }
 
   async reset(projectId: string, buildId: string): Promise<boolean> {
-    return this.deps.store.withLock(projectId, buildId, () => this.deps.store.remove(projectId, buildId));
+    return this.deps.store.withLock(projectId, buildId, async () => {
+      const file = await this.deps.store.load(projectId, buildId).catch(() => null);
+      const removed = await this.deps.store.remove(projectId, buildId);
+      if (file) await this.deps.files?.removeCrops(screenshotIdsOf(file));
+      return removed;
+    });
   }
 
   private async requireFile(projectId: string, buildId: string): Promise<ReviewFile> {

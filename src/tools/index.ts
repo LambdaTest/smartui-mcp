@@ -1,3 +1,4 @@
+import { cleanLocalFiles } from './local-files-tool.js';
 import { addRegion, approveScreenshots, proposeRegions, createProject, getAIDiff, getScreenshotRegions, moveToBaseline, rejectScreenshots, removeRegion, runAIDiff } from './action-tools.js';
 import type { ToolDefinition } from '../mcp/tool.js';
 import { getBuild } from './get-build.js';
@@ -21,6 +22,7 @@ export const allTools: readonly ToolDefinition[] = [
   submitReviewFinding,
   finishReview,
   resetReview,
+  cleanLocalFiles,
   approveScreenshots,
   rejectScreenshots,
   moveToBaseline,
