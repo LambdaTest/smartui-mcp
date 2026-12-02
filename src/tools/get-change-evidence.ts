@@ -20,7 +20,7 @@ export const getChangeEvidence = defineTool({
     })
     .strict(),
   hints: READ_ONLY,
-  async run(input, { evidence }) {
+  async run(input, { evidence, review }) {
     const page = await evidence.evidence({
       projectId: input.project_id,
       buildId: input.build_id,
@@ -28,6 +28,8 @@ export const getChangeEvidence = defineTool({
       cropsForExplained: input.crops_for_explained,
       ...(input.area_ids ? { areaIds: input.area_ids } : {}),
     });
+    // An open review of this build counts these areas as seen, which its evidence check requires.
+    await review.recordEvidence(input.project_id, input.build_id, input.screenshot_id, page.areas.map((a) => a.area.id));
     const cropped = page.areas.filter((a) => a.crops).length;
     const more = page.remainingAreaIds.length > 0 ? ` ${page.remainingAreaIds.length} more area(s) in the next call.` : '';
     return {

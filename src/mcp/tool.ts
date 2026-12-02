@@ -1,6 +1,7 @@
 import type { z } from 'zod/v4';
 import type { Logger } from '../logging/logger.js';
 import type { EvidenceService } from '../services/evidence-service.js';
+import type { ReviewService } from '../services/review-service.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
 
 export interface ToolHints {
@@ -13,6 +14,7 @@ export interface ToolHints {
 export interface ToolContext {
   api: SmartUIApi;
   evidence: EvidenceService;
+  review: ReviewService;
   log: Logger;
 }
 

@@ -9,7 +9,9 @@ import { createLogger, type Logger } from './logging/logger.js';
 import { ToolRegistry } from './mcp/registry.js';
 import { createMcpServer } from './mcp/server.js';
 import type { ToolDefinition } from './mcp/tool.js';
+import { FileReviewStore } from './review/review-store.js';
 import { EvidenceService } from './services/evidence-service.js';
+import { ReviewService } from './services/review-service.js';
 import { DesSmartUIApi, type SmartUIApi } from './smartui/smartui-api.js';
 import { allTools } from './tools/index.js';
 
@@ -51,6 +53,7 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
     cropper: overrides.cropper ?? new SharpCropper(),
     cropDir: path.join(envHome, 'crops'),
   });
-  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, log });
+  const review = new ReviewService({ api, evidence, store: new FileReviewStore(path.join(envHome, 'reviews')) });
+  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, log });
   return { server: createMcpServer(registry, version), registry, log };
 }

@@ -7,7 +7,9 @@ import { silentLogger } from '../../src/logging/logger.js';
 import { ToolRegistry } from '../../src/mcp/registry.js';
 import type { ToolResult } from '../../src/mcp/results.js';
 import type { ToolContext } from '../../src/mcp/tool.js';
+import { FileReviewStore } from '../../src/review/review-store.js';
 import { EvidenceService, type EvidenceBudget } from '../../src/services/evidence-service.js';
+import { ReviewService } from '../../src/services/review-service.js';
 import { allTools } from '../../src/tools/index.js';
 import { FakeSmartUIApi } from './fake-api.js';
 
@@ -20,7 +22,7 @@ export class FakeCropper implements ImageCropper {
   }
 }
 
-export function testContext(options: { budget?: Partial<EvidenceBudget> } = {}) {
+export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number } = {}) {
   const api = new FakeSmartUIApi();
   const cropper = new FakeCropper();
   const cropDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-crops-'));
@@ -31,8 +33,16 @@ export function testContext(options: { budget?: Partial<EvidenceBudget> } = {}) 
     cropDir,
     ...(options.budget ? { budget: options.budget } : {}),
   });
-  const context: ToolContext = { api, evidence, log: silentLogger };
-  return { api, cropper, cropDir, evidence, context, registry: new ToolRegistry(allTools, context) };
+  const reviewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-reviews-'));
+  const review = new ReviewService({
+    api,
+    evidence,
+    store: new FileReviewStore(reviewDir),
+    now: () => new Date('2026-12-02T10:00:00Z'),
+    ...(options.maxGroups ? { maxGroups: options.maxGroups } : {}),
+  });
+  const context: ToolContext = { api, evidence, review, log: silentLogger };
+  return { api, cropper, cropDir, reviewDir, evidence, review, context, registry: new ToolRegistry(allTools, context) };
 }
 
 export function text(result: ToolResult): string {

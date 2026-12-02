@@ -6,6 +6,7 @@ import { getDiffAreas } from './get-diff-areas.js';
 import { getDomChanges } from './get-dom-changes.js';
 import { listProjects } from './list-projects.js';
 import { listScreenshots } from './list-screenshots.js';
+import { finishReview, getReviewNext, resetReview, submitReviewFinding } from './review-tools.js';
 
 export const allTools: readonly ToolDefinition[] = [
   listProjects,
@@ -15,4 +16,8 @@ export const allTools: readonly ToolDefinition[] = [
   getDomChanges,
   getChangeEvidence,
   getCrops,
+  getReviewNext,
+  submitReviewFinding,
+  finishReview,
+  resetReview,
 ];

@@ -48,8 +48,12 @@ The server also reads a `.env` file in the folder the client starts it from. Val
 | `smartui_get_dom_changes` | Page elements that changed inside each area (missing, new, text, moved, resized, restyled), each labelled bug_candidate, dynamic_candidate, minor_drift or needs_verdict. Text only |
 | `smartui_get_change_evidence` | Page changes per area, plus baseline, current and diff crops for areas the page changes do not explain. Paged by size |
 | `smartui_get_crops` | Baseline, current and diff crops of an area or any rectangle, at full resolution |
+| `smartui_get_review_next` | Starts or resumes a guided build review: the next change group, grouped across browsers, viewports and pages, worst first |
+| `smartui_submit_review_finding` | Records bug, expected (with a cited reason) or dynamic for a group; refused until its evidence was fetched |
+| `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the proposed approvals, rejections and regions |
+| `smartui_reset_review` | Deletes the saved review of a build |
 
-Every tool sets all four MCP hints (read-only, destructive, idempotent, open-world). All tools above are read-only.
+Every tool sets all four MCP hints (read-only, destructive, idempotent, open-world). The review tools write a local review file (`SMARTUI_MCP_HOME/<env>/reviews`), so they are not marked read-only; none of them changes anything in SmartUI.
 
 Crops come back as image blocks and are also saved under `SMARTUI_MCP_HOME/<env>/crops`, for clients that do not show images. Downloaded files are cached under `SMARTUI_MCP_HOME/<env>/cache` (owner-only permissions, at most 1 GB, files older than 7 days removed).
 
@@ -72,7 +76,8 @@ Run the built server against stage from a client config with `"command": "node",
 | `src/smartui` | SmartUI API client, response schemas and mapping to domain types |
 | `src/artefacts` | Disk cache for downloaded artefacts and readers for diff boxes and page structure |
 | `src/imaging` | Cropping with sharp |
-| `src/services` | Evidence: areas, page changes, crops and size-based paging |
+| `src/review` | Review model, grouping, verdict rules and the file-backed review store |
+| `src/services` | Evidence (areas, page changes, crops, size-based paging) and the review flow |
 | `src/domain` | Pure logic with no I/O: areas, page structure, DOM diff, change labels, artefact paths, paging |
 | `src/mcp` | Tool definition, registry, input schemas and the MCP server |
 | `src/tools` | One file per tool |

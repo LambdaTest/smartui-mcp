@@ -44,6 +44,11 @@ export const EVIDENCE = {
   MAX_CROP_EDGE_PX: 1024,
 } as const;
 
+// Past this many distinct changes a build is too broken to review change by change; the rest goes to a person.
+export const REVIEW = {
+  MAX_GROUPS: 60,
+} as const;
+
 // Diff boxes closer than this are one change to a reader, so they become one area.
 export const AREA_MERGE_GAP_PX = 24;
 
