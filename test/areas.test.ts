@@ -13,11 +13,12 @@ describe('toAreas', () => {
         { x: 160, y: 100, width: 40, height: 20 },
         { x: 600, y: 500, width: 10, height: 10 },
       ],
+      [],
       24,
     );
     expect(areas).toEqual([
-      { id: 'a1', rect: { x: 100, y: 100, width: 100, height: 20 }, boxes: expect.any(Array) },
-      { id: 'a2', rect: { x: 600, y: 500, width: 10, height: 10 }, boxes: expect.any(Array) },
+      { id: 'a1', rect: { x: 100, y: 100, width: 100, height: 20 }, boxes: expect.any(Array), side: 'current' },
+      { id: 'a2', rect: { x: 600, y: 500, width: 10, height: 10 }, boxes: expect.any(Array), side: 'current' },
     ]);
     expect(areas[0]?.boxes).toHaveLength(2);
   });
@@ -29,6 +30,7 @@ describe('toAreas', () => {
         { x: 30, y: 0, width: 10, height: 10 },
         { x: 60, y: 0, width: 10, height: 10 },
       ],
+      [],
       24,
     );
     expect(areas).toHaveLength(1);
@@ -56,6 +58,18 @@ describe('toAreas', () => {
       { x: 80, y: 460, width: 241, height: 201 },
     ]);
     expect(areas.map((a) => a.rect.x)).toEqual([82, 440, 800, 80]);
+  });
+
+  it('adds baseline-only areas for content that was only removed, but not where the current side already has one', () => {
+    const areas = toAreas([{ x: 100, y: 100, width: 50, height: 20 }], [
+      { x: 110, y: 105, width: 20, height: 10 },
+      { x: 486, y: 294, width: 10, height: 1 },
+      { x: 507, y: 295, width: 77, height: 12 },
+    ]);
+    expect(areas.map((a) => [a.id, a.side, a.rect])).toEqual([
+      ['a1', 'current', { x: 100, y: 100, width: 50, height: 20 }],
+      ['a2', 'baseline', { x: 486, y: 294, width: 98, height: 13 }],
+    ]);
   });
 
   it('drops empty boxes', () => {

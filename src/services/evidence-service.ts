@@ -8,7 +8,7 @@ import { buildLocation, diffBoxesKey, elementsKeyForImage } from '../domain/arte
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
 import { pad } from '../domain/geometry.js';
-import type { Area, Box, DiffBoxes, Screenshot } from '../domain/types.js';
+import type { Area, AreaSide, Box, DiffBoxes, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
 import type { ImageCropper } from '../imaging/cropper.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
@@ -100,7 +100,7 @@ export class EvidenceService {
 
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[] }> {
     const boxes = await this.diffBoxes(screenshot);
-    return { boxes, areas: toAreas(boxes?.current ?? []) };
+    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []) };
   }
 
   async domChanges(screenshot: Screenshot, areas: readonly Area[]) {
@@ -111,13 +111,15 @@ export class EvidenceService {
     const available = { baseline: baseline !== null, current: current !== null };
     const pairs: ElementPair[] | null = baseline && current ? pairElements(baseline.elements, current.elements) : null;
     const byArea = new Map<string, AreaDom | null>();
-    for (const area of areas) {
-      if (!pairs) {
-        byArea.set(area.id, null);
-        continue;
-      }
-      const diff = diffArea(pairs, area.rect);
-      byArea.set(area.id, { changes: diff.changes.map((c) => ({ ...c, label: labelChange(c) })), truncated: diff.truncated });
+    if (!pairs) {
+      for (const area of areas) byArea.set(area.id, null);
+      return { available, byArea };
+    }
+    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect) }));
+    const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
+    for (const { area, diff } of perArea) {
+      const changes = diff.changes.filter((c) => owner.get(changeKey(c)) === area.id).map((c) => ({ ...c, label: labelChange(c) }));
+      byArea.set(area.id, { changes, truncated: diff.truncated });
     }
     return { available, byArea };
   }
@@ -127,7 +129,7 @@ export class EvidenceService {
     const { areas } = await this.areas(screenshot);
     const selected = selectAreas(areas, request.areaIds);
     const dom = await this.domChanges(screenshot, selected);
-    const images = await this.sourceImages(screenshot);
+    const imagesFor = this.imagesBySide(screenshot);
 
     const page: AreaEvidence[] = [];
     const pageImages: CropImage[] = [];
@@ -136,7 +138,8 @@ export class EvidenceService {
       const areaDom = dom.byArea.get(area.id) ?? null;
       const explained = (areaDom?.changes.length ?? 0) > 0;
       const wantsCrops = !explained || request.cropsForExplained === true;
-      const cropCount = wantsCrops ? CROP_ROLES.filter((role) => images[role]).length : 0;
+      const images = wantsCrops ? await imagesFor(area.side) : {};
+      const cropCount = CROP_ROLES.filter((role) => images[role]).length;
       const size = JSON.stringify({ area, areaDom }).length;
       const fits = textUsed + size <= this.budget.textChars && pageImages.length + cropCount <= this.budget.images;
       if (page.length > 0 && !fits) break;
@@ -155,19 +158,28 @@ export class EvidenceService {
     };
   }
 
-  async crops(ref: ScreenshotRef, region: Box, name: string): Promise<{ screenshot: Screenshot; crops: CropFile[]; images: CropImage[] }> {
-    const screenshot = await this.findScreenshot(ref);
+  async crops(screenshot: Screenshot, area: Area): Promise<{ crops: CropFile[]; images: CropImage[] }> {
     const images: CropImage[] = [];
-    const area: Area = { id: name, rect: region, boxes: [region] };
-    const crops = await this.cropArea(screenshot, area, await this.sourceImages(screenshot), images);
-    return { screenshot, crops, images };
+    const crops = await this.cropArea(screenshot, area, await this.sourceImages(screenshot, area.side), images);
+    return { crops, images };
   }
 
-  private async sourceImages(screenshot: Screenshot): Promise<Partial<Record<CropRole, Buffer>>> {
+  private imagesBySide(screenshot: Screenshot): (side: AreaSide) => Promise<Partial<Record<CropRole, Buffer>>> {
+    const loaded = new Map<AreaSide, Promise<Partial<Record<CropRole, Buffer>>>>();
+    return (side) => {
+      const existing = loaded.get(side);
+      if (existing) return existing;
+      const images = this.sourceImages(screenshot, side);
+      loaded.set(side, images);
+      return images;
+    };
+  }
+
+  private async sourceImages(screenshot: Screenshot, side: AreaSide): Promise<Partial<Record<CropRole, Buffer>>> {
     const keys: Record<CropRole, string | null> = {
       baseline: screenshot.artefacts.baseline,
       current: screenshot.artefacts.current,
-      diff: screenshot.artefacts.diff,
+      diff: side === 'baseline' ? (screenshot.artefacts.baselineDiff ?? screenshot.artefacts.diff) : screenshot.artefacts.diff,
     };
     const entries = await Promise.all(
       CROP_ROLES.map(async (role) => [role, keys[role] ? await this.deps.artefacts.get(keys[role]) : null] as const),
@@ -187,7 +199,7 @@ export class EvidenceService {
     for (const role of CROP_ROLES) {
       const image = images[role];
       if (!image) continue;
-      // Diff boxes are in current-screenshot pixels; the baseline is cut at the same place.
+      // Both screenshots are cut at the same place; for a baseline-side area the diff image is the baseline one.
       const crop = await this.deps.cropper.crop(image, pad(area.rect, EVIDENCE.CROP_PADDING_PX));
       if (!crop) continue;
       const file = path.join(dir, `${safeSegment(area.id)}-${role}.png`);
@@ -197,6 +209,28 @@ export class EvidenceService {
     }
     return files;
   }
+}
+
+// A change near two areas is reported once, in the area its element overlaps most.
+function ownerAreas(entries: readonly { area: Area; change: ElementChange }[]): Map<string, string> {
+  const best = new Map<string, { areaId: string; overlap: number }>();
+  for (const { area, change } of entries) {
+    const key = changeKey(change);
+    const overlap = overlapArea(change.box, area.rect);
+    const current = best.get(key);
+    if (!current || overlap > current.overlap) best.set(key, { areaId: area.id, overlap });
+  }
+  return new Map([...best].map(([key, value]) => [key, value.areaId]));
+}
+
+function changeKey(change: ElementChange): string {
+  return `${change.kind}|${change.elementId}`;
+}
+
+function overlapArea(a: Box, b: Box): number {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > 0 && height > 0 ? width * height : 0;
 }
 
 function selectAreas(areas: readonly Area[], ids: readonly string[] | undefined): Area[] {

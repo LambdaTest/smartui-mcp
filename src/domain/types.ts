@@ -61,8 +61,12 @@ export interface DiffBoxes {
   current: Box[];
 }
 
+// Most areas come from the current screenshot's diff boxes; content that was only removed shows up on the baseline side alone.
+export type AreaSide = 'current' | 'baseline';
+
 export interface Area {
   id: string;
   rect: Box;
   boxes: Box[];
+  side: AreaSide;
 }

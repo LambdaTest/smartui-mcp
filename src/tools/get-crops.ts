@@ -1,8 +1,14 @@
 import { z } from 'zod/v4';
+import type { Area } from '../domain/types.js';
 import { InvalidInputError, NotFoundError } from '../errors.js';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { buildId, projectId, screenshotId } from './inputs.js';
 import { presentCrop, presentScreenshot } from './present.js';
+
+function rectangleArea(input: { x?: number; y?: number; width?: number; height?: number }): Area {
+  const rect = { x: input.x ?? 0, y: input.y ?? 0, width: input.width ?? 0, height: input.height ?? 0 };
+  return { id: `r${rect.x}-${rect.y}-${rect.width}x${rect.height}`, rect, boxes: [rect], side: 'current' };
+}
 
 const coordinate = (what: string) => z.number().int().min(0).max(100_000).optional().describe(what);
 
@@ -33,18 +39,12 @@ export const getCrops = defineTool({
     if (hasRect === Boolean(input.area_id) || (!hasRect && rect.some((v) => v !== undefined))) {
       throw new InvalidInputError('Give either area_id, or all of x, y, width and height.');
     }
-    let region = { x: input.x ?? 0, y: input.y ?? 0, width: input.width ?? 0, height: input.height ?? 0 };
-    let name = `r${region.x}-${region.y}-${region.width}x${region.height}`;
-    if (input.area_id) {
-      const screenshot = await evidence.findScreenshot(ref);
-      const area = (await evidence.areas(screenshot)).areas.find((a) => a.id === input.area_id);
-      if (!area) throw new NotFoundError(`Area ${input.area_id} does not exist for this screenshot.`, 'Use smartui_get_diff_areas to list area ids.');
-      region = area.rect;
-      name = area.id;
-    }
-    const { screenshot, crops, images } = await evidence.crops(ref, region, name);
+    const screenshot = await evidence.findScreenshot(ref);
+    const area = input.area_id ? (await evidence.areas(screenshot)).areas.find((a) => a.id === input.area_id) : rectangleArea(input);
+    if (!area) throw new NotFoundError(`Area ${input.area_id} does not exist for this screenshot.`, 'Use smartui_get_diff_areas to list area ids.');
+    const { crops, images } = await evidence.crops(screenshot, area);
     return {
-      summary: `${screenshot.name}: ${crops.length} crop(s) of ${name}.`,
+      summary: `${screenshot.name}: ${crops.length} crop(s) of ${area.id}.`,
       data: { screenshot: presentScreenshot(screenshot), crops: crops.map(presentCrop) },
       images,
     };

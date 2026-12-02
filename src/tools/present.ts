@@ -44,7 +44,7 @@ export function presentScreenshot(screenshot: Screenshot) {
 }
 
 export function presentArea(area: Area) {
-  return { area_id: area.id, rect: area.rect, box_count: area.boxes.length };
+  return { area_id: area.id, rect: area.rect, side: area.side, box_count: area.boxes.length };
 }
 
 export function presentChange(change: LabelledChange) {
@@ -53,6 +53,7 @@ export function presentChange(change: LabelledChange) {
     label: change.label,
     element: change.elementId,
     tag: change.tag,
+    box: change.box,
     ...(change.before !== undefined ? { before: change.before } : {}),
     ...(change.after !== undefined ? { after: change.after } : {}),
     ...(change.dx !== undefined ? { dx: change.dx, dy: change.dy } : {}),

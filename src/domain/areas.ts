@@ -1,9 +1,14 @@
 import { AREA_MERGE_GAP_PX } from '../constants/index.js';
-import type { Area, Box } from './types.js';
+import type { Area, AreaSide, Box } from './types.js';
 
-export function toAreas(boxes: readonly Box[], gap: number = AREA_MERGE_GAP_PX): Area[] {
-  const groups = mergeNearby(boxes.filter(hasSize), gap).map((members) => ({ rect: boundingBox(members), boxes: members }));
-  return inReadingOrder(groups).map((area, index) => ({ id: `a${index + 1}`, ...area }));
+export function toAreas(current: readonly Box[], baseline: readonly Box[] = [], gap: number = AREA_MERGE_GAP_PX): Area[] {
+  const fromCurrent = groupsOf(current, gap, 'current');
+  const baselineOnly = groupsOf(baseline, gap, 'baseline').filter((group) => !fromCurrent.some((c) => isNear(c.rect, group.rect, gap)));
+  return inReadingOrder([...fromCurrent, ...baselineOnly]).map((area, index) => ({ id: `a${index + 1}`, ...area }));
+}
+
+function groupsOf(boxes: readonly Box[], gap: number, side: AreaSide) {
+  return mergeNearby(boxes.filter(hasSize), gap).map((members) => ({ rect: boundingBox(members), boxes: members, side }));
 }
 
 // Areas whose tops fall within the first area's upper half share a row, so a few pixels of offset do not reorder a row.

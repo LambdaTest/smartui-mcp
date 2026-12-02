@@ -9,6 +9,8 @@ export interface ElementChange {
   kind: ChangeKind;
   elementId: string;
   tag: string;
+  // Current box, or the baseline box for a missing element; used to place the change in one area.
+  box: Box;
   before?: string;
   after?: string;
   dx?: number;
@@ -27,7 +29,7 @@ export interface AreaDomDiff {
 export interface DomDiffOptions {
   maxChanges: number;
   areaPadding: number;
-  // Elements this many times larger than the area are page wrappers; their size and style changes are noise.
+  // Elements this many times larger than the area are page wrappers; their size, style and state changes are noise.
   wrapperRatio: number;
   maxStyleProperties: number;
 }
@@ -39,26 +41,57 @@ export interface ElementPair {
   current: PageElement | null;
 }
 
-// Pairs elements by XPath, then by HTML id, then by tag and text, so a node that moved in the tree still pairs.
+interface Unpaired {
+  pairs: ElementPair[];
+  baseline: PageElement[];
+  current: PageElement[];
+}
+
+// Inserting one node renumbers its later siblings in every XPath, so exact XPath alone reports false removals and additions.
+// Later passes pair what is left by HTML id, by tag and text, by being the parent of already-paired children, and by
+// XPath without sibling numbers.
 export function pairElements(baseline: readonly PageElement[], current: readonly PageElement[]): ElementPair[] {
-  const pairs: ElementPair[] = [];
-  const unmatchedCurrent = new Map(current.map((e) => [e.elementId, e]));
-  const unmatchedBaseline: PageElement[] = [];
-  for (const element of baseline) {
-    const match = unmatchedCurrent.get(element.elementId);
-    if (match) {
-      pairs.push({ baseline: element, current: match });
-      unmatchedCurrent.delete(element.elementId);
-    } else {
-      unmatchedBaseline.push(element);
+  let state = pairByKey([...baseline], [...current], (e) => e.elementId, { pairs: [] });
+  state = pairByKey(state.baseline, state.current, (e) => (e.attrId ? `${e.tag}#${e.attrId}` : null), state);
+  state = pairByKey(state.baseline, state.current, (e) => (e.text ? `${e.tag}|${e.text}` : null), state);
+  state = pairByParent(state);
+  state = pairByKey(state.baseline, state.current, (e) => `${e.tag}|${e.elementId.replace(/\[\d+\]/g, '')}`, state);
+  return [
+    ...state.pairs,
+    ...state.baseline.map((e) => ({ baseline: e, current: null })),
+    ...state.current.map((e) => ({ baseline: null, current: e })),
+  ];
+}
+
+function pairByParent(start: Unpaired): Unpaired {
+  let state = start;
+  for (let changed = true; changed; ) {
+    changed = false;
+    const counterpart = new Map(state.pairs.filter((p) => p.baseline && p.current).map((p) => [p.baseline!.elementId, p.current!.elementId]));
+    const currentById = new Map(state.current.map((e) => [e.elementId, e]));
+    const restBaseline: PageElement[] = [];
+    const paired = new Set<PageElement>();
+    for (const element of state.baseline) {
+      const parents = new Set(
+        [...counterpart].filter(([childId]) => parentOf(childId) === element.elementId).map(([, currentChildId]) => parentOf(currentChildId)),
+      );
+      const [onlyParent] = parents;
+      const match = parents.size === 1 && onlyParent ? currentById.get(onlyParent) : undefined;
+      if (match && match.tag === element.tag && !paired.has(match)) {
+        state.pairs.push({ baseline: element, current: match });
+        paired.add(match);
+        changed = true;
+      } else {
+        restBaseline.push(element);
+      }
     }
+    state = { pairs: state.pairs, baseline: restBaseline, current: state.current.filter((e) => !paired.has(e)) };
   }
-  const leftovers = pairByKey(unmatchedBaseline, [...unmatchedCurrent.values()], (e) => (e.attrId ? `${e.tag}#${e.attrId}` : null));
-  const lastPass = pairByKey(leftovers.baseline, leftovers.current, (e) => (e.text ? `${e.tag}|${e.text}` : null));
-  pairs.push(...leftovers.pairs, ...lastPass.pairs);
-  pairs.push(...lastPass.baseline.map((e) => ({ baseline: e, current: null })));
-  pairs.push(...lastPass.current.map((e) => ({ baseline: null, current: e })));
-  return pairs;
+  return state;
+}
+
+function parentOf(elementId: string): string {
+  return elementId.slice(0, elementId.lastIndexOf('/'));
 }
 
 export function diffArea(pairs: readonly ElementPair[], area: Box, options: DomDiffOptions = DEFAULT_DOM_DIFF_OPTIONS): AreaDomDiff {
@@ -76,17 +109,18 @@ export function diffArea(pairs: readonly ElementPair[], area: Box, options: DomD
 
 function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptions): ElementChange[] {
   const { baseline, current } = pair;
-  if (baseline && !current) return [{ kind: 'missing', elementId: baseline.elementId, tag: baseline.tag, ...textIf('before', baseline.text) }];
-  if (current && !baseline) return [{ kind: 'new', elementId: current.elementId, tag: current.tag, ...textIf('after', current.text) }];
+  if (baseline && !current) return [{ kind: 'missing', elementId: baseline.elementId, tag: baseline.tag, box: baseline.box, ...textIf('before', baseline.text) }];
+  if (current && !baseline) return [{ kind: 'new', elementId: current.elementId, tag: current.tag, box: current.box, ...textIf('after', current.text) }];
   if (!baseline || !current) return [];
 
-  const base = { elementId: current.elementId, tag: current.tag };
+  const base = { elementId: current.elementId, tag: current.tag, box: current.box };
   const changes: ElementChange[] = [];
   if (baseline.text !== current.text) changes.push({ kind: 'text', ...base, before: baseline.text, after: current.text });
   const dx = round(current.box.x - baseline.box.x);
   const dy = round(current.box.y - baseline.box.y);
   if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) changes.push({ kind: 'moved', ...base, dx, dy });
-  if (isWrapper) return changes.filter((c) => c.kind === 'text');
+  // A large block that moved is a real layout change; its size and styles are what churn on page wrappers.
+  if (isWrapper) return changes;
 
   const dw = round(current.box.width - baseline.box.width);
   const dh = round(current.box.height - baseline.box.height);
@@ -118,10 +152,15 @@ function sameEffect(ancestor: ElementChange, change: ElementChange): boolean {
   return false;
 }
 
-function pairByKey(baseline: readonly PageElement[], current: readonly PageElement[], key: (e: PageElement) => string | null) {
+function pairByKey(
+  baseline: readonly PageElement[],
+  current: readonly PageElement[],
+  key: (e: PageElement) => string | null,
+  state: { pairs: ElementPair[] },
+): Unpaired {
   const uniqueCurrent = uniqueBy(current, key);
   const uniqueBaseline = uniqueBy(baseline, key);
-  const pairs: ElementPair[] = [];
+  const pairs = state.pairs;
   const pairedCurrent = new Set<PageElement>();
   const restBaseline: PageElement[] = [];
   for (const element of baseline) {

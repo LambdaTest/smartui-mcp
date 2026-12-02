@@ -33,7 +33,10 @@ describe('smartui_get_dom_changes', () => {
     const { registry } = setup();
     const result = await registry.call('smartui_get_dom_changes', REF);
     expect(data(result).areas[0].dom.changes).toEqual([
-      { kind: 'text', label: 'needs_verdict', element: '/html/body/h1', tag: 'h1', before: 'Profile settings', after: 'Account settings' },
+      {
+        kind: 'text', label: 'needs_verdict', element: '/html/body/h1', tag: 'h1',
+        box: { x: 100, y: 100, width: 120, height: 30 }, before: 'Profile settings', after: 'Account settings',
+      },
     ]);
     expect(data(result).areas[1].dom.changes).toEqual([]);
     expect(text(result)).toContain('explain 1 of 2 area(s)');

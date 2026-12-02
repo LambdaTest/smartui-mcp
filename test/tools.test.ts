@@ -70,7 +70,10 @@ describe('smartui_get_diff_areas', () => {
       ],
     });
     const result = await registry.call('smartui_get_diff_areas', { project_id: 'p', build_id: 'b', screenshot_id: 'ss-1' });
-    expect(data(result).areas).toEqual([{ area_id: 'a1', rect: { x: 100, y: 100, width: 100, height: 20 }, box_count: 2 }]);
+    expect(data(result).areas).toEqual([
+      { area_id: 'a1', rect: { x: 1, y: 1, width: 5, height: 5 }, side: 'baseline', box_count: 1 },
+      { area_id: 'a2', rect: { x: 100, y: 100, width: 100, height: 20 }, side: 'current', box_count: 2 },
+    ]);
     expect(data(result).baseline_box_count).toBe(1);
   });
 

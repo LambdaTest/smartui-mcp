@@ -10,6 +10,8 @@ function el(elementId: string, box: [number, number, number, number], extra: Par
 }
 
 const AREA = { x: 100, y: 100, width: 200, height: 40 };
+const B = { x: 0, y: 0, width: 1, height: 1 };
+const plain = (changes: readonly { box: unknown }[]) => changes.map(({ box: _box, ...rest }) => rest);
 
 describe('parseElementsData', () => {
   it('reads the v1 envelope and moves boxes into screenshot pixels', () => {
@@ -63,7 +65,7 @@ describe('diffArea', () => {
       [el('/html/body/main', [100, 100, 200, 40], { text: 'Profile settings' }), el('/html/body/main/h1', [100, 100, 200, 40], { text: 'Profile settings' })],
       [el('/html/body/main', [100, 100, 200, 40], { text: 'Account settings' }), el('/html/body/main/h1', [100, 100, 200, 40], { text: 'Account settings' })],
     );
-    expect(diffArea(pairs, AREA).changes).toEqual([
+    expect(plain(diffArea(pairs, AREA).changes)).toEqual([
       { kind: 'text', elementId: '/html/body/main/h1', tag: 'h1', before: 'Profile settings', after: 'Account settings' },
     ]);
   });
@@ -74,12 +76,12 @@ describe('diffArea', () => {
       [el('/html/body/aside', [60, 100, 100, 40]), el('/html/body/aside/a', [70, 110, 20, 10])],
     );
     const { changes } = diffArea(pairs, AREA);
-    expect(changes).toEqual([{ kind: 'moved', elementId: '/html/body/aside', tag: 'aside', dx: -40, dy: 0, descendants: 1 }]);
+    expect(plain(changes)).toEqual([{ kind: 'moved', elementId: '/html/body/aside', tag: 'aside', dx: -40, dy: 0, descendants: 1 }]);
   });
 
   it('reports a removed subtree by its root', () => {
     const pairs = pairElements([el('/html/body/form/label', [110, 110, 80, 14], { text: 'Remember Me' }), el('/html/body/form/label/input', [110, 110, 14, 14])], []);
-    expect(diffArea(pairs, AREA).changes).toEqual([
+    expect(plain(diffArea(pairs, AREA).changes)).toEqual([
       { kind: 'missing', elementId: '/html/body/form/label', tag: 'label', before: 'Remember Me', descendants: 1 },
     ]);
   });
@@ -89,7 +91,7 @@ describe('diffArea', () => {
       [el('/html/body', [0, 0, 1600, 4000]), el('/html/body/footer', [0, 3000, 1600, 100], { text: 'a' })],
       [el('/html/body', [0, 0, 1600, 4100]), el('/html/body/footer', [0, 3100, 1600, 100], { text: 'b' })],
     );
-    expect(diffArea(pairs, AREA).changes).toEqual([]);
+    expect(plain(diffArea(pairs, AREA).changes)).toEqual([]);
   });
 
   it('caps the number of changes and counts the rest', () => {
@@ -102,21 +104,21 @@ describe('diffArea', () => {
 
   it('lists changed style properties', () => {
     const pairs = pairElements([el('/html/body/b', [110, 110, 20, 10], { styles: { color: 'red', 'font-size': '12px' } })], [el('/html/body/b', [110, 110, 20, 10], { styles: { color: 'blue', 'font-size': '12px' } })]);
-    expect(diffArea(pairs, AREA).changes).toEqual([{ kind: 'style', elementId: '/html/body/b', tag: 'b', styles: [{ property: 'color', before: 'red', after: 'blue' }] }]);
+    expect(plain(diffArea(pairs, AREA).changes)).toEqual([{ kind: 'style', elementId: '/html/body/b', tag: 'b', styles: [{ property: 'color', before: 'red', after: 'blue' }] }]);
   });
 });
 
 describe('labelChange', () => {
   it('flags moves and resizes over 3px', () => {
-    expect(labelChange({ kind: 'moved', elementId: '/a', tag: 'a', dx: 0, dy: 44 })).toBe('bug_candidate');
-    expect(labelChange({ kind: 'moved', elementId: '/a', tag: 'a', dx: 2, dy: -3 })).toBe('minor_drift');
-    expect(labelChange({ kind: 'resized', elementId: '/a', tag: 'a', dw: 0, dh: 4 })).toBe('bug_candidate');
+    expect(labelChange({ kind: 'moved', elementId: '/a', tag: 'a', box: B, dx: 0, dy: 44 })).toBe('bug_candidate');
+    expect(labelChange({ kind: 'moved', elementId: '/a', tag: 'a', box: B, dx: 2, dy: -3 })).toBe('minor_drift');
+    expect(labelChange({ kind: 'resized', elementId: '/a', tag: 'a', box: B, dw: 0, dh: 4 })).toBe('bug_candidate');
   });
 
   it('marks same-pattern text as dynamic and other text as needing a verdict', () => {
-    expect(labelChange({ kind: 'text', elementId: '/a', tag: 'a', before: '$350', after: '$870' })).toBe('dynamic_candidate');
-    expect(labelChange({ kind: 'text', elementId: '/a', tag: 'a', before: 'Profile', after: 'Account' })).toBe('needs_verdict');
-    expect(labelChange({ kind: 'missing', elementId: '/a', tag: 'a' })).toBe('needs_verdict');
+    expect(labelChange({ kind: 'text', elementId: '/a', tag: 'a', box: B, before: '$350', after: '$870' })).toBe('dynamic_candidate');
+    expect(labelChange({ kind: 'text', elementId: '/a', tag: 'a', box: B, before: 'Profile', after: 'Account' })).toBe('needs_verdict');
+    expect(labelChange({ kind: 'missing', elementId: '/a', tag: 'a', box: B })).toBe('needs_verdict');
   });
 
   it.each([
