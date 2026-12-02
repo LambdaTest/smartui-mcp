@@ -64,6 +64,13 @@ describe('smartui_get_dom_changes', () => {
     expect(seenAreas(ctx.reviewDir)).toEqual(['a1', 'a2']);
   });
 
+  it('crops with more room around the change when there is no page structure', async () => {
+    const ctx = setup();
+    ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
+    await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(ctx.cropper.regions[0]).toEqual({ x: 36, y: 36, width: 248, height: 158 });
+  });
+
   it('counts only the areas the page changes explain as seen', async () => {
     const ctx = setup();
     ctx.api.builds.set('b', build({ id: 'b' }));

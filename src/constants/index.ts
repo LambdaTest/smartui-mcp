@@ -46,6 +46,8 @@ export const EVIDENCE = {
   IMAGE_BUDGET: 21,
   MAX_IMAGE_BYTES: 512 * 1024,
   CROP_PADDING_PX: 16,
+  // Without page structure the crop is all the reader gets; diff boxes hug the changed glyphs, so it needs more around them.
+  NO_DOM_CROP_PADDING_PX: 64,
   MAX_CROP_EDGE_PX: 1024,
 } as const;
 

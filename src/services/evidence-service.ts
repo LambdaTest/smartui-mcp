@@ -191,7 +191,8 @@ export class EvidenceService {
       const fits = textUsed + size <= this.budget.textChars && pageImages.length + cropCount <= this.budget.images;
       if (page.length > 0 && !fits) break;
 
-      const crops = wantsCrops ? await this.cropArea(screenshot, area, images, pageImages) : null;
+      const padding = dom.available.baseline && dom.available.current ? EVIDENCE.CROP_PADDING_PX : EVIDENCE.NO_DOM_CROP_PADDING_PX;
+      const crops = wantsCrops ? await this.cropArea(screenshot, area, images, pageImages, padding) : null;
       page.push({ area, dom: areaDom, explained, crops });
       textUsed += size;
     }
@@ -252,6 +253,7 @@ export class EvidenceService {
     area: Area,
     images: Partial<Record<CropRole, Buffer>>,
     collected: CropImage[],
+    padding: number = EVIDENCE.CROP_PADDING_PX,
   ): Promise<CropFile[]> {
     const dir = path.join(this.deps.cropDir, safeSegment(screenshot.id));
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -260,7 +262,7 @@ export class EvidenceService {
       const image = images[role];
       if (!image) continue;
       // Both screenshots are cut at the same place; for a baseline-side area the diff image is the baseline one.
-      const crop = await this.deps.cropper.crop(image, pad(area.rect, EVIDENCE.CROP_PADDING_PX));
+      const crop = await this.deps.cropper.crop(image, pad(area.rect, padding));
       if (!crop) continue;
       const file = path.join(dir, `${safeSegment(area.id)}-${role}.png`);
       await fs.writeFile(file, crop.png, { mode: 0o600 });
