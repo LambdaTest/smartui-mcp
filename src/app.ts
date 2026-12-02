@@ -1,11 +1,15 @@
+import path from 'node:path';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CachedArtefactStore, type ArtefactStore } from './artefacts/artefact-store.js';
 import { requireCredentials, type Config } from './config/config.js';
 import { API_BASE_URL } from './constants/index.js';
 import { basicAuthorization, HttpClient } from './http/http-client.js';
+import { SharpCropper, type ImageCropper } from './imaging/cropper.js';
 import { createLogger, type Logger } from './logging/logger.js';
 import { ToolRegistry } from './mcp/registry.js';
 import { createMcpServer } from './mcp/server.js';
 import type { ToolDefinition } from './mcp/tool.js';
+import { EvidenceService } from './services/evidence-service.js';
 import { DesSmartUIApi, type SmartUIApi } from './smartui/smartui-api.js';
 import { allTools } from './tools/index.js';
 
@@ -17,6 +21,8 @@ export interface App {
 
 export interface AppOverrides {
   api?: SmartUIApi;
+  artefacts?: ArtefactStore;
+  cropper?: ImageCropper;
   tools?: readonly ToolDefinition[];
   log?: Logger;
   fetchImpl?: typeof fetch;
@@ -36,6 +42,15 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
     ...(overrides.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}),
   });
   const api = overrides.api ?? new DesSmartUIApi(http);
-  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, log });
+  // Cache and crops are split by environment so stage files never mix with prod ones.
+  const envHome = path.join(config.homeDir, config.environment);
+  const artefacts = overrides.artefacts ?? new CachedArtefactStore(api, { dir: path.join(envHome, 'cache'), log });
+  const evidence = new EvidenceService({
+    api,
+    artefacts,
+    cropper: overrides.cropper ?? new SharpCropper(),
+    cropDir: path.join(envHome, 'crops'),
+  });
+  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, log });
   return { server: createMcpServer(registry, version), registry, log };
 }

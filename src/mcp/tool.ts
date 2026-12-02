@@ -1,6 +1,7 @@
 import type { z } from 'zod/v4';
-import type { SmartUIApi } from '../smartui/smartui-api.js';
 import type { Logger } from '../logging/logger.js';
+import type { EvidenceService } from '../services/evidence-service.js';
+import type { SmartUIApi } from '../smartui/smartui-api.js';
 
 export interface ToolHints {
   readOnly: boolean;
@@ -11,12 +12,19 @@ export interface ToolHints {
 
 export interface ToolContext {
   api: SmartUIApi;
+  evidence: EvidenceService;
   log: Logger;
+}
+
+export interface ToolImage {
+  label: string;
+  png: Buffer;
 }
 
 export interface ToolOutput {
   summary: string;
   data: Record<string, unknown>;
+  images?: ToolImage[];
 }
 
 export interface ToolDefinition<Input extends z.ZodObject = z.ZodObject> {

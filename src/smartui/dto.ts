@@ -46,6 +46,7 @@ export const screenshotDto = z.object({
   baseline_image: str,
   compared_image: str,
   captured_diff: str,
+  baseline_diff: str,
 });
 
 export const buildScreenshotsDto = z.object({

@@ -7,7 +7,14 @@ export const projectId = id('project_id').describe('SmartUI project id, from sma
 export const buildId = id('build_id').describe('Build id, from smartui_get_build');
 export const screenshotId = id('screenshot_id').describe('Screenshot id (ss_id), from smartui_list_screenshots');
 
-export const page = z.number().int().min(1).max(10_000).default(1).describe('Page number, starting at 1');
+export const areaIds = z
+  .array(z.string().regex(/^a\d{1,4}$/))
+  .min(1)
+  .max(200)
+  .optional()
+  .describe('Only these area ids (such as a1, a3) from smartui_get_diff_areas; all areas when left out');
+
+export const page =z.number().int().min(1).max(10_000).default(1).describe('Page number, starting at 1');
 export const limit = z
   .number()
   .int()

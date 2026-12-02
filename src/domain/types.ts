@@ -34,7 +34,9 @@ export type ScreenshotStatus = (typeof SCREENSHOT_STATUSES)[number];
 export interface ArtefactPaths {
   current: string | null;
   baseline: string | null;
+  // The diff image drawn over the current screenshot, and the one drawn over the baseline when Smart Ignore made both.
   diff: string | null;
+  baselineDiff: string | null;
 }
 
 export interface Screenshot {

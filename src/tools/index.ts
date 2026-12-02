@@ -1,7 +1,18 @@
 import type { ToolDefinition } from '../mcp/tool.js';
 import { getBuild } from './get-build.js';
+import { getChangeEvidence } from './get-change-evidence.js';
+import { getCrops } from './get-crops.js';
 import { getDiffAreas } from './get-diff-areas.js';
+import { getDomChanges } from './get-dom-changes.js';
 import { listProjects } from './list-projects.js';
 import { listScreenshots } from './list-screenshots.js';
 
-export const allTools: readonly ToolDefinition[] = [listProjects, getBuild, listScreenshots, getDiffAreas];
+export const allTools: readonly ToolDefinition[] = [
+  listProjects,
+  getBuild,
+  listScreenshots,
+  getDiffAreas,
+  getDomChanges,
+  getChangeEvidence,
+  getCrops,
+];

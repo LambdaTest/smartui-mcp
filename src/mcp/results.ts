@@ -1,17 +1,24 @@
 import { AppError, ErrorCode } from '../errors.js';
 import type { ToolOutput } from './tool.js';
 
+export type ContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+
 export interface ToolResult {
   [key: string]: unknown;
-  content: { type: 'text'; text: string }[];
+  content: ContentBlock[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }
 
 // Some clients read only the text block, so the JSON is repeated there after the summary.
+// Each image follows a one-line text label, since image blocks carry no caption of their own.
 export function successResult(output: ToolOutput): ToolResult {
+  const images: ContentBlock[] = (output.images ?? []).flatMap((image) => [
+    { type: 'text' as const, text: image.label },
+    { type: 'image' as const, data: image.png.toString('base64'), mimeType: 'image/png' },
+  ]);
   return {
-    content: [{ type: 'text', text: `${output.summary}\n${JSON.stringify(output.data)}` }],
+    content: [{ type: 'text', text: `${output.summary}\n${JSON.stringify(output.data)}` }, ...images],
     structuredContent: output.data,
   };
 }

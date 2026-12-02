@@ -28,6 +28,17 @@ export function diffBoxesKey(location: BuildLocation, screenshotId: string): str
   return `${location.orgPrefix}/${location.projectId}/${location.buildId}/diffs/${screenshotId}.json`;
 }
 
+// Same rule as the comparison service: CLI shots sit in base-screenshots/, SDK shots in the build folder itself.
+export function elementsKeyForImage(imageKey: string | null): string | null {
+  if (!imageKey) return null;
+  const slash = imageKey.lastIndexOf('/');
+  const fileName = imageKey.slice(slash + 1);
+  const stem = fileName.includes('.') ? fileName.slice(0, fileName.lastIndexOf('.')) : fileName;
+  const folder = imageKey.slice(0, slash);
+  const buildFolder = folder.endsWith('/base-screenshots') ? folder.slice(0, -'/base-screenshots'.length) : folder;
+  return stem ? `${buildFolder}/elementsData/${stem}.json` : null;
+}
+
 export function comparisonIdFromKey(key: string | null): string | null {
   return key?.match(/\/compared-screenshots\/([^/]+)\.png$/)?.[1] ?? null;
 }

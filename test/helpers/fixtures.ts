@@ -29,7 +29,7 @@ export function screenshot(overrides: Partial<Screenshot> = {}): Screenshot {
     os: 'win10',
     mismatchPercentage: 2.7,
     status: 'changes_found',
-    artefacts: { current: `${BUILD_PREFIX}/base-screenshots/pricing.png`, baseline: null, diff: null },
+    artefacts: { current: `${BUILD_PREFIX}/base-screenshots/pricing.png`, baseline: null, diff: null, baselineDiff: null },
     ...overrides,
   };
 }

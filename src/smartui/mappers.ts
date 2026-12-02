@@ -46,6 +46,7 @@ export function toScreenshot(dto: ScreenshotDto): Screenshot {
       current: artefactKeyFromUrl(dto.captured_image),
       baseline: artefactKeyFromUrl(dto.baseline_image),
       diff: diffKey,
+      baselineDiff: artefactKeyFromUrl(dto.baseline_diff),
     },
   };
 }

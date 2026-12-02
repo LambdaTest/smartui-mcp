@@ -61,23 +61,23 @@ describe('DesSmartUIApi', () => {
     expect(result.screenshots[0]?.comparisonId).toBe('0e20ae12-6500-4c24-a775-813cd23dc5aa');
   });
 
-  it('fetches diff boxes through serve-screenshot and the signed link', async () => {
+  it('fetches an artefact through serve-screenshot and the signed link', async () => {
     const key = `${BUILD_PREFIX}/diffs/ss-1.json`;
     const signed = 'https://bucket.s3.amazonaws.com/diffs/ss-1.json?X-Amz-Signature=s';
     const { api, calls } = apiWith(
       (url) => (url.pathname === '/des-smartui/3.0/serve-screenshot' ? new Response(null, { status: 302, headers: { location: signed } }) : undefined),
       (url) => (url.hostname === 'bucket.s3.amazonaws.com' ? json({ baselineDiffs: [{ x: 1, y: 2, width: 3, height: 4 }], capturedDiffs: [] }) : undefined),
     );
-    await expect(api.getDiffBoxes(key)).resolves.toEqual({ baseline: [{ x: 1, y: 2, width: 3, height: 4 }], current: [] });
+    expect(JSON.parse(String(await api.getArtefact(key)))).toEqual({ baselineDiffs: [{ x: 1, y: 2, width: 3, height: 4 }], capturedDiffs: [] });
     expect(Buffer.from(calls[0]?.url.searchParams.get('path') ?? '', 'base64url').toString()).toBe(key);
     expect(calls[1]?.init?.headers).toBeUndefined();
   });
 
-  it('treats a missing diff file as no boxes', async () => {
+  it('treats a missing artefact as null', async () => {
     const { api } = apiWith(
       (url) => (url.pathname.endsWith('serve-screenshot') ? new Response(null, { status: 302, headers: { location: 'https://b.s3.amazonaws.com/x' } }) : undefined),
       (url) => (url.hostname === 'b.s3.amazonaws.com' ? new Response('<Error/>', { status: 403 }) : undefined),
     );
-    await expect(api.getDiffBoxes('org-1/p/b/diffs/x.json')).resolves.toBeNull();
+    await expect(api.getArtefact('org-1/p/b/diffs/x.json')).resolves.toBeNull();
   });
 });

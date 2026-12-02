@@ -1,4 +1,5 @@
 import type { Area, Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { AreaDom, CropFile, LabelledChange } from '../services/evidence-service.js';
 
 // Tool output uses snake_case field names, like the hosted SmartUI MCP server.
 
@@ -44,6 +45,30 @@ export function presentScreenshot(screenshot: Screenshot) {
 
 export function presentArea(area: Area) {
   return { area_id: area.id, rect: area.rect, box_count: area.boxes.length };
+}
+
+export function presentChange(change: LabelledChange) {
+  return {
+    kind: change.kind,
+    label: change.label,
+    element: change.elementId,
+    tag: change.tag,
+    ...(change.before !== undefined ? { before: change.before } : {}),
+    ...(change.after !== undefined ? { after: change.after } : {}),
+    ...(change.dx !== undefined ? { dx: change.dx, dy: change.dy } : {}),
+    ...(change.dw !== undefined ? { dw: change.dw, dh: change.dh } : {}),
+    ...(change.styles ? { styles: change.styles } : {}),
+    ...(change.descendants ? { descendants: change.descendants } : {}),
+  };
+}
+
+export function presentAreaDom(dom: AreaDom | null) {
+  if (!dom) return null;
+  return { changes: dom.changes.map(presentChange), more_changes: dom.truncated };
+}
+
+export function presentCrop(crop: CropFile) {
+  return { role: crop.role, file: crop.file, width: crop.width, height: crop.height, source_rect: crop.sourceRect };
 }
 
 export function countByStatus(screenshots: readonly Screenshot[]): Record<ScreenshotStatus, number> {

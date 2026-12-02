@@ -1,19 +1,15 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { silentLogger } from '../src/logging/logger.js';
-import { ToolRegistry } from '../src/mcp/registry.js';
-import { allTools } from '../src/tools/index.js';
-import { FakeSmartUIApi } from './helpers/fake-api.js';
+import type { ToolRegistry } from '../src/mcp/registry.js';
+import { data, testContext, text } from './helpers/context.js';
+import type { FakeSmartUIApi } from './helpers/fake-api.js';
 import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 
 let api: FakeSmartUIApi;
 let registry: ToolRegistry;
 
 beforeEach(() => {
-  api = new FakeSmartUIApi();
-  registry = new ToolRegistry(allTools, { api, log: silentLogger });
+  ({ api, registry } = testContext());
 });
-
-const data = (result: { structuredContent?: Record<string, unknown> }) => result.structuredContent as Record<string, any>;
 
 describe('smartui_list_projects', () => {
   it('pages the matching projects', async () => {
@@ -24,7 +20,7 @@ describe('smartui_list_projects', () => {
     expect(result.isError).toBeUndefined();
     expect(data(result).projects).toHaveLength(2);
     expect(data(result).page).toEqual({ page: 1, limit: 2, total: 3, has_more: true });
-    expect(result.content[0]?.text).toContain('3 project(s) matching "checkout"');
+    expect(text(result)).toContain('3 project(s) matching "checkout"');
   });
 });
 
@@ -38,7 +34,7 @@ describe('smartui_get_build', () => {
     const result = await registry.call('smartui_get_build', { project_id: 'p1' });
     expect(data(result).build.build_id).toBe('b-214');
     expect(data(result).screenshot_status_counts).toMatchObject({ changes_found: 1, approved: 1, new: 1 });
-    expect(result.content[0]?.text).toContain('2 need review');
+    expect(text(result)).toContain('2 need review');
   });
 
   it('reports a missing build as not found', async () => {
@@ -66,9 +62,9 @@ describe('smartui_list_screenshots', () => {
 describe('smartui_get_diff_areas', () => {
   it('reads the diff boxes stored for the screenshot and merges them into areas', async () => {
     api.screenshots = { build: { id: 'b', name: '' }, screenshots: [screenshot({ id: 'ss-1' })] };
-    api.diffBoxes.set(`${BUILD_PREFIX}/diffs/ss-1.json`, {
-      baseline: [{ x: 1, y: 1, width: 5, height: 5 }],
-      current: [
+    api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, {
+      baselineDiffs: [{ x: 1, y: 1, width: 5, height: 5 }],
+      capturedDiffs: [
         { x: 100, y: 100, width: 50, height: 20 },
         { x: 160, y: 100, width: 40, height: 20 },
       ],
@@ -82,7 +78,7 @@ describe('smartui_get_diff_areas', () => {
     api.screenshots = { build: { id: 'b', name: '' }, screenshots: [screenshot({ id: 'ss-1' })] };
     const result = await registry.call('smartui_get_diff_areas', { project_id: 'p', build_id: 'b', screenshot_id: 'ss-1' });
     expect(data(result).diff_boxes_found).toBe(false);
-    expect(result.content[0]?.text).toContain('no diff boxes');
+    expect(text(result)).toContain('no diff boxes');
   });
 
   it('points to the list tool when the screenshot is not in the build', async () => {

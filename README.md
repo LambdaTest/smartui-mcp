@@ -45,8 +45,13 @@ The server also reads a `.env` file in the folder the client starts it from. Val
 | `smartui_get_build` | One build with screenshot counts per status; the latest build when `build_id` is left out |
 | `smartui_list_screenshots` | Screenshots of a build, filtered by status, name, browser or viewport |
 | `smartui_get_diff_areas` | Where one screenshot differs from its baseline, as numbered areas |
+| `smartui_get_dom_changes` | Page elements that changed inside each area (missing, new, text, moved, resized, restyled), each labelled bug_candidate, dynamic_candidate, minor_drift or needs_verdict. Text only |
+| `smartui_get_change_evidence` | Page changes per area, plus baseline, current and diff crops for areas the page changes do not explain. Paged by size |
+| `smartui_get_crops` | Baseline, current and diff crops of an area or any rectangle, at full resolution |
 
 Every tool sets all four MCP hints (read-only, destructive, idempotent, open-world). All tools above are read-only.
+
+Crops come back as image blocks and are also saved under `SMARTUI_MCP_HOME/<env>/crops`, for clients that do not show images. Downloaded files are cached under `SMARTUI_MCP_HOME/<env>/cache` (owner-only permissions, at most 1 GB, files older than 7 days removed).
 
 ## Development
 
@@ -65,7 +70,10 @@ Run the built server against stage from a client config with `"command": "node",
 | `src/config` | Environment and `.env` loading |
 | `src/http` | HTTP client: timeouts, retries for reads, artefact downloads through signed links |
 | `src/smartui` | SmartUI API client, response schemas and mapping to domain types |
-| `src/domain` | Pure logic with no I/O: areas, artefact paths, paging |
+| `src/artefacts` | Disk cache for downloaded artefacts and readers for diff boxes and page structure |
+| `src/imaging` | Cropping with sharp |
+| `src/services` | Evidence: areas, page changes, crops and size-based paging |
+| `src/domain` | Pure logic with no I/O: areas, page structure, DOM diff, change labels, artefact paths, paging |
 | `src/mcp` | Tool definition, registry, input schemas and the MCP server |
 | `src/tools` | One file per tool |
 

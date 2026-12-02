@@ -30,6 +30,20 @@ export const PAGE = {
   MAX_LIMIT: 100,
 } as const;
 
+export const CACHE = {
+  MAX_BYTES: 1024 * 1024 * 1024,
+  MAX_AGE_MS: 7 * 24 * 60 * 60 * 1000,
+} as const;
+
+// Evidence pages are bounded by size, not area count: text is cheap, images are what fill a model's context.
+export const EVIDENCE = {
+  TEXT_BUDGET_CHARS: 16_000,
+  IMAGE_BUDGET: 21,
+  MAX_IMAGE_BYTES: 512 * 1024,
+  CROP_PADDING_PX: 16,
+  MAX_CROP_EDGE_PX: 1024,
+} as const;
+
 // Diff boxes closer than this are one change to a reader, so they become one area.
 export const AREA_MERGE_GAP_PX = 24;
 

@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { silentLogger } from '../src/logging/logger.js';
-import { ToolRegistry } from '../src/mcp/registry.js';
-import { allTools } from '../src/tools/index.js';
-import { FakeSmartUIApi } from './helpers/fake-api.js';
+import { testContext } from './helpers/context.js';
 
 // Rules from the OpenAI and Claude directory reviews and from model compatibility (OpenAI strict mode, Gemini).
-const tools = new ToolRegistry(allTools, { api: new FakeSmartUIApi(), log: silentLogger }).list();
+const tools = testContext().registry.list();
 const FORBIDDEN_SCHEMA_KEYS = ['anyOf', 'oneOf', 'allOf', 'not', '$ref', '$defs', 'definitions', 'if', 'then', 'else'];
 const SELECTOR_PARAMS = ['action', 'operation', 'mode', 'resource', 'command'];
 

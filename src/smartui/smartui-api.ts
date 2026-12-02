@@ -1,9 +1,9 @@
-import type { z } from 'zod/v4';
 import { API_PATH } from '../constants/index.js';
 import { ApiError, ErrorCode, NotFoundError } from '../errors.js';
-import type { Build, BuildScreenshots, DiffBoxes, Project } from '../domain/types.js';
+import type { Build, BuildScreenshots, Project } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
-import { buildListDto, buildScreenshotsDto, diffBoxesDto, projectListDto } from './dto.js';
+import { buildListDto, buildScreenshotsDto, projectListDto } from './dto.js';
+import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot } from './mappers.js';
 
 export interface SmartUIApi {
@@ -11,7 +11,8 @@ export interface SmartUIApi {
   getLatestBuild(projectId: string): Promise<Build | null>;
   getBuild(projectId: string, buildId: string): Promise<Build | null>;
   getBuildScreenshots(projectId: string, buildId: string): Promise<BuildScreenshots>;
-  getDiffBoxes(diffBoxesKey: string): Promise<DiffBoxes | null>;
+  // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
+  getArtefact(key: string): Promise<Buffer | null>;
 }
 
 export class DesSmartUIApi implements SmartUIApi {
@@ -46,34 +47,22 @@ export class DesSmartUIApi implements SmartUIApi {
     };
   }
 
-  async getDiffBoxes(diffBoxesKey: string): Promise<DiffBoxes | null> {
+  async getArtefact(key: string): Promise<Buffer | null> {
     let location: string;
     try {
-      location = await this.http.redirectLocation(API_PATH.ARTEFACT, { path: Buffer.from(diffBoxesKey).toString('base64url') });
+      location = await this.http.redirectLocation(API_PATH.ARTEFACT, { path: Buffer.from(key).toString('base64url') });
     } catch (error) {
       if (error instanceof ApiError && error.code === ErrorCode.NotFound) return null;
       throw error;
     }
-    let bytes: Buffer;
     try {
-      bytes = await this.http.downloadSignedUrl(location);
+      return await this.http.downloadSignedUrl(location);
     } catch (error) {
       // A signed link to a missing object answers 403 or 404 from S3.
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
       throw error;
     }
-    const dto = parse(diffBoxesDto, JSON.parse(bytes.toString('utf8')), 'diff boxes');
-    return { baseline: dto.baselineDiffs ?? [], current: dto.capturedDiffs ?? [] };
   }
-}
-
-function parse<T extends z.ZodType>(schema: T, raw: unknown, source: string): z.infer<T> {
-  const result = schema.safeParse(raw);
-  if (result.success) return result.data;
-  const issue = result.error.issues[0];
-  throw new ApiError(`Unexpected response from ${source}: ${issue?.path.join('.') || 'root'} ${issue?.message ?? ''}`.trim(), {
-    path: source,
-  });
 }
 
 export function requireFound<T>(value: T | null, message: string, hint?: string): T {
