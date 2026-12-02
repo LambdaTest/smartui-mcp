@@ -1,4 +1,5 @@
 import { buildLocation } from '../domain/artefact-path.js';
+import { MAX_REGION_FRACTION, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
 import { newRegionRecord, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
@@ -15,6 +16,8 @@ export interface StatusChangeResult {
   unchanged: Screenshot[];
   notFound: string[];
 }
+
+export type RegionTarget = { rect: Box } | { elementId: string };
 
 export interface ActionsServiceDeps {
   api: SmartUIApi;
@@ -80,7 +83,27 @@ export class ActionsService {
     return { screenshot, mapping: await this.mappingFor(ref, screenshot) };
   }
 
-  async addRegion(ref: ScreenshotRef, rect: Box, type: RegionType): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region }> {
+  async proposeRegions(
+    ref: ScreenshotRef,
+    type: RegionType,
+    areaIds?: readonly string[],
+  ): Promise<{ screenshot: Screenshot; canAnchor: boolean; proposals: RegionProposal[]; skipped: SkippedProposal[] }> {
+    const screenshot = await this.deps.evidence.findScreenshot(ref);
+    const { areas } = await this.deps.evidence.areas(screenshot);
+    const selected = areaIds ? areas.filter((a) => areaIds.includes(a.id)) : areas;
+    const [dom, elements, image, canAnchorProject] = await Promise.all([
+      this.deps.evidence.domChanges(screenshot, selected),
+      this.deps.evidence.currentElements(screenshot),
+      this.requireImageSize(screenshot),
+      this.anchoringSupported(ref),
+    ]);
+    const canAnchor = canAnchorProject && elements !== null;
+    const perArea = selected.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null }));
+    const result = proposeRegions(perArea, elements, { screenshotName: screenshot.name, regionType: type, canAnchor, image });
+    return { screenshot, canAnchor, ...result };
+  }
+
+  async addRegion(ref: ScreenshotRef, target: RegionTarget, type: RegionType): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean }> {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -90,16 +113,47 @@ export class ActionsService {
         `Remove the ${other.type} regions with smartui_remove_region first, or add another ${other.type} region.`,
       );
     }
-    const image = await this.deps.evidence.imageSize(screenshot);
-    if (!image) throw new AppError(ErrorCode.Upstream, `The image of screenshot ${screenshot.id} could not be read.`, { retryable: true });
+    const image = await this.requireImageSize(screenshot);
+    const { rect, anchored } = await this.resolveTarget(ref, screenshot, target);
     if (rect.x + rect.width > image.width || rect.y + rect.height > image.height) {
       throw new InvalidInputError(`The region falls outside the ${image.width}x${image.height} screenshot.`);
     }
-    const record = newRegionRecord(rect, type, image);
+    if (rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
+      throw new InvalidInputError('The region covers more than half of the screenshot, which would hide real changes.', 'Pick a smaller element or rectangle.');
+    }
+    const record = newRegionRecord(rect, type, image, anchored);
     const regions = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
     const added = regions.find((r) => r.id === record.id);
     if (!added) throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the region but did not store it.', { retryable: true });
-    return { screenshot, regions, added };
+    return { screenshot, regions, added, anchored };
+  }
+
+  private async resolveTarget(ref: ScreenshotRef, screenshot: Screenshot, target: RegionTarget): Promise<{ rect: Box; anchored: boolean }> {
+    if ('rect' in target) return { rect: target.rect, anchored: false };
+    const elements = await this.deps.evidence.currentElements(screenshot);
+    if (!elements) {
+      throw new InvalidInputError('No page structure was captured for this screenshot, so it has no elements.', 'Give x, y, width and height instead.');
+    }
+    const element = elements.find((e) => e.elementId === target.elementId);
+    if (!element) {
+      throw new NotFoundError(`Element ${target.elementId} is not on this screenshot.`, 'Use an element from smartui_propose_regions or smartui_get_dom_changes.');
+    }
+    const x = Math.max(0, Math.floor(element.box.x));
+    const y = Math.max(0, Math.floor(element.box.y));
+    const rect = { x, y, width: Math.ceil(element.box.x + element.box.width) - x, height: Math.ceil(element.box.y + element.box.height) - y };
+    return { rect, anchored: await this.anchoringSupported(ref) };
+  }
+
+  // SmartUI anchors regions to elements on omni projects only.
+  private async anchoringSupported(ref: ScreenshotRef): Promise<boolean> {
+    const build = await this.deps.api.getBuild(ref.projectId, ref.buildId);
+    return build?.category === 'omni';
+  }
+
+  private async requireImageSize(screenshot: Screenshot): Promise<{ width: number; height: number }> {
+    const image = await this.deps.evidence.imageSize(screenshot);
+    if (!image) throw new AppError(ErrorCode.Upstream, `The image of screenshot ${screenshot.id} could not be read.`, { retryable: true });
+    return image;
   }
 
   async removeRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[] }> {
@@ -107,7 +161,9 @@ export class ActionsService {
     if (!mapping.regions.some((r) => r.id === regionId)) {
       throw new NotFoundError(`Region ${regionId} is not on this screenshot.`, 'Use smartui_get_screenshot_regions to list region ids.');
     }
-    const regions = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw));
+    // A region saved for every variant lives as a copy on each; removing it only here would leave the others behind.
+    const propagate = mapping.regions.find((r) => r.id === regionId)?.raw['applyToAll'] === true;
+    const regions = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
     if (regions.some((r) => r.id === regionId)) throw new AppError(ErrorCode.Upstream, 'SmartUI did not remove the region.', { retryable: true });
     return { screenshot, regions };
   }
@@ -144,7 +200,13 @@ export class ActionsService {
     return mapping;
   }
 
-  private async saveAndReadBack(ref: ScreenshotRef, screenshot: Screenshot, mapping: ScreenshotMapping, regions: Record<string, unknown>[]): Promise<Region[]> {
+  private async saveAndReadBack(
+    ref: ScreenshotRef,
+    screenshot: Screenshot,
+    mapping: ScreenshotMapping,
+    regions: Record<string, unknown>[],
+    propagateDeletions = false,
+  ): Promise<Region[]> {
     const build = requireFound(await this.deps.api.getBuild(ref.projectId, ref.buildId), `Build ${ref.buildId} was not found.`);
     await this.deps.api.saveRegions({
       projectId: ref.projectId,
@@ -156,6 +218,7 @@ export class ActionsService {
       currentScreenshotId: mapping.currentScreenshotId,
       baselineScreenshotId: mapping.baselineScreenshotId,
       regions,
+      propagateDeletions,
     });
     return (await this.mappingFor(ref, screenshot)).regions;
   }

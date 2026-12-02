@@ -24,22 +24,31 @@ export function regionId(rect: Box, type: RegionType): string {
   return `r-${type}-${Math.round(rect.x)}-${Math.round(rect.y)}-${Math.round(rect.width)}x${Math.round(rect.height)}`;
 }
 
+// Anchored copies are re-fitted to each variant's element, so a region this package saved keeps the id it was given.
 export function toRegion(raw: Record<string, unknown> & Box & { type?: string | null }): Region {
   const type: RegionType = raw.type === 'select' ? 'select' : 'ignore';
   const rect = { x: raw.x, y: raw.y, width: raw.width, height: raw.height };
-  return { id: regionId(rect, type), rect, type, raw };
+  const stored = typeof raw['id'] === 'string' && REGION_ID_PATTERN.test(raw['id']) ? raw['id'] : null;
+  return { id: stored ?? regionId(rect, type), rect, type, raw };
 }
 
+export const REGION_ID_PATTERN = /^r-(ignore|select)-\d+-\d+-\d+x\d+$/;
+
+// The dashboard's default distance, in pixels, SmartUI searches around the region for its element in later screenshots.
+export const ANCHOR_SEARCH_AREA_PX = 50;
+
 // The dashboard scales stored regions by the image's natural size and skips drawing them when it is missing.
-export function newRegionRecord(rect: Box, type: RegionType, image: { width: number; height: number }): Record<string, unknown> {
+// An anchored region follows its element into every browser and resolution, as the dashboard saves it.
+export function newRegionRecord(rect: Box, type: RegionType, image: { width: number; height: number }, anchored = false): Record<string, unknown> {
   return {
     ...rect,
     type,
     id: regionId(rect, type),
     imgNaturalWidth: image.width,
     imgNaturalHeight: image.height,
-    applyToAll: false,
+    applyToAll: anchored,
     plotOnBaseline: false,
+    ...(anchored ? { anchor: { enabled: true, searchArea: ANCHOR_SEARCH_AREA_PX } } : {}),
   };
 }
 

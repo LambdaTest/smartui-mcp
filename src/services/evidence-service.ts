@@ -8,6 +8,7 @@ import { buildLocation, diffBoxesKey, elementsKeyForImage } from '../domain/arte
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
 import { explainMoves } from '../domain/move-causes.js';
+import type { PageElement } from '../domain/elements.js';
 import { pad } from '../domain/geometry.js';
 import type { Area, AreaSide, Box, DiffBoxes, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
@@ -102,6 +103,11 @@ export class EvidenceService {
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[] }> {
     const boxes = await this.diffBoxes(screenshot);
     return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []) };
+  }
+
+  // The current screenshot's captured page elements, in screenshot pixels; null when none were captured.
+  async currentElements(screenshot: Screenshot): Promise<PageElement[] | null> {
+    return (await readElements(this.deps.artefacts, elementsKeyForImage(screenshot.artefacts.current)))?.elements ?? null;
   }
 
   async domChanges(screenshot: Screenshot, areas: readonly Area[]) {

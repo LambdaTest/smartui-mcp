@@ -8,6 +8,7 @@ const el = (elementId: string, x: number, y: number, width = 100, height = 20, t
   elementId,
   tag: elementId.split('/').pop()!.replace(/\[\d+\]$/, ''),
   attrId: null,
+  classes: [],
   text,
   box: { x, y, width, height },
   styles: {},

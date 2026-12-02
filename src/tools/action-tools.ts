@@ -1,8 +1,9 @@
 import { z } from 'zod/v4';
-import { REGION_TYPES, type Region } from '../domain/regions.js';
+import { REGION_ID_PATTERN, REGION_TYPES, type Region } from '../domain/regions.js';
+import { InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
 import type { ActionsService, Decision, StatusChangeResult } from '../services/actions-service.js';
-import { buildId, projectId, screenshotId } from './inputs.js';
+import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
 import { presentProject, presentScreenshot } from './present.js';
 
 const WRITE: ToolHints = { readOnly: false, destructive: false, idempotent: true, openWorld: false };
@@ -103,20 +104,66 @@ export const getScreenshotRegions = defineTool({
   },
 });
 
-const pixels = (what: string, min = 0) => z.number().int().min(min).max(100_000).describe(what);
+const pixels = (what: string, min = 0) => z.number().int().min(min).max(100_000).optional().describe(what);
+const regionType = z.enum(REGION_TYPES).describe('ignore to skip changes inside the region, select to compare only inside it');
+const elementId = z
+  .string()
+  .regex(/^\/[\w\-/[\]:.]{1,1000}$/)
+  .describe('XPath of a page element, from smartui_propose_regions or smartui_get_dom_changes');
+
+export const proposeRegions = defineTool({
+  name: 'smartui_propose_regions',
+  title: 'Propose regions for changes in a screenshot',
+  description:
+    'Propose how to stop the changes in a screenshot from being flagged again, one proposal per changed element, with ' +
+    'unique selectors (id, class, CSS, XPath). method says how to apply it: anchored_region (smartui_add_region with ' +
+    'element_id; SmartUI keeps the region on that element in later builds), code_change (add the given ignoreDOM or ' +
+    'selectDOM options to the snapshot call in the test code, using snippet), or pixel_region (smartui_add_region with ' +
+    'x, y, width and height, for screenshots without page structure). Nothing is applied: show the proposals to the ' +
+    'user and apply only the ones they approve. Read-only.',
+  input: z.object({ ...ref, region_type: regionType.default('ignore'), area_ids: areaIds }).strict(),
+  hints: READ_ONLY,
+  async run(input, { actions }) {
+    const result = await actions.proposeRegions(
+      { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
+      input.region_type,
+      input.area_ids,
+    );
+    const methods = [...new Set(result.proposals.map((p) => p.method))].join(', ') || 'none';
+    const skipped = result.skipped.length > 0 ? ` ${result.skipped.length} skipped.` : '';
+    return {
+      summary: `${result.screenshot.name}: ${result.proposals.length} ${input.region_type} region proposal(s) (${methods}).${skipped} Apply only what the user approves.`,
+      data: {
+        screenshot: presentScreenshot(result.screenshot),
+        anchoring_available: result.canAnchor,
+        proposals: result.proposals.map((p) => ({
+          area_id: p.areaId,
+          method: p.method,
+          rect: p.rect,
+          element: p.element ? { element_id: p.element.elementId, tag: p.element.tag, text: p.element.text } : null,
+          selectors: p.selectors,
+          ...(p.options ? { snapshot_options: p.options, snippet: p.snippet } : {}),
+        })),
+        skipped: result.skipped.map((s) => ({ area_id: s.areaId, element_id: s.elementId, reason: s.reason })),
+      },
+    };
+  },
+});
 
 export const addRegion = defineTool({
   name: 'smartui_add_region',
   title: 'Add a region to a screenshot',
   description:
     'Save an ignore region (changes inside it are not compared) or a select region (only changes inside it are ' +
-    'compared) on a screenshot, in current-screenshot pixels. A screenshot holds either ignore or select regions, not ' +
-    'both. Regions saved on the latest build carry over to later builds.',
+    'compared) on a screenshot. Give element_id to cover a page element: on omni projects SmartUI anchors the region ' +
+    'to that element in every browser, resolution and later build. Or give x, y, width and height in current-screenshot ' +
+    'pixels. A screenshot holds either ignore or select regions, not both. Only for regions the user approved.',
   input: z
     .object({
       ...ref,
-      region_type: z.enum(REGION_TYPES).describe('ignore to skip changes inside the rectangle, select to compare only inside it'),
-      x: pixels('Left edge in pixels'),
+      region_type: regionType,
+      element_id: elementId.optional(),
+      x: pixels('Left edge in pixels, with y, width and height instead of element_id'),
       y: pixels('Top edge in pixels'),
       width: pixels('Width in pixels', 1),
       height: pixels('Height in pixels', 1),
@@ -124,11 +171,19 @@ export const addRegion = defineTool({
     .strict(),
   hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
   async run(input, { actions }) {
-    const rect = { x: input.x, y: input.y, width: input.width, height: input.height };
-    const result = await actions.addRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, rect, input.region_type);
+    const rect = [input.x, input.y, input.width, input.height];
+    const hasRect = rect.every((v) => v !== undefined);
+    if (hasRect === Boolean(input.element_id) || (!hasRect && rect.some((v) => v !== undefined))) {
+      throw new InvalidInputError('Give either element_id, or all of x, y, width and height.');
+    }
+    const target = input.element_id
+      ? { elementId: input.element_id }
+      : { rect: { x: input.x!, y: input.y!, width: input.width!, height: input.height! } };
+    const result = await actions.addRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, target, input.region_type);
+    const how = result.anchored ? ' anchored to the element' : '';
     return {
-      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}; ${result.regions.length} region(s) now.`,
-      data: { added: presentRegion(result.added), regions: result.regions.map(presentRegion) },
+      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.`,
+      data: { added: presentRegion(result.added), anchored: result.anchored, regions: result.regions.map(presentRegion) },
     };
   },
 });
@@ -137,7 +192,7 @@ export const removeRegion = defineTool({
   name: 'smartui_remove_region',
   title: 'Remove a region from a screenshot',
   description: 'Delete one saved region from a screenshot by its region_id, from smartui_get_screenshot_regions. The other regions are kept.',
-  input: z.object({ ...ref, region_id: z.string().regex(/^r-(ignore|select)-\d+-\d+-\d+x\d+$/).describe('Region id, from smartui_get_screenshot_regions') }).strict(),
+  input: z.object({ ...ref, region_id: z.string().regex(REGION_ID_PATTERN).describe('Region id, from smartui_get_screenshot_regions') }).strict(),
   hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
   async run(input, { actions }) {
     const result = await actions.removeRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, input.region_id);

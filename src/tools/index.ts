@@ -1,4 +1,4 @@
-import { addRegion, approveScreenshots, createProject, getAIDiff, getScreenshotRegions, moveToBaseline, rejectScreenshots, removeRegion, runAIDiff } from './action-tools.js';
+import { addRegion, approveScreenshots, proposeRegions, createProject, getAIDiff, getScreenshotRegions, moveToBaseline, rejectScreenshots, removeRegion, runAIDiff } from './action-tools.js';
 import type { ToolDefinition } from '../mcp/tool.js';
 import { getBuild } from './get-build.js';
 import { getChangeEvidence } from './get-change-evidence.js';
@@ -25,6 +25,7 @@ export const allTools: readonly ToolDefinition[] = [
   rejectScreenshots,
   moveToBaseline,
   getScreenshotRegions,
+  proposeRegions,
   addRegion,
   removeRegion,
   getAIDiff,

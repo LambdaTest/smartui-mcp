@@ -6,7 +6,7 @@ import { parseElementsData, type PageElement } from '../src/domain/elements.js';
 
 function el(elementId: string, box: [number, number, number, number], extra: Partial<PageElement> = {}): PageElement {
   const [x, y, width, height] = box;
-  return { elementId, tag: elementId.split('/').pop()!.replace(/\[.*/, ''), attrId: null, text: '', box: { x, y, width, height }, styles: {}, state: '[]', ...extra };
+  return { elementId, tag: elementId.split('/').pop()!.replace(/\[.*/, ''), attrId: null, classes: [], text: '', box: { x, y, width, height }, styles: {}, state: '[]', ...extra };
 }
 
 const AREA = { x: 100, y: 100, width: 200, height: 40 };
@@ -18,10 +18,10 @@ describe('parseElementsData', () => {
     const { elements } = parseElementsData({
       version: 1,
       capture: { type: 'element', rect: { x: 50, y: 400, width: 300, height: 200 } },
-      elements: [{ elementId: '/html/body/h1', tagName: 'H1', id: 'title', textContent: '  Profile\n settings ', box: { x: 60, y: 410, width: 100, height: 30 } }],
+      elements: [{ elementId: '/html/body/h1', tagName: 'H1', id: 'title', classes: ['hero', ' lead '], textContent: '  Profile\n settings ', box: { x: 60, y: 410, width: 100, height: 30 } }],
     });
     expect(elements).toEqual([
-      { elementId: '/html/body/h1', tag: 'h1', attrId: 'title', text: 'Profile settings', box: { x: 10, y: 10, width: 100, height: 30 }, styles: {}, state: '[null,null,null]' },
+      { elementId: '/html/body/h1', tag: 'h1', attrId: 'title', classes: ['hero', 'lead'], text: 'Profile settings', box: { x: 10, y: 10, width: 100, height: 30 }, styles: {}, state: '[null,null,null]' },
     ]);
   });
 

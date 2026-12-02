@@ -43,6 +43,8 @@ export interface SaveRegionsRequest {
   currentScreenshotId: string;
   baselineScreenshotId: string | null;
   regions: Record<string, unknown>[];
+  // Also removes, from every other browser and resolution, the saved-for-all regions missing from this list.
+  propagateDeletions: boolean;
 }
 
 export interface AIDiffRequest {
@@ -161,7 +163,7 @@ export class DesSmartUIApi implements SmartUIApi {
             isActive: true,
           },
         ],
-        applyToAllPages: false,
+        applyToAllPages: request.propagateDeletions,
       },
     });
   }

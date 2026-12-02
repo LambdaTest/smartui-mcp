@@ -5,6 +5,7 @@ export interface PageElement {
   elementId: string;
   tag: string;
   attrId: string | null;
+  classes: string[];
   text: string;
   box: Box;
   styles: Record<string, string>;
@@ -22,6 +23,7 @@ const rawElement = z.object({
   elementId: z.string().nullish(),
   tagName: z.string().nullish(),
   id: z.string().nullish(),
+  classes: z.union([z.array(z.string()), z.string()]).nullish(),
   textContent: z.string().nullish(),
   box: rawBox.nullish(),
   styles: z.object({ relevant: z.record(z.string(), z.unknown()).nullish() }).nullish(),
@@ -57,6 +59,7 @@ function toElement(node: unknown, origin: { x: number; y: number }): PageElement
     elementId: parsed.data.elementId,
     tag: (data.tagName ?? '').toLowerCase(),
     attrId: data.id || null,
+    classes: classList(data.classes),
     text: normalizeText(data.textContent),
     // Boxes are page coordinates; the screenshot shows the page from the capture origin.
     box: { x: (x ?? 0) - origin.x, y: (y ?? 0) - origin.y, width, height },
@@ -85,4 +88,9 @@ export function depth(elementId: string): number {
 
 export function isAncestor(ancestorId: string, elementId: string): boolean {
   return elementId.startsWith(`${ancestorId}/`);
+}
+
+function classList(value: string[] | string | null | undefined): string[] {
+  const list = Array.isArray(value) ? value : (value ?? '').split(/\s+/);
+  return list.map((c) => c.trim()).filter(Boolean);
 }
