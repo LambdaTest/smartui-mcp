@@ -26,9 +26,11 @@ export interface Build {
   partial: boolean;
   commitId: string | null;
   createdAt: string | null;
+  // Project category of the build (web, omni, pdf...), which some write endpoints need.
+  category: string | null;
 }
 
-export const SCREENSHOT_STATUSES = ['approved', 'rejected', 'changes_found', 'under_review', 'new', 'other'] as const;
+export const SCREENSHOT_STATUSES = ['approved', 'rejected', 'changes_found', 'under_review', 'new', 'moved', 'other'] as const;
 export type ScreenshotStatus = (typeof SCREENSHOT_STATUSES)[number];
 
 export interface ArtefactPaths {
@@ -49,6 +51,8 @@ export interface Screenshot {
   mismatchPercentage: number | null;
   status: ScreenshotStatus;
   artefacts: ArtefactPaths;
+  // Kept only for endpoints that require it (AI diff); never returned to the agent.
+  currentUrl: string | null;
 }
 
 export interface BuildScreenshots {

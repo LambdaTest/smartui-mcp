@@ -19,6 +19,8 @@ export interface HttpClientOptions {
 
 export interface RequestOptions {
   query?: Query;
+  // Base64 values sent without percent-encoding, for endpoints that decode the raw query string.
+  base64Query?: Record<string, string>;
   body?: unknown;
 }
 
@@ -78,7 +80,7 @@ export class HttpClient {
   }
 
   private async send(method: HttpMethod, path: string, options: RequestOptions, redirect: RedirectMode): Promise<Response> {
-    const url = this.buildUrl(path, options.query);
+    const url = this.buildUrl(path, options.query, options.base64Query);
     const init: RequestInit = {
       method,
       redirect,
@@ -114,12 +116,17 @@ export class HttpClient {
     }
   }
 
-  private buildUrl(path: string, query: Query | undefined): string {
+  private buildUrl(path: string, query: Query | undefined, base64Query: Record<string, string> | undefined): string {
     const url = new URL(`${this.baseUrl}${path}`);
     for (const [key, value] of Object.entries(query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
-    return url.toString();
+    const raw = Object.entries(base64Query ?? {}).map(([key, value]) => {
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new AppError(ErrorCode.Internal, `${key} is not base64`);
+      return `${encodeURIComponent(key)}=${value}`;
+    });
+    if (raw.length === 0) return url.toString();
+    return `${url.toString()}${url.search ? '&' : '?'}${raw.join('&')}`;
   }
 
   private async withTimeout(run: (signal: AbortSignal) => Promise<Response>): Promise<Response> {

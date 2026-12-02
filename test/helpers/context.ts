@@ -8,6 +8,7 @@ import { ToolRegistry } from '../../src/mcp/registry.js';
 import type { ToolResult } from '../../src/mcp/results.js';
 import type { ToolContext } from '../../src/mcp/tool.js';
 import { FileReviewStore } from '../../src/review/review-store.js';
+import { ActionsService } from '../../src/services/actions-service.js';
 import { EvidenceService, type EvidenceBudget } from '../../src/services/evidence-service.js';
 import { ReviewService } from '../../src/services/review-service.js';
 import { allTools } from '../../src/tools/index.js';
@@ -15,6 +16,11 @@ import { FakeSmartUIApi } from './fake-api.js';
 
 export class FakeCropper implements ImageCropper {
   readonly regions: Box[] = [];
+  imageSize: { width: number; height: number } | null = { width: 1280, height: 800 };
+
+  async size(): Promise<{ width: number; height: number } | null> {
+    return this.imageSize;
+  }
 
   async crop(image: Buffer, region: Box): Promise<Crop | null> {
     this.regions.push(region);
@@ -41,8 +47,17 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     now: () => new Date('2026-12-02T10:00:00Z'),
     ...(options.maxGroups ? { maxGroups: options.maxGroups } : {}),
   });
-  const context: ToolContext = { api, evidence, review, log: silentLogger };
-  return { api, cropper, cropDir, reviewDir, evidence, review, context, registry: new ToolRegistry(allTools, context) };
+  const sleeps: number[] = [];
+  const actions = new ActionsService({
+    api,
+    evidence,
+    approver: () => 'qa-user',
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  const context: ToolContext = { api, evidence, review, actions, log: silentLogger };
+  return { api, cropper, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context) };
 }
 
 export function text(result: ToolResult): string {

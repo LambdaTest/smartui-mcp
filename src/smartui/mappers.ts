@@ -27,6 +27,7 @@ export function toBuild(dto: BuildDto): Build {
     partial: dto.partialBuild ?? false,
     commitId: dto.commitId ?? null,
     createdAt: validTimestamp(dto.createTimestamp),
+    category: dto.projectCategory ?? null,
   };
 }
 
@@ -48,6 +49,7 @@ export function toScreenshot(dto: ScreenshotDto): Screenshot {
       diff: diffKey,
       baselineDiff: artefactKeyFromUrl(dto.baseline_diff),
     },
+    currentUrl: dto.captured_image ?? null,
   };
 }
 
@@ -59,6 +61,7 @@ const STATUS_MAP: Record<string, ScreenshotStatus> = {
   'under review': 'under_review',
   'new-screenshot': 'new',
   new: 'new',
+  moved: 'moved',
 };
 
 export function toStatus(raw: string | null | undefined): ScreenshotStatus {

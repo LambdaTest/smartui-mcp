@@ -29,6 +29,7 @@ export const buildDto = z.object({
   partialBuild: bool,
   commitId: str,
   createTimestamp: str,
+  projectCategory: str,
 });
 
 export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num });
@@ -64,3 +65,55 @@ export const diffBoxesDto = z.object({
 export type ProjectDto = z.infer<typeof projectDto>;
 export type BuildDto = z.infer<typeof buildDto>;
 export type ScreenshotDto = z.infer<typeof screenshotDto>;
+
+const rawRegion = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+  type: str,
+  id: str,
+}).passthrough();
+
+const mappingSide = z.object({ screenshotId: str, rectangles: z.array(rawRegion).nullish(), baselineRectangles: z.array(rawRegion).nullish() }).nullish();
+
+export const testinfoDto = z.object({
+  data: z
+    .object({
+      Screenshots: z
+        .array(
+          z.object({
+            screenshotname: str,
+            Images: z
+              .array(
+                z.object({
+                  browserName: str,
+                  screenshotMapping: z
+                    .array(z.object({ resolution: str, deviceName: str, tobeComparedScreenshotData: mappingSide, baselineScreenshotData: mappingSide }))
+                    .nullish(),
+                }),
+              )
+              .nullish(),
+          }),
+        )
+        .nullish(),
+    })
+    .nullish(),
+});
+
+const paintedBox = z.object({ boxId: str, x: z.number(), y: z.number(), width: z.number(), height: z.number() });
+
+export const aiDiffDto = z.object({
+  misMatchPercentage: str,
+  message: str,
+  paintedBoxes: z.object({ baselineBoxes: z.array(paintedBox).nullish(), currentBoxes: z.array(paintedBox).nullish() }).nullish(),
+  elements: z
+    .array(z.object({ boxId: str, element_type: str, title: str, description: str, category: str, likelyBug: bool, hide: bool }))
+    .nullish(),
+});
+
+export const createdProjectDto = z.object({
+  data: z.object({ projectId: z.string(), name: str, projectCategory: str, platform: str }).passthrough(),
+});
+
+export type RawRegionDto = z.infer<typeof rawRegion>;

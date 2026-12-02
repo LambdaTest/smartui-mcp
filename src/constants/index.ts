@@ -13,6 +13,11 @@ export const API_PATH = {
   BUILDS: '/des-smartui/3.0/build',
   SCREENSHOTS: '/smartui/2.0/build/screenshots',
   ARTEFACT: '/des-smartui/3.0/serve-screenshot',
+  TESTINFO: '/des-smartui/3.0/testinfo',
+  REGIONS: '/des-smartui/3.0/screenshot-boxes',
+  SCREENSHOT_STATUS: '/des-smartui/1.0/screenshot',
+  AI_DIFF: '/des-smartui/3.0/ai-diffing',
+  CREATE_PROJECT: '/des-smartui/3.0/create/project',
 } as const;
 
 // serve-screenshot redirects to a short-lived signed link on one of these hosts.

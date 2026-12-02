@@ -30,6 +30,7 @@ export function screenshot(overrides: Partial<Screenshot> = {}): Screenshot {
     mismatchPercentage: 2.7,
     status: 'changes_found',
     artefacts: { current: `${BUILD_PREFIX}/base-screenshots/pricing.png`, baseline: null, diff: null, baselineDiff: null },
+    currentUrl: `https://cdn.example.com/${BUILD_PREFIX}/base-screenshots/pricing.png`,
     ...overrides,
   };
 }
@@ -46,6 +47,7 @@ export function build(overrides: Partial<Build> = {}): Build {
     partial: false,
     commitId: 'abc123',
     createdAt: '2026-12-01T10:00:00Z',
+    category: 'omni',
     ...overrides,
   };
 }

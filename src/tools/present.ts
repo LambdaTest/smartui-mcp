@@ -73,7 +73,7 @@ export function presentCrop(crop: CropFile) {
 }
 
 export function countByStatus(screenshots: readonly Screenshot[]): Record<ScreenshotStatus, number> {
-  const counts: Record<ScreenshotStatus, number> = { approved: 0, rejected: 0, changes_found: 0, under_review: 0, new: 0, other: 0 };
+  const counts: Record<ScreenshotStatus, number> = { approved: 0, rejected: 0, changes_found: 0, under_review: 0, new: 0, moved: 0, other: 0 };
   for (const screenshot of screenshots) counts[screenshot.status] += 1;
   return counts;
 }

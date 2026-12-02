@@ -1,6 +1,7 @@
 export const ErrorCode = {
   Config: 'config',
   Auth: 'auth',
+  Forbidden: 'forbidden',
   NotFound: 'not_found',
   InvalidInput: 'invalid_input',
   Upstream: 'upstream',
@@ -47,12 +48,15 @@ export class ApiError extends AppError {
 
   constructor(message: string, options: { status?: number; path: string; cause?: unknown }) {
     const status = options.status;
-    const code = status === 401 || status === 403 ? ErrorCode.Auth : status === 404 ? ErrorCode.NotFound : ErrorCode.Upstream;
+    const code = status === 401 ? ErrorCode.Auth : status === 403 ? ErrorCode.Forbidden : status === 404 ? ErrorCode.NotFound : ErrorCode.Upstream;
     const retryable = status === undefined || status === 429 || status >= 500;
-    super(code, message, { retryable, cause: options.cause, ...(code === ErrorCode.Auth ? { hint: AUTH_HINT } : {}) });
+    const hint = code === ErrorCode.Auth ? AUTH_HINT : code === ErrorCode.Forbidden ? FORBIDDEN_HINT : undefined;
+    super(code, message, { retryable, cause: options.cause, ...(hint ? { hint } : {}) });
     this.status = status;
     this.path = options.path;
   }
 }
 
+// SmartUI answers 403 to a valid key that lacks a project permission, or when the org has the feature turned off.
+const FORBIDDEN_HINT = 'The credentials work, but this user or organisation is not allowed to do this; the reason is in the message.';
 const AUTH_HINT = 'Check LT_USERNAME and LT_ACCESS_KEY in the MCP server config; the access key is under Profile > Access key in TestMu AI.';

@@ -1,8 +1,9 @@
 import { API_PATH } from '../constants/index.js';
 import { ApiError, ErrorCode, NotFoundError } from '../errors.js';
+import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
 import type { Build, BuildScreenshots, Project } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
-import { buildListDto, buildScreenshotsDto, projectListDto } from './dto.js';
+import { aiDiffDto, buildListDto, buildScreenshotsDto, createdProjectDto, projectListDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot } from './mappers.js';
 
@@ -13,6 +14,60 @@ export interface SmartUIApi {
   getBuildScreenshots(projectId: string, buildId: string): Promise<BuildScreenshots>;
   // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
   getArtefact(key: string): Promise<Buffer | null>;
+  getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]>;
+  saveRegions(request: SaveRegionsRequest): Promise<void>;
+  updateScreenshots(request: ScreenshotUpdate): Promise<string>;
+  getAIDiff(request: AIDiffRequest): Promise<AIDiffResult>;
+  createProject(request: CreateProjectRequest): Promise<CreatedProject>;
+}
+
+export const SCREENSHOT_ACTIVITIES = ['approve', 'reject', 'approve-move'] as const;
+export type ScreenshotActivity = (typeof SCREENSHOT_ACTIVITIES)[number];
+
+export interface ScreenshotUpdate {
+  activity: ScreenshotActivity;
+  projectId: string;
+  buildId: string;
+  baselineBuildId: string | null;
+  screenshotIds: string[];
+  approver: string;
+}
+
+export interface SaveRegionsRequest {
+  projectId: string;
+  projectCategory: string;
+  buildId: string;
+  screenshotName: string;
+  resolution: string;
+  browser: string;
+  currentScreenshotId: string;
+  baselineScreenshotId: string | null;
+  regions: Record<string, unknown>[];
+}
+
+export interface AIDiffRequest {
+  orgId: number;
+  projectId: string;
+  buildId: string;
+  screenshotName: string;
+  baselineScreenshotId: string;
+  currentScreenshotId: string;
+  currentScreenshotUrl: string;
+  compute: boolean;
+}
+
+export type AIDiffResult = { state: 'ready'; diff: AIDiff } | { state: 'processing' } | { state: 'none' };
+
+export interface CreateProjectRequest {
+  name: string;
+  category: 'web' | 'app';
+}
+
+export interface CreatedProject {
+  id: string;
+  name: string;
+  category: string | null;
+  platform: string | null;
 }
 
 export class DesSmartUIApi implements SmartUIApi {
@@ -62,6 +117,122 @@ export class DesSmartUIApi implements SmartUIApi {
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
       throw error;
     }
+  }
+
+  async getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {
+    const raw = await this.http.json('GET', API_PATH.TESTINFO, {
+      query: { projectId, buildId, requiredRectangles: true, offset: 0, limit: 1 },
+      base64Query: { screenshotName: Buffer.from(screenshotName).toString('base64') },
+    });
+    const dto = parse(testinfoDto, raw, API_PATH.TESTINFO);
+    const shot = (dto.data?.Screenshots ?? []).find((s) => s.screenshotname === screenshotName);
+    const mappings: ScreenshotMapping[] = [];
+    for (const image of shot?.Images ?? []) {
+      for (const mapping of image.screenshotMapping ?? []) {
+        const currentId = mapping.tobeComparedScreenshotData?.screenshotId;
+        if (!currentId) continue;
+        mappings.push({
+          browser: image.browserName ?? '',
+          resolution: mapping.resolution || mapping.deviceName || '',
+          currentScreenshotId: currentId,
+          baselineScreenshotId: mapping.baselineScreenshotData?.screenshotId || null,
+          regions: (mapping.tobeComparedScreenshotData?.rectangles ?? []).map((r) => toRegion(r as never)),
+        });
+      }
+    }
+    return mappings;
+  }
+
+  // The endpoint stores the full list it receives for that screenshot, so callers always send every region to keep.
+  async saveRegions(request: SaveRegionsRequest): Promise<void> {
+    await this.http.json('POST', API_PATH.REGIONS, {
+      body: {
+        projectId: request.projectId,
+        projectCategory: request.projectCategory,
+        buildId: request.buildId,
+        screenshotName: request.screenshotName,
+        resolution: request.resolution,
+        rectangles: request.regions,
+        tobeComparedScreenshotids: [
+          {
+            configuration: request.browser,
+            tobeComparedScreenshotId: request.currentScreenshotId,
+            baselineScreenshotId: request.baselineScreenshotId ?? '',
+            isActive: true,
+          },
+        ],
+        applyToAllPages: false,
+      },
+    });
+  }
+
+  async updateScreenshots(request: ScreenshotUpdate): Promise<string> {
+    const approving = request.activity.startsWith('approve');
+    const raw = await this.http.json<{ message?: string } | undefined>('PUT', API_PATH.SCREENSHOT_STATUS, {
+      body: {
+        screenshots: request.screenshotIds,
+        approveScreenshots: approving ? request.screenshotIds : [],
+        smartIgnoreScreenshots: [],
+        status: approving ? 'Approved' : request.activity.startsWith('reject') ? 'rejected' : '',
+        approver: request.approver,
+        projectId: request.projectId,
+        buildId: request.buildId,
+        baselineBuildId: request.baselineBuildId ?? '',
+        activity: request.activity,
+        gdprCompliance: false,
+      },
+    });
+    return raw?.message ?? '';
+  }
+
+  async getAIDiff(request: AIDiffRequest): Promise<AIDiffResult> {
+    let raw: unknown;
+    try {
+      raw = await this.http.json('POST', API_PATH.AI_DIFF, {
+        body: {
+          orgId: request.orgId,
+          projectId: request.projectId,
+          buildId: request.buildId,
+          screenshotName: request.screenshotName,
+          firstScreenshotId: request.baselineScreenshotId,
+          secondScreenshotId: request.currentScreenshotId,
+          tobeComparedScreenshotUrl: request.currentScreenshotUrl,
+          computeAIDiff: request.compute,
+        },
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return { state: 'none' };
+      throw error;
+    }
+    const dto = parse(aiDiffDto, raw, API_PATH.AI_DIFF);
+    if (dto.message && !dto.elements) return { state: 'processing' };
+    const boxes = new Map((dto.paintedBoxes?.currentBoxes ?? []).map((b) => [b.boxId ?? '', b]));
+    return {
+      state: 'ready',
+      diff: {
+        mismatchPercentage: dto.misMatchPercentage ?? null,
+        changes: (dto.elements ?? []).map((e) => {
+          const box = boxes.get(e.boxId ?? '');
+          return {
+            title: e.title ?? '',
+            description: e.description ?? '',
+            elementType: e.element_type ?? null,
+            likelyBug: e.likelyBug ?? false,
+            hidden: e.hide ?? false,
+            box: box ? { x: box.x, y: box.y, width: box.width, height: box.height } : null,
+          };
+        }),
+      },
+    };
+  }
+
+  // The response echoes the creator's access key and the project token; neither is mapped.
+  async createProject(request: CreateProjectRequest): Promise<CreatedProject> {
+    const raw = await this.http.json('POST', API_PATH.CREATE_PROJECT, {
+      body: { name: request.name, projectCategory: request.category, platform: request.category },
+    });
+    const data = parse(createdProjectDto, raw, API_PATH.CREATE_PROJECT).data;
+    return { id: data.projectId, name: data.name ?? request.name, category: data.projectCategory ?? null, platform: data.platform ?? null };
   }
 }
 

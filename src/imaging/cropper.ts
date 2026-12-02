@@ -18,6 +18,7 @@ export interface CropOptions {
 
 export interface ImageCropper {
   crop(image: Buffer, region: Box, options?: Partial<CropOptions>): Promise<Crop | null>;
+  size(image: Buffer): Promise<{ width: number; height: number } | null>;
 }
 
 const DEFAULTS: CropOptions = { maxEdge: EVIDENCE.MAX_CROP_EDGE_PX, maxBytes: EVIDENCE.MAX_IMAGE_BYTES };
@@ -26,6 +27,11 @@ const DEFAULTS: CropOptions = { maxEdge: EVIDENCE.MAX_CROP_EDGE_PX, maxBytes: EV
 const MAX_INPUT_PIXELS = 268_402_689;
 
 export class SharpCropper implements ImageCropper {
+  async size(image: Buffer): Promise<{ width: number; height: number } | null> {
+    const { width, height } = await sharp(image, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
+    return width && height ? { width, height } : null;
+  }
+
   async crop(image: Buffer, region: Box, options: Partial<CropOptions> = {}): Promise<Crop | null> {
     const { maxEdge, maxBytes } = { ...DEFAULTS, ...options };
     const metadata = await sharp(image, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();

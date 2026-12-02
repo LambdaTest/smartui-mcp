@@ -158,6 +158,11 @@ export class EvidenceService {
     };
   }
 
+  async imageSize(screenshot: Screenshot): Promise<{ width: number; height: number } | null> {
+    const image = screenshot.artefacts.current ? await this.deps.artefacts.get(screenshot.artefacts.current) : null;
+    return image ? this.deps.cropper.size(image) : null;
+  }
+
   async crops(screenshot: Screenshot, area: Area): Promise<{ crops: CropFile[]; images: CropImage[] }> {
     const images: CropImage[] = [];
     const crops = await this.cropArea(screenshot, area, await this.sourceImages(screenshot, area.side), images);
