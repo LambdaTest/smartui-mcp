@@ -39,9 +39,8 @@ export class ToolRegistry {
     if (!tool) return errorResult(new InvalidInputError(`Unknown tool: ${name}`));
     const parsed = tool.input.safeParse(args ?? {});
     if (!parsed.success) {
-      const issue = parsed.error.issues[0];
-      const field = issue?.path.join('.') || 'input';
-      return errorResult(new InvalidInputError(`${field}: ${issue?.message ?? 'invalid value'}`));
+      const allowed = Object.keys(tool.input.shape);
+      return errorResult(new InvalidInputError(describeIssues(parsed.error.issues, allowed), 'Fix the fields listed and call the tool again.'));
     }
     try {
       return successResult(await tool.run(parsed.data, this.context), options.inlineImages ?? true);
@@ -68,4 +67,26 @@ function toListedTool(tool: ToolDefinition): ListedTool {
       openWorldHint: tool.hints.openWorld,
     },
   };
+}
+
+const MAX_ISSUES = 5;
+
+interface Issue {
+  code: string;
+  path: PropertyKey[];
+  message: string;
+  input?: unknown;
+  keys?: string[];
+}
+
+// Models fix all their mistakes in one retry when every problem is named, not only the first.
+export function describeIssues(issues: readonly Issue[], allowed: readonly string[]): string {
+  const lines = issues.slice(0, MAX_ISSUES).map((issue) => {
+    const field = issue.path.map(String).join('.') || 'input';
+    if (issue.code === 'unrecognized_keys') return `unknown field(s) ${(issue.keys ?? []).join(', ')}; the fields are ${allowed.join(', ')}`;
+    if (issue.code === 'invalid_type' && issue.input === undefined) return `${field} is required`;
+    return `${field}: ${issue.message}`;
+  });
+  const more = issues.length > MAX_ISSUES ? ` (and ${issues.length - MAX_ISSUES} more)` : '';
+  return `Invalid input: ${lines.join('; ')}${more}.`;
 }

@@ -156,7 +156,16 @@ function describeFailure(cause: unknown): string {
   return String(cause);
 }
 
+// SmartUI errors carry their reason in a JSON error or message field; gateway failures return HTML pages.
 async function bodySnippet(response: Response): Promise<string> {
-  const text = await response.text().catch(() => '');
-  return text.replace(/\s+/g, ' ').slice(0, 200) || 'empty body';
+  const text = (await response.text().catch(() => '')).trim();
+  if (!text) return 'empty body';
+  try {
+    const body = JSON.parse(text) as { error?: unknown; message?: unknown };
+    const reason = typeof body.error === 'string' ? body.error : typeof body.message === 'string' ? body.message : null;
+    if (reason) return reason.slice(0, 300);
+  } catch {
+    if (/^<(!doctype|html)/i.test(text)) return 'an HTML error page from the gateway';
+  }
+  return text.replace(/\s+/g, ' ').slice(0, 200);
 }
