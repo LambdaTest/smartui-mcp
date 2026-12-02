@@ -1,0 +1,119 @@
+import fs from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { data, testContext, text } from './helpers/context.js';
+import { BUILD_PREFIX, screenshot } from './helpers/fixtures.js';
+
+const REF = { project_id: 'p', build_id: 'b', screenshot_id: 'ss-1' };
+const CURRENT = `${BUILD_PREFIX}/base-screenshots/pricing.png`;
+const BASELINE = 'org-33244476/01M700VD3XV0JH674JMVBE22MS/base-build/base-screenshots/pricing.png';
+const DIFF = `${BUILD_PREFIX}/compared-screenshots/cmp-1.png`;
+
+function setup(options: Parameters<typeof testContext>[0] = {}) {
+  const ctx = testContext(options);
+  ctx.api.screenshots = {
+    build: { id: 'b', name: '' },
+    screenshots: [screenshot({ id: 'ss-1', artefacts: { current: CURRENT, baseline: BASELINE, diff: DIFF, baselineDiff: null } })],
+  };
+  ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, {
+    baselineDiffs: [],
+    capturedDiffs: [
+      { x: 100, y: 100, width: 120, height: 30 },
+      { x: 600, y: 500, width: 40, height: 20 },
+    ],
+  });
+  const heading = (text: string) => ({ elementId: '/html/body/h1', tagName: 'H1', textContent: text, box: { x: 100, y: 100, width: 120, height: 30 } });
+  ctx.api.setJson('org-33244476/01M700VD3XV0JH674JMVBE22MS/base-build/elementsData/pricing.json', { version: 1, capture: { rect: { x: 0, y: 0, width: 1366, height: 900 } }, elements: [heading('Profile settings')] });
+  ctx.api.setJson(`${BUILD_PREFIX}/elementsData/pricing.json`, { version: 1, capture: { rect: { x: 0, y: 0, width: 1366, height: 900 } }, elements: [heading('Account settings')] });
+  for (const key of [CURRENT, BASELINE, DIFF]) ctx.api.artefacts.set(key, Buffer.from(key.includes('compared') ? 'diff' : key.includes('base-build') ? 'baseline' : 'current'));
+  return ctx;
+}
+
+describe('smartui_get_dom_changes', () => {
+  it('explains an area from the page structure and leaves the other unexplained', async () => {
+    const { registry } = setup();
+    const result = await registry.call('smartui_get_dom_changes', REF);
+    expect(data(result).areas[0].dom.changes).toEqual([
+      {
+        kind: 'text', label: 'needs_verdict', element: '/html/body/h1', tag: 'h1',
+        box: { x: 100, y: 100, width: 120, height: 30 }, before: 'Profile settings', after: 'Account settings',
+      },
+    ]);
+    expect(data(result).areas[1].dom.changes).toEqual([]);
+    expect(text(result)).toContain('explain 1 of 2 area(s)');
+    expect(result.content.some((c) => c.type === 'image')).toBe(false);
+  });
+
+  it('says when no page structure was captured', async () => {
+    const ctx = setup();
+    ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
+    const result = await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(data(result).dom_available).toEqual({ baseline: true, current: false });
+    expect(text(result)).toContain('no page structure was captured for the current screenshot;');
+  });
+});
+
+describe('smartui_get_change_evidence', () => {
+  it('crops only the area the page structure does not explain', async () => {
+    const { registry, cropper } = setup();
+    const result = await registry.call('smartui_get_change_evidence', REF);
+    const areas = data(result).areas;
+    expect(areas.map((a: { explained_by_dom: boolean; crops: unknown }) => [a.explained_by_dom, a.crops === null])).toEqual([
+      [true, true],
+      [false, false],
+    ]);
+    expect(cropper.regions).toEqual([
+      { x: 584, y: 484, width: 72, height: 52 },
+      { x: 584, y: 484, width: 72, height: 52 },
+      { x: 584, y: 484, width: 72, height: 52 },
+    ]);
+    const labels = result.content.filter((c) => c.type === 'text').slice(1).map((c) => (c.type === 'text' ? c.text : ''));
+    expect(labels).toEqual(['a2 baseline', 'a2 current', 'a2 diff']);
+    expect(result.content.filter((c) => c.type === 'image')).toHaveLength(3);
+    for (const crop of areas[1].crops) expect(fs.existsSync(crop.file)).toBe(true);
+  });
+
+  it('crops explained areas too when asked', async () => {
+    const { registry } = setup();
+    const result = await registry.call('smartui_get_change_evidence', { ...REF, crops_for_explained: true });
+    expect(result.content.filter((c) => c.type === 'image')).toHaveLength(6);
+  });
+
+  it('pages by the image budget and names the areas left', async () => {
+    const { registry } = setup({ budget: { images: 3 } });
+    const first = await registry.call('smartui_get_change_evidence', { ...REF, crops_for_explained: true });
+    expect(data(first).areas.map((a: { area_id: string }) => a.area_id)).toEqual(['a1']);
+    expect(data(first).remaining_area_ids).toEqual(['a2']);
+    expect(text(first)).toContain('1 more area(s) in the next call');
+    const second = await registry.call('smartui_get_change_evidence', { ...REF, crops_for_explained: true, area_ids: ['a2'] });
+    expect(data(second).remaining_area_ids).toEqual([]);
+  });
+
+  it('rejects unknown area ids with a pointer to the areas tool', async () => {
+    const { registry } = setup();
+    const result = await registry.call('smartui_get_change_evidence', { ...REF, area_ids: ['a9'] });
+    expect(data(result).error).toMatchObject({ code: 'not_found', hint: expect.stringContaining('smartui_get_diff_areas') });
+  });
+});
+
+describe('smartui_get_crops', () => {
+  it('crops an area by id', async () => {
+    const { registry, cropper } = setup();
+    const result = await registry.call('smartui_get_crops', { ...REF, area_id: 'a1' });
+    expect(data(result).crops).toHaveLength(3);
+    expect(cropper.regions[0]).toEqual({ x: 84, y: 84, width: 152, height: 62 });
+  });
+
+  it('crops any rectangle', async () => {
+    const { registry, cropper } = setup();
+    await registry.call('smartui_get_crops', { ...REF, x: 0, y: 0, width: 50, height: 50 });
+    expect(cropper.regions[0]).toEqual({ x: -16, y: -16, width: 82, height: 82 });
+  });
+
+  it('needs exactly one of area_id or a full rectangle', async () => {
+    const { registry } = setup();
+    for (const args of [{}, { area_id: 'a1', x: 1, y: 1, width: 1, height: 1 }, { x: 1, y: 1 }]) {
+      const result = await registry.call('smartui_get_crops', { ...REF, ...args });
+      expect(data(result).error.code).toBe('invalid_input');
+    }
+  });
+});

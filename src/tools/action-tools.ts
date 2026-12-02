@@ -1,0 +1,219 @@
+import { z } from 'zod/v4';
+import { REGION_TYPES, type Region } from '../domain/regions.js';
+import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
+import type { ActionsService, Decision, StatusChangeResult } from '../services/actions-service.js';
+import { buildId, projectId, screenshotId } from './inputs.js';
+import { presentProject, presentScreenshot } from './present.js';
+
+const WRITE: ToolHints = { readOnly: false, destructive: false, idempotent: true, openWorld: false };
+
+const screenshotIds = z
+  .array(screenshotId)
+  .min(1)
+  .max(500)
+  .optional()
+  .describe('Screenshot ids (ss_id) to change; leave out and set whole_build to change every open screenshot');
+const wholeBuild = z
+  .boolean()
+  .optional()
+  .describe('true to change every screenshot in the build that still waits for a decision, instead of screenshot_ids');
+
+function presentStatusChange(result: StatusChangeResult) {
+  return {
+    changed: result.changed.map(presentScreenshot),
+    unchanged: result.unchanged.map(presentScreenshot),
+    not_found: result.notFound,
+  };
+}
+
+function statusSummary(verb: string, result: StatusChangeResult): string {
+  const parts = [`${verb} ${result.changed.length} screenshot(s).`];
+  if (result.unchanged.length) parts.push(`${result.unchanged.length} did not change; check their status.`);
+  if (result.notFound.length) parts.push(`${result.notFound.length} id(s) are not in this build.`);
+  return parts.join(' ');
+}
+
+function statusTool(name: string, title: string, decision: Decision, verb: string, description: string, hints: ToolHints) {
+  return defineTool({
+    name,
+    title,
+    description,
+    input: z.object({ project_id: projectId, build_id: buildId, screenshot_ids: screenshotIds, whole_build: wholeBuild }).strict(),
+    hints,
+    async run(input, { actions }) {
+      const result = await actions.changeStatus(input.project_id, input.build_id, decision, {
+        screenshotIds: input.screenshot_ids,
+        wholeBuild: input.whole_build,
+      });
+      return { summary: statusSummary(verb, result), data: presentStatusChange(result) };
+    },
+  });
+}
+
+export const approveScreenshots = statusTool(
+  'smartui_approve_screenshots',
+  'Approve screenshots',
+  'approve',
+  'Approved',
+  'Approve screenshots of a build, so their changes are accepted. Give screenshot_ids, or whole_build: true for every ' +
+    'screenshot still waiting for a decision. The new status is read back, and ids that did not change are reported.',
+  WRITE,
+);
+
+export const rejectScreenshots = statusTool(
+  'smartui_reject_screenshots',
+  'Reject screenshots',
+  'reject',
+  'Rejected',
+  'Reject screenshots of a build, marking their changes as bugs. Give screenshot_ids, or whole_build: true for every ' +
+    'screenshot still waiting for a decision. The new status is read back, and ids that did not change are reported.',
+  WRITE,
+);
+
+export const moveToBaseline = statusTool(
+  'smartui_move_to_baseline',
+  'Approve screenshots and move them to the baseline',
+  'approve-move',
+  'Approved and moved',
+  'Approve screenshots and copy them into the baseline build, so later builds compare against them. This replaces the ' +
+    'baseline images of those screenshots. Give screenshot_ids, or whole_build: true for every open screenshot.',
+  { readOnly: false, destructive: true, idempotent: true, openWorld: false },
+);
+
+const ref = { project_id: projectId, build_id: buildId, screenshot_id: screenshotId };
+
+function presentRegion(region: Region) {
+  return { region_id: region.id, type: region.type, rect: region.rect };
+}
+
+export const getScreenshotRegions = defineTool({
+  name: 'smartui_get_screenshot_regions',
+  title: 'Get the regions of a screenshot',
+  description:
+    'List the ignore and select regions saved on a screenshot, with their region ids and rectangles in screenshot ' +
+    'pixels. Use a region_id with smartui_remove_region. Read-only.',
+  input: z.object(ref).strict(),
+  hints: READ_ONLY,
+  async run(input, { actions }) {
+    const { screenshot, mapping } = await actions.regions({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id });
+    return {
+      summary: `${screenshot.name}: ${mapping.regions.length} region(s).`,
+      data: { screenshot: presentScreenshot(screenshot), regions: mapping.regions.map(presentRegion) },
+    };
+  },
+});
+
+const pixels = (what: string, min = 0) => z.number().int().min(min).max(100_000).describe(what);
+
+export const addRegion = defineTool({
+  name: 'smartui_add_region',
+  title: 'Add a region to a screenshot',
+  description:
+    'Save an ignore region (changes inside it are not compared) or a select region (only changes inside it are ' +
+    'compared) on a screenshot, in current-screenshot pixels. A screenshot holds either ignore or select regions, not ' +
+    'both. Regions saved on the latest build carry over to later builds.',
+  input: z
+    .object({
+      ...ref,
+      region_type: z.enum(REGION_TYPES).describe('ignore to skip changes inside the rectangle, select to compare only inside it'),
+      x: pixels('Left edge in pixels'),
+      y: pixels('Top edge in pixels'),
+      width: pixels('Width in pixels', 1),
+      height: pixels('Height in pixels', 1),
+    })
+    .strict(),
+  hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
+  async run(input, { actions }) {
+    const rect = { x: input.x, y: input.y, width: input.width, height: input.height };
+    const result = await actions.addRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, rect, input.region_type);
+    return {
+      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}; ${result.regions.length} region(s) now.`,
+      data: { added: presentRegion(result.added), regions: result.regions.map(presentRegion) },
+    };
+  },
+});
+
+export const removeRegion = defineTool({
+  name: 'smartui_remove_region',
+  title: 'Remove a region from a screenshot',
+  description: 'Delete one saved region from a screenshot by its region_id, from smartui_get_screenshot_regions. The other regions are kept.',
+  input: z.object({ ...ref, region_id: z.string().regex(/^r-(ignore|select)-\d+-\d+-\d+x\d+$/).describe('Region id, from smartui_get_screenshot_regions') }).strict(),
+  hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
+  async run(input, { actions }) {
+    const result = await actions.removeRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, input.region_id);
+    return {
+      summary: `${result.screenshot.name}: removed ${input.region_id}; ${result.regions.length} region(s) left.`,
+      data: { regions: result.regions.map(presentRegion) },
+    };
+  },
+});
+
+function aiDiffOutput(result: Awaited<ReturnType<ActionsService['aiDiff']>>) {
+  const name = result.screenshot.name;
+  if (result.state !== 'ready' || !result.diff) {
+    const summary =
+      result.state === 'processing'
+        ? `${name}: the AI diff is still running; call smartui_get_ai_diff again in a minute.`
+        : `${name}: no AI diff is stored for this screenshot.`;
+    return { summary, data: { screenshot: presentScreenshot(result.screenshot), state: result.state } };
+  }
+  const shown = result.diff.changes.filter((c) => !c.hidden);
+  return {
+    summary: `${name}: ${shown.length} AI-described change(s), ${shown.filter((c) => c.likelyBug).length} flagged as likely bugs.`,
+    data: {
+      screenshot: presentScreenshot(result.screenshot),
+      state: result.state,
+      mismatch_percentage: result.diff.mismatchPercentage,
+      changes: shown.map((c) => ({ title: c.title, description: c.description, element_type: c.elementType, likely_bug: c.likelyBug, box: c.box })),
+    },
+  };
+}
+
+export const getAIDiff = defineTool({
+  name: 'smartui_get_ai_diff',
+  title: 'Get the stored AI diff of a screenshot',
+  description:
+    'Read the SmartUI Visual AI description of a screenshot\'s changes if one was already made, with a title, ' +
+    'description and box per change. It never starts a new one and spends no credits. Read-only.',
+  input: z.object(ref).strict(),
+  hints: READ_ONLY,
+  async run(input, { actions }) {
+    return aiDiffOutput(await actions.aiDiff({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, false));
+  },
+});
+
+export const runAIDiff = defineTool({
+  name: 'smartui_run_ai_diff',
+  title: 'Run the AI diff of a screenshot',
+  description:
+    'Ask SmartUI Visual AI to describe a screenshot\'s changes. A stored result is returned as is; otherwise this spends ' +
+    'AI credits from the organisation, so try smartui_get_ai_diff first. Waits up to 90 seconds for the result.',
+  input: z.object(ref).strict(),
+  hints: { readOnly: false, destructive: true, idempotent: false, openWorld: true },
+  async run(input, { actions }) {
+    return aiDiffOutput(await actions.aiDiff({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, true));
+  },
+});
+
+export const createProject = defineTool({
+  name: 'smartui_create_project',
+  title: 'Create a SmartUI project',
+  description:
+    'Create a SmartUI project for web or app screenshots. Returns the project id. Organisations on unified projects ' +
+    'get an omni project, which takes both. The project token for the CLI is shown on the project settings page; it is ' +
+    'not returned here.',
+  input: z
+    .object({
+      name: z.string().trim().min(1).max(100).describe('Project name'),
+      category: z.enum(['web', 'app']).describe('web for browser screenshots, app for mobile app screenshots'),
+    })
+    .strict(),
+  hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
+  async run(input, { api }) {
+    const project = await api.createProject({ name: input.name, category: input.category });
+    return {
+      summary: `Created project ${project.name} (${project.id}).`,
+      data: { project: { project_id: project.id, name: project.name, category: project.category, platform: project.platform } },
+    };
+  },
+});

@@ -1,0 +1,83 @@
+import type { Area, Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { AreaDom, CropFile, LabelledChange } from '../services/evidence-service.js';
+
+// Tool output uses snake_case field names, like the hosted SmartUI MCP server.
+
+export function presentProject(project: Project) {
+  return {
+    project_id: project.id,
+    name: project.name,
+    platform: project.platform,
+    project_type: project.type,
+    category: project.category,
+    build_count: project.buildCount,
+    latest_build_status: project.latestBuildStatus,
+  };
+}
+
+export function presentBuild(build: Build) {
+  return {
+    build_id: build.id,
+    build_number: build.number,
+    name: build.name,
+    status: build.status,
+    branch: build.branch,
+    is_baseline: build.isBaseline,
+    baseline_build_id: build.baselineBuildId,
+    partial: build.partial,
+    commit_id: build.commitId,
+    created_at: build.createdAt,
+  };
+}
+
+export function presentScreenshot(screenshot: Screenshot) {
+  return {
+    ss_id: screenshot.id,
+    comparison_id: screenshot.comparisonId,
+    name: screenshot.name,
+    browser: screenshot.browser,
+    viewport: screenshot.viewport,
+    os: screenshot.os,
+    status: screenshot.status,
+    mismatch_percentage: screenshot.mismatchPercentage,
+  };
+}
+
+export function presentArea(area: Area) {
+  return { area_id: area.id, rect: area.rect, side: area.side, box_count: area.boxes.length };
+}
+
+export function presentChange(change: LabelledChange) {
+  return {
+    kind: change.kind,
+    label: change.label,
+    element: change.elementId,
+    tag: change.tag,
+    box: change.box,
+    ...(change.before !== undefined ? { before: change.before } : {}),
+    ...(change.after !== undefined ? { after: change.after } : {}),
+    ...(change.dx !== undefined ? { dx: change.dx, dy: change.dy } : {}),
+    ...(change.dw !== undefined ? { dw: change.dw, dh: change.dh } : {}),
+    ...(change.styles ? { styles: change.styles } : {}),
+    ...(change.descendants ? { descendants: change.descendants } : {}),
+  };
+}
+
+export function presentAreaDom(dom: AreaDom | null) {
+  if (!dom) return null;
+  return { changes: dom.changes.map(presentChange), more_changes: dom.truncated };
+}
+
+export function presentCrop(crop: CropFile) {
+  return { role: crop.role, file: crop.file, width: crop.width, height: crop.height, source_rect: crop.sourceRect };
+}
+
+export function countByStatus(screenshots: readonly Screenshot[]): Record<ScreenshotStatus, number> {
+  const counts: Record<ScreenshotStatus, number> = { approved: 0, rejected: 0, changes_found: 0, under_review: 0, new: 0, moved: 0, other: 0 };
+  for (const screenshot of screenshots) counts[screenshot.status] += 1;
+  return counts;
+}
+
+export function variantLabel(screenshot: Screenshot): string {
+  return [screenshot.browser, screenshot.viewport].filter(Boolean).join(' ') || 'default';
+}
