@@ -1,0 +1,71 @@
+import { artefactKeyFromUrl, comparisonIdFromKey } from '../domain/artefact-path.js';
+import type { Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { BuildDto, ProjectDto, ScreenshotDto } from './dto.js';
+
+// The project list also returns each project's token; it is deliberately not mapped so it can never reach the agent.
+export function toProject(dto: ProjectDto): Project {
+  return {
+    id: dto.projectId,
+    name: dto.name ?? '',
+    platform: dto.platform ?? null,
+    type: dto.projectType ?? null,
+    category: dto.projectCategory ?? null,
+    buildCount: dto.total ?? null,
+    latestBuildStatus: dto.recentBuildStatus?.status ?? null,
+  };
+}
+
+export function toBuild(dto: BuildDto): Build {
+  return {
+    id: dto.buildId,
+    number: dto.buildNumber ?? null,
+    name: dto.name ?? '',
+    status: dto.status ?? null,
+    branch: dto.branch ?? null,
+    isBaseline: dto.baseline ?? false,
+    baselineBuildId: dto.baselineBuildId ?? null,
+    partial: dto.partialBuild ?? false,
+    commitId: dto.commitId ?? null,
+    createdAt: validTimestamp(dto.createTimestamp),
+  };
+}
+
+export function toScreenshot(dto: ScreenshotDto): Screenshot {
+  // Smart Ignore comparisons have no compared_image; their diff image is captured_diff.
+  const diffKey = artefactKeyFromUrl(dto.compared_image) ?? artefactKeyFromUrl(dto.captured_diff);
+  return {
+    id: dto.captured_image_id,
+    comparisonId: dto.compared_image_id || comparisonIdFromKey(diffKey),
+    name: dto.screenshot_name ?? '',
+    browser: dto.browser_name ?? null,
+    viewport: dto.viewport ?? null,
+    os: dto.os ?? null,
+    mismatchPercentage: dto.mismatch_percentage ?? null,
+    status: toStatus(dto.status),
+    artefacts: {
+      current: artefactKeyFromUrl(dto.captured_image),
+      baseline: artefactKeyFromUrl(dto.baseline_image),
+      diff: diffKey,
+    },
+  };
+}
+
+const STATUS_MAP: Record<string, ScreenshotStatus> = {
+  approved: 'approved',
+  rejected: 'rejected',
+  'changes found': 'changes_found',
+  'under screening': 'under_review',
+  'under review': 'under_review',
+  'new-screenshot': 'new',
+  new: 'new',
+};
+
+export function toStatus(raw: string | null | undefined): ScreenshotStatus {
+  return STATUS_MAP[(raw ?? '').trim().toLowerCase()] ?? 'other';
+}
+
+// The latest-build lookup returns Go's zero time when it has no date.
+function validTimestamp(value: string | null | undefined): string | null {
+  if (!value || value.startsWith('0001-01-01')) return null;
+  return value;
+}

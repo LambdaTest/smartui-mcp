@@ -1,0 +1,155 @@
+import { ARTEFACT_HOST_SUFFIXES, HTTP } from '../constants/index.js';
+import { ApiError, AppError, ErrorCode } from '../errors.js';
+import { silentLogger, type Logger } from '../logging/logger.js';
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT';
+export type Query = Record<string, string | number | boolean | undefined>;
+type RedirectMode = 'follow' | 'manual';
+
+export interface HttpClientOptions {
+  baseUrl: string;
+  authorization: () => string;
+  log?: Logger;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+  attempts?: number;
+  backoffMs?: number;
+}
+
+export interface RequestOptions {
+  query?: Query;
+  body?: unknown;
+}
+
+export class HttpClient {
+  private readonly baseUrl: string;
+  private readonly authorization: () => string;
+  private readonly log: Logger;
+  private readonly fetchImpl: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly timeoutMs: number;
+  private readonly attempts: number;
+  private readonly backoffMs: number;
+
+  constructor(options: HttpClientOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/$/, '');
+    this.authorization = options.authorization;
+    this.log = options.log ?? silentLogger;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.timeoutMs = options.timeoutMs ?? HTTP.TIMEOUT_MS;
+    this.attempts = Math.max(1, options.attempts ?? HTTP.ATTEMPTS);
+    this.backoffMs = options.backoffMs ?? HTTP.BACKOFF_MS;
+  }
+
+  async json<T = unknown>(method: HttpMethod, path: string, options: RequestOptions = {}): Promise<T> {
+    const response = await this.send(method, path, options, 'follow');
+    const text = await response.text();
+    if (!text) return undefined as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch (cause) {
+      throw new ApiError(`${method} ${path} returned a response that is not JSON`, { status: response.status, path, cause });
+    }
+  }
+
+  // The artefact endpoint answers with a redirect to a signed link; the link is returned, never followed with our credentials.
+  async redirectLocation(path: string, query: Query): Promise<string> {
+    const response = await this.send('GET', path, { query }, 'manual');
+    const location = response.headers.get('location');
+    if (response.status < 300 || response.status >= 400 || !location) {
+      throw new ApiError(`GET ${path} did not redirect to a file (status ${response.status})`, { status: response.status, path });
+    }
+    assertArtefactHost(location);
+    return location;
+  }
+
+  async downloadSignedUrl(url: string, maxBytes: number = HTTP.MAX_ARTEFACT_BYTES): Promise<Buffer> {
+    assertArtefactHost(url);
+    const where = describeUrl(url);
+    const response = await this.withTimeout((signal) => this.fetchImpl(url, { signal }));
+    if (!response.ok) throw new ApiError(`Download of ${where} failed (status ${response.status})`, { status: response.status, path: where });
+    const declared = Number(response.headers.get('content-length') ?? '0');
+    if (declared > maxBytes) throw new AppError(ErrorCode.Upstream, `${where} is ${declared} bytes, over the ${maxBytes} byte limit`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > maxBytes) throw new AppError(ErrorCode.Upstream, `${where} is over the ${maxBytes} byte limit`);
+    return bytes;
+  }
+
+  private async send(method: HttpMethod, path: string, options: RequestOptions, redirect: RedirectMode): Promise<Response> {
+    const url = this.buildUrl(path, options.query);
+    const init: RequestInit = {
+      method,
+      redirect,
+      headers: {
+        authorization: this.authorization(),
+        accept: 'application/json',
+        ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    };
+    // Only reads are retried; a repeated write could apply twice.
+    const attempts = method === 'GET' ? this.attempts : 1;
+
+    for (let attempt = 1; ; attempt++) {
+      const started = Date.now();
+      try {
+        const response = await this.withTimeout((signal) => this.fetchImpl(url, { ...init, signal }));
+        this.log.debug('http', { method, path, status: response.status, ms: Date.now() - started, attempt });
+        if (response.ok || (redirect === 'manual' && response.status >= 300 && response.status < 400)) return response;
+        const error = new ApiError(`${method} ${path} failed with status ${response.status}: ${await bodySnippet(response)}`, {
+          status: response.status,
+          path,
+        });
+        if (!error.retryable || attempt >= attempts) throw error;
+      } catch (cause) {
+        if (cause instanceof ApiError && (!cause.retryable || attempt >= attempts)) throw cause;
+        if (!(cause instanceof ApiError) && attempt >= attempts) {
+          throw new ApiError(`${method} ${path} failed: ${describeFailure(cause)}`, { path, cause });
+        }
+        this.log.debug('http retry', { method, path, attempt, reason: describeFailure(cause) });
+      }
+      await this.sleep(this.backoffMs * 2 ** (attempt - 1));
+    }
+  }
+
+  private buildUrl(path: string, query: Query | undefined): string {
+    const url = new URL(`${this.baseUrl}${path}`);
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    }
+    return url.toString();
+  }
+
+  private async withTimeout(run: (signal: AbortSignal) => Promise<Response>): Promise<Response> {
+    return run(AbortSignal.timeout(this.timeoutMs));
+  }
+}
+
+export function basicAuthorization(username: string, accessKey: string): string {
+  return `Basic ${Buffer.from(`${username}:${accessKey}`).toString('base64')}`;
+}
+
+function assertArtefactHost(url: string): void {
+  const host = new URL(url).hostname;
+  if (new URL(url).protocol !== 'https:' || !ARTEFACT_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    throw new AppError(ErrorCode.Upstream, `Refusing to download from an unexpected host: ${host}`);
+  }
+}
+
+// Signed links carry their signature in the query string, so only host and path are ever shown.
+function describeUrl(url: string): string {
+  const { origin, pathname } = new URL(url);
+  return `${origin}${pathname}`;
+}
+
+function describeFailure(cause: unknown): string {
+  if (cause instanceof Error) return cause.name === 'TimeoutError' ? 'timed out' : cause.message;
+  return String(cause);
+}
+
+async function bodySnippet(response: Response): Promise<string> {
+  const text = await response.text().catch(() => '');
+  return text.replace(/\s+/g, ' ').slice(0, 200) || 'empty body';
+}
