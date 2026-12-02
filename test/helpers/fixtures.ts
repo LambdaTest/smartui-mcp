@@ -48,6 +48,7 @@ export function build(overrides: Partial<Build> = {}): Build {
     commitId: 'abc123',
     createdAt: '2026-12-01T10:00:00Z',
     category: 'omni',
+    comparisonStrategy: 'smart-ignore',
     ...overrides,
   };
 }

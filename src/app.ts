@@ -5,6 +5,7 @@ import { requireCredentials, type Config } from './config/config.js';
 import { API_BASE_URL } from './constants/index.js';
 import { basicAuthorization, HttpClient } from './http/http-client.js';
 import { SharpCropper, type ImageCropper } from './imaging/cropper.js';
+import { SharpPixelDiffer, type PixelDiffer } from './imaging/pixel-diff.js';
 import { createLogger, type Logger } from './logging/logger.js';
 import { ToolRegistry } from './mcp/registry.js';
 import { createMcpServer } from './mcp/server.js';
@@ -26,6 +27,7 @@ export interface AppOverrides {
   api?: SmartUIApi;
   artefacts?: ArtefactStore;
   cropper?: ImageCropper;
+  differ?: PixelDiffer;
   tools?: readonly ToolDefinition[];
   log?: Logger;
   fetchImpl?: typeof fetch;
@@ -52,6 +54,7 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
     api,
     artefacts,
     cropper: overrides.cropper ?? new SharpCropper(),
+    differ: overrides.differ ?? new SharpPixelDiffer(),
     cropDir: path.join(envHome, 'crops'),
   });
   const review = new ReviewService({ api, evidence, store: new FileReviewStore(path.join(envHome, 'reviews')) });

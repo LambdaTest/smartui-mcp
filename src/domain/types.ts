@@ -28,6 +28,8 @@ export interface Build {
   createdAt: string | null;
   // Project category of the build (web, omni, pdf...), which some write endpoints need.
   category: string | null;
+  // p2p (strict pixel comparison) or smart-ignore; it decides which comparison set each screenshot's status.
+  comparisonStrategy: string | null;
 }
 
 export const SCREENSHOT_STATUSES = ['approved', 'rejected', 'changes_found', 'under_review', 'new', 'moved', 'other'] as const;
@@ -64,6 +66,10 @@ export interface DiffBoxes {
   baseline: Box[];
   current: Box[];
 }
+
+// smart_ignore: SmartUI's stored Smart Ignore boxes. strict: changed pixels found by comparing the two images here,
+// for builds whose status comes from strict comparison, which Smart Ignore's shift-tolerant boxes under-report.
+export type DiffSource = 'smart_ignore' | 'strict';
 
 // Most areas come from the current screenshot's diff boxes; content that was only removed shows up on the baseline side alone.
 export type AreaSide = 'current' | 'baseline';

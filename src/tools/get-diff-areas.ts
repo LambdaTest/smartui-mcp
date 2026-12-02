@@ -8,12 +8,14 @@ export const getDiffAreas = defineTool({
   title: 'Get the changed areas of a screenshot',
   description:
     'Get where a screenshot differs from its baseline, as numbered areas (area_id, x, y, width, height in the current ' +
-    'screenshot). Nearby diff boxes are merged into one area. An empty list means no differences were recorded. Read-only.',
+    'screenshot). Nearby diff boxes are merged into one area. diff_source says where they come from: smart_ignore ' +
+    '(SmartUI\'s stored boxes) or strict (changed pixels, computed here for builds compared strictly). An empty list ' +
+    'means no differences were found. Read-only.',
   input: z.object({ project_id: projectId, build_id: buildId, screenshot_id: screenshotId }).strict(),
   hints: READ_ONLY,
   async run(input, { evidence }) {
     const screenshot = await evidence.findScreenshot({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id });
-    const { boxes, areas } = await evidence.areas(screenshot);
+    const { boxes, areas, source } = await evidence.areas(screenshot);
     const label = `${screenshot.name} (${variantLabel(screenshot)})`;
     return {
       summary: boxes
@@ -21,6 +23,7 @@ export const getDiffAreas = defineTool({
         : `${label}: no diff boxes are stored for this screenshot.`,
       data: {
         screenshot: presentScreenshot(screenshot),
+        diff_source: source,
         diff_boxes_found: boxes !== null,
         areas: areas.map(presentArea),
         baseline_box_count: boxes?.baseline.length ?? 0,

@@ -6,13 +6,15 @@ import type { ArtefactStore } from '../artefacts/artefact-store.js';
 import { toAreas } from '../domain/areas.js';
 import { buildLocation, diffBoxesKey, elementsKeyForImage } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
+import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
-import { explainMoves } from '../domain/move-causes.js';
 import type { PageElement } from '../domain/elements.js';
 import { pad } from '../domain/geometry.js';
-import type { Area, AreaSide, Box, DiffBoxes, Screenshot } from '../domain/types.js';
+import { explainMoves } from '../domain/move-causes.js';
+import type { Area, AreaSide, Box, DiffBoxes, DiffSource, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
 import type { ImageCropper } from '../imaging/cropper.js';
+import type { PixelDiffer } from '../imaging/pixel-diff.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
 
 export const CROP_ROLES = ['baseline', 'current', 'diff'] as const;
@@ -59,6 +61,8 @@ export interface EvidencePage {
   areas: AreaEvidence[];
   images: CropImage[];
   remainingAreaIds: string[];
+  source: DiffSource;
+  allAreas: Area[];
 }
 
 export interface EvidenceRequest extends ScreenshotRef {
@@ -75,12 +79,18 @@ export interface EvidenceServiceDeps {
   api: SmartUIApi;
   artefacts: ArtefactStore;
   cropper: ImageCropper;
+  differ: PixelDiffer;
   cropDir: string;
   budget?: Partial<EvidenceBudget>;
 }
 
+// The build-level strategy SmartUI stores for strict pixel comparison.
+const STRICT_STRATEGY = 'p2p';
+
 export class EvidenceService {
   private readonly budget: EvidenceBudget;
+  private readonly strategies = new Map<string, Promise<string | null>>();
+  private readonly strictBoxes = new Map<string, Promise<DiffBoxes | null>>();
 
   constructor(private readonly deps: EvidenceServiceDeps) {
     this.budget = { textChars: EVIDENCE.TEXT_BUDGET_CHARS, images: EVIDENCE.IMAGE_BUDGET, ...deps.budget };
@@ -100,9 +110,38 @@ export class EvidenceService {
     return location ? readDiffBoxes(this.deps.artefacts, diffBoxesKey(location, screenshot.id)) : null;
   }
 
-  async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[] }> {
-    const boxes = await this.diffBoxes(screenshot);
-    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []) };
+  async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
+    const location = screenshot.artefacts.current ? buildLocation(screenshot.artefacts.current) : null;
+    const strict = location !== null && (await this.strategyOf(location.projectId, location.buildId)) === STRICT_STRATEGY;
+    const boxes = strict ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
+    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []), source: strict ? 'strict' : 'smart_ignore' };
+  }
+
+  // A build's strategy never changes, so it is looked up once per build.
+  private strategyOf(projectId: string, buildId: string): Promise<string | null> {
+    let known = this.strategies.get(buildId);
+    if (!known) {
+      known = this.deps.api.getBuild(projectId, buildId).then((build) => build?.comparisonStrategy ?? null);
+      this.strategies.set(buildId, known);
+    }
+    return known;
+  }
+
+  // Both sides share pixel coordinates in a strict comparison, so the boxes stand for the current image alone.
+  private strictDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
+    let known = this.strictBoxes.get(screenshot.id);
+    if (!known) {
+      known = (async () => {
+        const { baseline, current } = screenshot.artefacts;
+        if (!baseline || !current) return null;
+        const [a, b] = await Promise.all([this.deps.artefacts.get(baseline), this.deps.artefacts.get(current)]);
+        if (!a || !b) return null;
+        return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
+      })();
+      this.strictBoxes.set(screenshot.id, known);
+      known.catch(() => this.strictBoxes.delete(screenshot.id));
+    }
+    return known;
   }
 
   // The current screenshot's captured page elements, in screenshot pixels; null when none were captured.
@@ -134,7 +173,7 @@ export class EvidenceService {
 
   async evidence(request: EvidenceRequest): Promise<EvidencePage> {
     const screenshot = await this.findScreenshot(request);
-    const { areas } = await this.areas(screenshot);
+    const { areas, source } = await this.areas(screenshot);
     const selected = selectAreas(areas, request.areaIds);
     const dom = await this.domChanges(screenshot, selected);
     const imagesFor = this.imagesBySide(screenshot);
@@ -163,7 +202,15 @@ export class EvidenceService {
       areas: page,
       images: pageImages,
       remainingAreaIds: selected.filter((a) => !included.has(a.id)).map((a) => a.id),
+      source,
+      allAreas: areas,
     };
+  }
+
+  // Advice on switching comparison, from the changes and areas of one screenshot.
+  async hints(screenshot: Screenshot, source: DiffSource, areas: readonly Area[], labels: readonly ChangeLabel[]): Promise<ComparisonHint[]> {
+    const image = source === 'strict' ? await this.imageSize(screenshot) : null;
+    return comparisonHints({ source, screenshotName: screenshot.name, labels, areas, image });
   }
 
   async imageSize(screenshot: Screenshot): Promise<{ width: number; height: number } | null> {

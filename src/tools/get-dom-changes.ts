@@ -1,7 +1,7 @@
 import { z } from 'zod/v4';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
-import { presentAreaDom, presentCrop, presentScreenshot, variantLabel } from './present.js';
+import { labelsOf, presentAreaDom, presentCrop, presentHint, presentScreenshot, variantLabel } from './present.js';
 
 export const getDomChanges = defineTool({
   name: 'smartui_get_dom_changes',
@@ -18,7 +18,7 @@ export const getDomChanges = defineTool({
   async run(input, { evidence, review }) {
     const ref = { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id };
     const screenshot = await evidence.findScreenshot(ref);
-    const { areas } = await evidence.areas(screenshot);
+    const { areas, source } = await evidence.areas(screenshot);
     const selected = input.area_ids ? areas.filter((a) => input.area_ids?.includes(a.id)) : areas;
     const dom = await evidence.domChanges(screenshot, selected);
     const label = `${screenshot.name} (${variantLabel(screenshot)})`;
@@ -35,6 +35,7 @@ export const getDomChanges = defineTool({
           dom_available: dom.available,
           areas: page.areas.map((a) => ({ area_id: a.area.id, rect: a.area.rect, dom: null, crops: a.crops ? a.crops.map(presentCrop) : null })),
           remaining_area_ids: page.remainingAreaIds,
+          hints: (await evidence.hints(screenshot, source, areas, [])).map(presentHint),
         },
         images: page.images,
       };
@@ -49,6 +50,7 @@ export const getDomChanges = defineTool({
         screenshot: presentScreenshot(screenshot),
         dom_available: dom.available,
         areas: selected.map((area) => ({ area_id: area.id, rect: area.rect, dom: presentAreaDom(dom.byArea.get(area.id) ?? null) })),
+        hints: (await evidence.hints(screenshot, source, areas, labelsOf(dom.byArea))).map(presentHint),
       },
     };
   },

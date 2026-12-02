@@ -28,6 +28,7 @@ export function toBuild(dto: BuildDto): Build {
     commitId: dto.commitId ?? null,
     createdAt: validTimestamp(dto.createTimestamp),
     category: dto.projectCategory ?? null,
+    comparisonStrategy: dto.comparisonStrategy ?? null,
   };
 }
 

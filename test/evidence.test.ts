@@ -73,6 +73,26 @@ describe('smartui_get_dom_changes', () => {
   });
 });
 
+describe('strict builds', () => {
+  it('takes areas from the changed pixels instead of the Smart Ignore boxes, looking the strategy up once', async () => {
+    const ctx = setup();
+    ctx.api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'p2p' }));
+    ctx.differ.boxes = [{ x: 0, y: 0, width: 40, height: 40 }];
+    const result = await ctx.registry.call('smartui_get_diff_areas', REF);
+    expect(data(result)).toMatchObject({ diff_source: 'strict', areas: [{ area_id: 'a1', rect: { x: 0, y: 0, width: 40, height: 40 } }] });
+    await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(ctx.differ.calls).toBe(1);
+  });
+
+  it('keeps the Smart Ignore boxes for Smart Ignore builds', async () => {
+    const ctx = setup();
+    const result = await ctx.registry.call('smartui_get_diff_areas', REF);
+    expect(data(result)).toMatchObject({ diff_source: 'smart_ignore' });
+    expect(data(result).areas).toHaveLength(2);
+    expect(ctx.differ.calls).toBe(0);
+  });
+});
+
 describe('smartui_get_change_evidence', () => {
   it('crops only the area the page structure does not explain', async () => {
     const { registry, cropper } = setup();

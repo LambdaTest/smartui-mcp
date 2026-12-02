@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Box } from '../../src/domain/types.js';
 import type { Crop, ImageCropper } from '../../src/imaging/cropper.js';
+import type { PixelDiffer } from '../../src/imaging/pixel-diff.js';
 import { silentLogger } from '../../src/logging/logger.js';
 import { ToolRegistry } from '../../src/mcp/registry.js';
 import type { ToolResult } from '../../src/mcp/results.js';
@@ -28,14 +29,26 @@ export class FakeCropper implements ImageCropper {
   }
 }
 
+export class FakeDiffer implements PixelDiffer {
+  boxes: Box[] = [];
+  calls = 0;
+
+  async diffBoxes(): Promise<Box[]> {
+    this.calls += 1;
+    return this.boxes;
+  }
+}
+
 export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number } = {}) {
   const api = new FakeSmartUIApi();
   const cropper = new FakeCropper();
+  const differ = new FakeDiffer();
   const cropDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-crops-'));
   const evidence = new EvidenceService({
     api,
     artefacts: { get: (key) => api.getArtefact(key) },
     cropper,
+    differ,
     cropDir,
     ...(options.budget ? { budget: options.budget } : {}),
   });
@@ -57,7 +70,7 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     },
   });
   const context: ToolContext = { api, evidence, review, actions, log: silentLogger };
-  return { api, cropper, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context) };
+  return { api, cropper, differ, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context) };
 }
 
 export function text(result: ToolResult): string {

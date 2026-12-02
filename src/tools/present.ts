@@ -1,4 +1,6 @@
 import type { Area, Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { ChangeLabel } from '../domain/classify.js';
+import type { ComparisonHint } from '../domain/comparison-hints.js';
 import type { MoveCause } from '../domain/move-causes.js';
 import type { AreaDom, CropFile, LabelledChange } from '../services/evidence-service.js';
 
@@ -28,6 +30,7 @@ export function presentBuild(build: Build) {
     partial: build.partial,
     commit_id: build.commitId,
     created_at: build.createdAt,
+    comparison_strategy: build.comparisonStrategy,
   };
 }
 
@@ -92,4 +95,12 @@ export function countByStatus(screenshots: readonly Screenshot[]): Record<Screen
 
 export function variantLabel(screenshot: Screenshot): string {
   return [screenshot.browser, screenshot.viewport].filter(Boolean).join(' ') || 'default';
+}
+
+export function presentHint(hint: ComparisonHint) {
+  return { kind: hint.kind, reason: hint.reason, how: hint.how };
+}
+
+export function labelsOf(byArea: ReadonlyMap<string, AreaDom | null>): ChangeLabel[] {
+  return [...byArea.values()].flatMap((dom) => dom?.changes.map((c) => c.label) ?? []);
 }

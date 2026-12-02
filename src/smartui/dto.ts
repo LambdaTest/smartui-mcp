@@ -30,6 +30,7 @@ export const buildDto = z.object({
   commitId: str,
   createTimestamp: str,
   projectCategory: str,
+  comparisonStrategy: str,
 });
 
 export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num });
