@@ -255,8 +255,8 @@ export const createProject = defineTool({
   title: 'Create a SmartUI project',
   description:
     'Create a SmartUI project for web or app screenshots. Returns the project id. Organisations on unified projects ' +
-    'get an omni project, which takes both. The project token for the CLI is shown on the project settings page; it is ' +
-    'not returned here.',
+    'get an omni project, which takes both. Not needed before a first run: the SmartUI CLI creates the project from ' +
+    'PROJECT_NAME with LT_USERNAME and LT_ACCESS_KEY. No project token is returned.',
   input: z
     .object({
       name: z.string().trim().min(1).max(100).describe('Project name'),

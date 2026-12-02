@@ -6,7 +6,11 @@ import type { Logger } from '../logging/logger.js';
 import type { ToolRegistry } from './registry.js';
 
 const INSTRUCTIONS =
-  'SmartUI visual testing. Find a project with smartui_list_projects, then its latest build with smartui_get_build ' +
+  'SmartUI visual testing. To take screenshots, write a script that opens each page or URL and calls the SmartUI SDK ' +
+  '(for Playwright: smartuiSnapshot(page, name) from @lambdatest/playwright-driver), then run it with ' +
+  '"npx @lambdatest/smartui-cli exec -- <command>" with PROJECT_NAME set to the project name and the same ' +
+  'LT_USERNAME and LT_ACCESS_KEY as this server; no project token is needed, and a new name creates the project. ' +
+  'The first build of a project becomes its baseline. Find a project with smartui_list_projects, then its latest build with smartui_get_build ' +
   '(build_id left out). smartui_list_screenshots lists screenshots with their ss_id; smartui_get_diff_areas shows where ' +
   'one screenshot changed. To judge a change, read smartui_get_change_evidence: page changes first, image crops only ' +
   'where the page changes do not explain the area. Use ids returned by these tools; do not guess them. To stop a ' +
