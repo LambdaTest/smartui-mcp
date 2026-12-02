@@ -18,7 +18,7 @@ const el = (elementId: string, x: number, y: number, width = 100, height = 20, t
 const page = { x: 0, y: 0, width: 1000, height: 1000 };
 const movesIn = (baseline: PageElement[], current: PageElement[]) => {
   const pairs = pairElements(baseline, current);
-  return diffArea(pairs, page, undefined, explainMoves(pairs)).changes.filter((c) => c.kind === 'moved');
+  return diffArea(pairs, page, undefined, { moves: explainMoves(pairs) }).changes.filter((c) => c.kind === 'moved');
 };
 
 describe('explainMoves', () => {

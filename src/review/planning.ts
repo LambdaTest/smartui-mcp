@@ -11,6 +11,7 @@ export interface PlannedChange {
   dx?: number | undefined;
   dy?: number | undefined;
   label: ChangeLabel;
+  causedBy?: readonly { kind: string; elementId: string; text?: string | undefined }[] | undefined;
 }
 
 export interface ScreenshotPlanInput {
@@ -22,7 +23,9 @@ export interface ScreenshotPlanInput {
 const PIXEL_GRID = 16;
 const LABEL_ORDER: ChangeLabel[] = ['bug_candidate', 'needs_verdict', 'dynamic_candidate', 'minor_drift', 'knock_on'];
 
-// One group per distinct change: the same page change on every browser, viewport or page is reviewed once.
+// One group per distinct change: the same page change on every browser, viewport or page is reviewed once, and an
+// area holding several changes (a strict comparison often boxes a whole page) gets a verdict for each of them.
+// Moves another change accounts for are judged together, once per cause.
 export function planGroups(inputs: readonly ScreenshotPlanInput[], maxGroups: number): { groups: ReviewGroup[]; truncated: number } {
   const byKey = new Map<string, Draft>();
   for (const input of inputs) {
@@ -36,7 +39,18 @@ export function planGroups(inputs: readonly ScreenshotPlanInput[], maxGroups: nu
     }
     for (const { area, changes } of input.areas) {
       if (changes && changes.length > 0) {
-        addMember(byKey, `page|${pageSignature(changes)}`, 'page_change', describeChanges(changes), input, [area], changes);
+        for (const change of changes.filter((c) => c.label !== 'knock_on')) {
+          addMember(byKey, `page|${pageSignature([change])}`, 'page_change', describeChanges([change]), input, [area], [change]);
+        }
+        const knockOns = new Map<string, PlannedChange[]>();
+        for (const change of changes.filter((c) => c.label === 'knock_on')) {
+          const cause = change.causedBy?.[0];
+          const key = cause ? `${cause.kind}|${cause.elementId}` : change.elementId;
+          knockOns.set(key, [...(knockOns.get(key) ?? []), change]);
+        }
+        for (const [key, pushed] of knockOns) {
+          addMember(byKey, `pushed|${key}`, 'page_change', describePushed(pushed), input, [area], pushed);
+        }
       } else {
         addMember(byKey, `pixel|${input.screenshot.name}|${pixelSignature(area)}`, 'pixel_change', `Pixel change in "${input.screenshot.name}" with no page change behind it`, input, [area]);
       }
@@ -112,6 +126,12 @@ function pageSignature(changes: readonly PlannedChange[]): string {
     .map((c) => [c.kind, c.elementId, c.before ?? '', c.after ?? ''].join('|'))
     .sort()
     .join('||');
+}
+
+function describePushed(changes: readonly PlannedChange[]): string {
+  const cause = changes[0]?.causedBy?.[0];
+  const by = cause ? `${cause.kind} ${cause.text ? `"${cause.text.slice(0, 60)}"` : cause.elementId}` : 'another change';
+  return `${changes.length} element(s) moved or resized only because of the ${by}`;
 }
 
 function pixelSignature(area: Area): string {

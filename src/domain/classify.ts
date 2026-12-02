@@ -12,6 +12,7 @@ export function labelChange(change: ElementChange): ChangeLabel {
       if (change.knockOn) return 'knock_on';
       return exceeds(change.dx, change.dy) ? 'bug_candidate' : 'minor_drift';
     case 'resized':
+      if (change.knockOn) return 'knock_on';
       return exceeds(change.dw, change.dh) ? 'bug_candidate' : 'minor_drift';
     case 'text':
       return isSamePattern(change.before ?? '', change.after ?? '') ? 'dynamic_candidate' : 'needs_verdict';

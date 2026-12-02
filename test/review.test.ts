@@ -20,6 +20,26 @@ function input(id: string, variant: string, areas: ScreenshotPlanInput['areas'],
 }
 
 describe('planGroups', () => {
+  it('gives each change in a whole-page area its own group, and judges knock-on moves once per cause', () => {
+    const banner = { kind: 'new' as const, elementId: '/html/body/main/div[1]', after: 'Cards expire soon', label: 'needs_verdict' as const };
+    const cause = [{ kind: 'new', elementId: '/html/body/main/div[1]', text: 'Cards expire soon' }];
+    const pushedTable = { kind: 'moved' as const, elementId: '/html/body/main/table', dx: 0, dy: 44, label: 'knock_on' as const, causedBy: cause };
+    const pushedCard = { kind: 'moved' as const, elementId: '/html/body/main/div[2]', dx: 0, dy: 44, label: 'knock_on' as const, causedBy: cause };
+    const page = area('a1', { x: 0, y: 0, width: 1280, height: 600 });
+    const { groups } = planGroups(
+      [
+        input('chrome', 'chrome 1280', [{ area: page, changes: [heading, banner, pushedTable, pushedCard] }]),
+        input('firefox', 'firefox 1280', [{ area: page, changes: [heading, banner, pushedTable, pushedCard] }]),
+      ],
+      60,
+    );
+    expect(groups.map((g) => [g.summary, g.members.map((m) => m.variant), g.labels, g.largestMovePx])).toEqual([
+      ['"Profile settings" became "Account settings"', ['chrome 1280', 'firefox 1280'], ['needs_verdict'], 0],
+      ['new "Cards expire soon"', ['chrome 1280', 'firefox 1280'], ['needs_verdict'], 0],
+      ['2 element(s) moved or resized only because of the new "Cards expire soon"', ['chrome 1280', 'firefox 1280'], ['knock_on'], 0],
+    ]);
+  });
+
   it('groups the same page change across variants and keeps pixel-only changes per place', () => {
     const { groups } = planGroups(
       [

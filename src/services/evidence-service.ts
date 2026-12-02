@@ -11,7 +11,7 @@ import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
 import type { PageElement } from '../domain/elements.js';
 import { pad } from '../domain/geometry.js';
-import { explainMoves } from '../domain/move-causes.js';
+import { explainMoves, explainResizes } from '../domain/move-causes.js';
 import type { Area, AreaSide, Box, DiffBoxes, DiffSource, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
 import type { ImageCropper } from '../imaging/cropper.js';
@@ -162,8 +162,8 @@ export class EvidenceService {
       for (const area of areas) byArea.set(area.id, null);
       return { available, byArea };
     }
-    const moves = explainMoves(pairs);
-    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect, undefined, moves, area.side) }));
+    const explanations = { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
+    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect, undefined, explanations, area.side) }));
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
     for (const { area, diff } of perArea) {
       const changes = diff.changes.filter((c) => owner.get(changeKey(c)) === area.id).map((c) => ({ ...c, label: labelChange(c) }));

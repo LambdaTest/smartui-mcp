@@ -152,3 +152,66 @@ function parentOf(elementId: string): string {
 function round(value: number): number {
   return Math.round(value * 10) / 10;
 }
+
+const UNION_TOLERANCE_PX = 2;
+
+// Heights flow up (a container grows with what is inserted into it) and widths flow down (children take their
+// parent's width), so a resize is explained by a same-direction change of a child for height, of the parent for
+// width, or of a child for width when the container's box is only the union of its children's boxes.
+export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveExplanation> {
+  const matched = pairs.filter((p): p is Matched => p.baseline !== null && p.current !== null);
+  const byCurrentId = new Map(matched.map((p) => [p.current.elementId, p]));
+  const byBaselineId = new Map(matched.map((p) => [p.baseline.elementId, p]));
+  const children = siblingCandidates(pairs, byBaselineId);
+  const currentChildren = new Map<string, PageElement[]>();
+  for (const p of pairs) {
+    if (!p.current) continue;
+    const parent = parentOf(p.current.elementId);
+    currentChildren.set(parent, [...(currentChildren.get(parent) ?? []), p.current]);
+  }
+  const explanations = new Map<string, MoveExplanation>();
+  for (const pair of matched) {
+    const dw = pair.current.box.width - pair.baseline.box.width;
+    const dh = pair.current.box.height - pair.baseline.box.height;
+    if (Math.abs(dw) < MIN_PX && Math.abs(dh) < MIN_PX) continue;
+    const kids = (children.get(pair.current.elementId) ?? []).filter((c) => c.elementId !== pair.current.elementId);
+    const causes: MoveCause[] = [];
+    let explained = true;
+    if (Math.abs(dh) >= MIN_PX) {
+      const cause = kids.find((c) => pushes(c, 'y') === Math.sign(dh));
+      if (cause) causes.push(strip(cause));
+      else explained = false;
+    }
+    if (Math.abs(dw) >= MIN_PX) {
+      const parent = nearestMatchedAncestor(pair.current.elementId, byCurrentId);
+      const parentDw = parent ? parent.current.box.width - parent.baseline.box.width : 0;
+      const fromParent = parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw);
+      const union = isUnionOf(pair.current.box, currentChildren.get(pair.current.elementId) ?? []);
+      const fromChild = union ? kids.find((c) => pushes(c, 'x') === Math.sign(dw)) : undefined;
+      if (fromParent) causes.push({ kind: 'resized', ...describe(parent.current), dw: round(parentDw), dh: round(parent.current.box.height - parent.baseline.box.height) });
+      else if (fromChild) causes.push(strip(fromChild));
+      else explained = false;
+    }
+    if (causes.length > 0) explanations.set(pair.current.elementId, { explained, causes: dedupe(causes) });
+  }
+  return explanations;
+}
+
+function pushes(candidate: Candidate, axis: Axis): number {
+  if (candidate.kind === 'new') return 1;
+  if (candidate.kind === 'missing') return -1;
+  return Math.sign((axis === 'x' ? candidate.dw : candidate.dh) ?? 0);
+}
+
+function strip(candidate: Candidate): MoveCause {
+  const { box: _box, side: _side, ...cause } = candidate;
+  return cause;
+}
+
+// A wrapper that paints nothing itself is captured as the union of its children; padding or a fixed size breaks that.
+function isUnionOf(box: Box, kids: readonly PageElement[]): boolean {
+  if (kids.length === 0) return false;
+  const left = Math.min(...kids.map((k) => k.box.x));
+  const right = Math.max(...kids.map((k) => k.box.x + k.box.width));
+  return Math.abs(left - box.x) <= UNION_TOLERANCE_PX && Math.abs(right - (box.x + box.width)) <= UNION_TOLERANCE_PX;
+}

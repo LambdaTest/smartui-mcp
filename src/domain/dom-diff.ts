@@ -102,7 +102,7 @@ export function diffArea(
   pairs: readonly ElementPair[],
   area: Box,
   options: DomDiffOptions = DEFAULT_DOM_DIFF_OPTIONS,
-  moves: ReadonlyMap<string, MoveExplanation> = new Map(),
+  explanations: ChangeExplanations = {},
   side: 'current' | 'baseline' = 'current',
 ): AreaDomDiff {
   const window = pad(area, options.areaPadding);
@@ -113,13 +113,20 @@ export function diffArea(
     const placed = side === 'current' ? (pair.current ?? pair.baseline) : (pair.baseline ?? pair.current);
     if (!placed || !intersects(placed.box, window)) continue;
     const isWrapper = [pair.current, pair.baseline].some((e) => e && areaOf(e.box) > options.wrapperRatio * areaOf(area));
-    candidates.push(...changesFor(pair, isWrapper, options, moves));
+    candidates.push(...changesFor(pair, isWrapper, options, explanations));
   }
   const changes = collapse(candidates);
   return { changes: changes.slice(0, options.maxChanges), truncated: Math.max(0, changes.length - options.maxChanges) };
 }
 
-function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptions, moves: ReadonlyMap<string, MoveExplanation>): ElementChange[] {
+export interface ChangeExplanations {
+  moves?: ReadonlyMap<string, MoveExplanation>;
+  resizes?: ReadonlyMap<string, MoveExplanation>;
+}
+
+const SIZE_PROPERTIES = new Set(['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height']);
+
+function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptions, explanations: ChangeExplanations): ElementChange[] {
   const { baseline, current } = pair;
   if (baseline && !current) return [{ kind: 'missing', elementId: baseline.elementId, tag: baseline.tag, box: baseline.box, ...textIf('before', baseline.text) }];
   if (current && !baseline) return [{ kind: 'new', elementId: current.elementId, tag: current.tag, box: current.box, ...textIf('after', current.text) }];
@@ -131,7 +138,7 @@ function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptio
   const dx = round(current.box.x - baseline.box.x);
   const dy = round(current.box.y - baseline.box.y);
   if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
-    const explanation = moves.get(current.elementId);
+    const explanation = explanations.moves?.get(current.elementId);
     const cause = explanation && explanation.causes.length > 0 ? { causedBy: explanation.causes, knockOn: explanation.explained } : {};
     changes.push({ kind: 'moved', ...base, dx, dy, ...cause });
   }
@@ -140,8 +147,17 @@ function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptio
 
   const dw = round(current.box.width - baseline.box.width);
   const dh = round(current.box.height - baseline.box.height);
-  if (Math.abs(dw) >= 1 || Math.abs(dh) >= 1) changes.push({ kind: 'resized', ...base, dw, dh });
-  const styles = styleChanges(baseline.styles, current.styles).slice(0, options.maxStyleProperties);
+  const resize = explanations.resizes?.get(current.elementId);
+  const resized = Math.abs(dw) >= 1 || Math.abs(dh) >= 1;
+  if (resized) {
+    const cause = resize && resize.causes.length > 0 ? { causedBy: resize.causes, knockOn: resize.explained } : {};
+    changes.push({ kind: 'resized', ...base, dw, dh, ...cause });
+  }
+  // A size the content explains also shows up as a computed width or height; that restyle is the same change.
+  const sizeExplained = resized && resize?.explained === true;
+  const styles = styleChanges(baseline.styles, current.styles)
+    .filter((s) => !(sizeExplained && SIZE_PROPERTIES.has(s.property)))
+    .slice(0, options.maxStyleProperties);
   if (styles.length > 0) changes.push({ kind: 'style', ...base, styles });
   if (baseline.state !== current.state) changes.push({ kind: 'state', ...base });
   return changes;

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { diffArea, pairElements } from '../src/domain/dom-diff.js';
 import { parseElementsData } from '../src/domain/elements.js';
 import { labelChange } from '../src/domain/classify.js';
-import { explainMoves } from '../src/domain/move-causes.js';
+import { explainMoves, explainResizes } from '../src/domain/move-causes.js';
 
 // Real page structure from stage build mcp-e2e-changes (2 Dec 2026): a heading rename, a new banner above the card,
 // a 40px narrower sidebar, new price and time, and "Remember me" removed from the login form.
@@ -36,7 +36,7 @@ describe('stage account page', () => {
   });
 
   it('traces every move to the narrower sidebar and the inserted banner', () => {
-    const moved = diffArea(pairs, { x: 0, y: 0, width: 1280, height: 800 }, undefined, explainMoves(pairs)).changes.filter((c) => c.kind === 'moved');
+    const moved = diffArea(pairs, { x: 0, y: 0, width: 1280, height: 800 }, undefined, { moves: explainMoves(pairs) }).changes.filter((c) => c.kind === 'moved');
     const byId = new Map(moved.map((c) => [c.elementId, c]));
     const causes = (id: string) => byId.get(id)?.causedBy?.map((c) => [c.kind, c.elementId]);
 
@@ -62,6 +62,27 @@ describe('stage account page', () => {
         ['Updated 9th 7:45pm', 'Updated 18th 9:27am'],
       ]),
     );
+  });
+});
+
+describe('stage resizes', () => {
+  const whole = { x: 0, y: 0, width: 1280, height: 1080 };
+  const changesOf = (name: string) => {
+    const pairs = pairElements(load(`stage-${name}-chrome-baseline`), load(`stage-${name}-chrome-current`));
+    return diffArea(pairs, whole, undefined, { moves: explainMoves(pairs), resizes: explainResizes(pairs) }).changes;
+  };
+
+  it('keeps the narrower sidebar as a change and folds what it caused into it', () => {
+    const resized = new Map(changesOf('account').filter((c) => c.kind === 'resized').map((c) => [c.elementId, c]));
+    expect(labelChange(resized.get('/html/body/div/aside')!)).toBe('bug_candidate');
+    expect(resized.get('/html/body/div/aside/a[1]')).toMatchObject({ knockOn: true, causedBy: [{ kind: 'resized', elementId: '/html/body/div/aside' }] });
+    for (const wrapper of ['/html/body/div', '/html/body/div/main']) expect(labelChange(resized.get(wrapper)!)).toBe('knock_on');
+  });
+
+  it('explains the shorter form by the removed label, and drops its matching height restyle', () => {
+    const form = changesOf('login').filter((c) => c.elementId === '/html/body/form');
+    expect(form.map((c) => c.kind)).toEqual(['resized']);
+    expect(form[0]).toMatchObject({ dh: -38, knockOn: true, causedBy: [{ kind: 'missing', text: 'Remember me' }] });
   });
 });
 
