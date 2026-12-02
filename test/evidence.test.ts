@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { data, testContext, text } from './helpers/context.js';
-import { BUILD_PREFIX, screenshot } from './helpers/fixtures.js';
+import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 
 const REF = { project_id: 'p', build_id: 'b', screenshot_id: 'ss-1' };
 const CURRENT = `${BUILD_PREFIX}/base-screenshots/pricing.png`;
@@ -28,6 +28,8 @@ function setup(options: Parameters<typeof testContext>[0] = {}) {
   return ctx;
 }
 
+const seenAreas = (reviewDir: string) => JSON.parse(fs.readFileSync(`${reviewDir}/p/b.json`, 'utf8')).evidence['ss-1'];
+
 describe('smartui_get_dom_changes', () => {
   it('explains an area from the page structure and leaves the other unexplained', async () => {
     const { registry } = setup();
@@ -48,7 +50,26 @@ describe('smartui_get_dom_changes', () => {
     ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
     const result = await ctx.registry.call('smartui_get_dom_changes', REF);
     expect(data(result).dom_available).toEqual({ baseline: true, current: false });
-    expect(text(result)).toContain('no page structure was captured for the current screenshot;');
+    expect(text(result)).toContain('no page structure was captured for the current screenshot; crops of 2 area(s) instead.');
+  });
+
+  it('falls back to crops of every area when there is no page structure, and counts them as seen', async () => {
+    const ctx = setup();
+    ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
+    ctx.api.builds.set('b', build({ id: 'b' }));
+    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
+    const result = await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(data(result).areas.map((a: { crops: unknown[] | null }) => a.crops?.length)).toEqual([3, 3]);
+    expect(result.content.filter((c) => c.type === 'image')).toHaveLength(6);
+    expect(seenAreas(ctx.reviewDir)).toEqual(['a1', 'a2']);
+  });
+
+  it('counts only the areas the page changes explain as seen', async () => {
+    const ctx = setup();
+    ctx.api.builds.set('b', build({ id: 'b' }));
+    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
+    await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(seenAreas(ctx.reviewDir)).toEqual(['a1']);
   });
 });
 
