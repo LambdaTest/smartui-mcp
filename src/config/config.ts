@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { z } from 'zod/v4';
-import { ENV_VAR, ENVIRONMENTS, type Environment } from '../constants/index.js';
+import { ENVIRONMENTS, ENV_VAR, type Environment, INLINE_IMAGE_MODES, type InlineImageMode } from '../constants/index.js';
 import { ConfigError } from '../errors.js';
 import { LOG_LEVELS, type LogLevel } from '../logging/logger.js';
 
@@ -16,6 +16,7 @@ export interface Config {
   environment: Environment;
   homeDir: string;
   logLevel: LogLevel;
+  inlineImages: InlineImageMode;
   // Missing credentials are reported on the first tool call, so the client can still list tools.
   credentials: Credentials | undefined;
 }
@@ -26,6 +27,7 @@ const envSchema = z.object({
   [ENV_VAR.ENVIRONMENT]: z.enum(ENVIRONMENTS).default('prod'),
   [ENV_VAR.HOME]: z.string().trim().min(1).optional(),
   [ENV_VAR.LOG_LEVEL]: z.enum(LOG_LEVELS).default('info'),
+  [ENV_VAR.INLINE_IMAGES]: z.enum(INLINE_IMAGE_MODES).default('auto'),
 });
 
 export interface LoadConfigOptions {
@@ -48,6 +50,7 @@ export function loadConfig(options: LoadConfigOptions): Config {
     environment: env[ENV_VAR.ENVIRONMENT],
     homeDir: env[ENV_VAR.HOME] ?? path.join(options.homedir ?? os.homedir(), '.smartui-mcp'),
     logLevel: env[ENV_VAR.LOG_LEVEL],
+    inlineImages: env[ENV_VAR.INLINE_IMAGES],
     credentials: username && accessKey ? { username, accessKey } : undefined,
   };
 }

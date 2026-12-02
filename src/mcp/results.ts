@@ -12,11 +12,16 @@ export interface ToolResult {
 
 // Some clients read only the text block, so the JSON is repeated there after the summary.
 // Each image follows a one-line text label, since image blocks carry no caption of their own.
-export function successResult(output: ToolOutput): ToolResult {
-  const images: ContentBlock[] = (output.images ?? []).flatMap((image) => [
-    { type: 'text' as const, text: image.label },
-    { type: 'image' as const, data: image.png.toString('base64'), mimeType: 'image/png' },
-  ]);
+export function successResult(output: ToolOutput, inlineImages = true): ToolResult {
+  const crops = output.images ?? [];
+  const images: ContentBlock[] = inlineImages
+    ? crops.flatMap((image) => [
+        { type: 'text' as const, text: image.label },
+        { type: 'image' as const, data: image.png.toString('base64'), mimeType: 'image/png' },
+      ])
+    : crops.length > 0
+      ? [{ type: 'text' as const, text: `${crops.length} crop image(s) were not sent because this client does not show images in tool results; open the files listed under crops to view them.` }]
+      : [];
   return {
     content: [{ type: 'text', text: `${output.summary}\n${JSON.stringify(output.data)}` }, ...images],
     structuredContent: output.data,

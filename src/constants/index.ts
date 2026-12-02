@@ -65,4 +65,8 @@ export const ENV_VAR = {
   ENVIRONMENT: 'SMARTUI_ENV',
   HOME: 'SMARTUI_MCP_HOME',
   LOG_LEVEL: 'SMARTUI_MCP_LOG_LEVEL',
+  INLINE_IMAGES: 'SMARTUI_MCP_INLINE_IMAGES',
 } as const;
+
+export const INLINE_IMAGE_MODES = ['auto', 'always', 'never'] as const;
+export type InlineImageMode = (typeof INLINE_IMAGE_MODES)[number];

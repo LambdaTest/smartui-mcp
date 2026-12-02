@@ -15,7 +15,7 @@ function tempDir(dotEnv?: string): string {
 describe('loadConfig', () => {
   it('defaults to prod, info logging and a home folder under the user home', () => {
     const config = loadConfig({ env: {}, cwd: tempDir(), homedir: '/home/me' });
-    expect(config).toEqual({ environment: 'prod', homeDir: '/home/me/.smartui-mcp', logLevel: 'info', credentials: undefined });
+    expect(config).toEqual({ environment: 'prod', homeDir: '/home/me/.smartui-mcp', logLevel: 'info', inlineImages: 'auto', credentials: undefined });
   });
 
   it('reads credentials from the environment', () => {

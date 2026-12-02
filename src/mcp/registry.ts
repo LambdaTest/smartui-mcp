@@ -34,7 +34,7 @@ export class ToolRegistry {
     return this.listing;
   }
 
-  async call(name: string, args: unknown): Promise<ToolResult> {
+  async call(name: string, args: unknown, options: { inlineImages?: boolean } = {}): Promise<ToolResult> {
     const tool = this.tools.get(name);
     if (!tool) return errorResult(new InvalidInputError(`Unknown tool: ${name}`));
     const parsed = tool.input.safeParse(args ?? {});
@@ -44,7 +44,7 @@ export class ToolRegistry {
       return errorResult(new InvalidInputError(`${field}: ${issue?.message ?? 'invalid value'}`));
     }
     try {
-      return successResult(await tool.run(parsed.data, this.context));
+      return successResult(await tool.run(parsed.data, this.context), options.inlineImages ?? true);
     } catch (error) {
       if (!(error instanceof AppError) || error.code === ErrorCode.Internal) {
         this.context.log.error('tool failed', { tool: name, error: error instanceof Error ? error.message : String(error) });
