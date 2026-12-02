@@ -103,12 +103,15 @@ export function diffArea(
   area: Box,
   options: DomDiffOptions = DEFAULT_DOM_DIFF_OPTIONS,
   moves: ReadonlyMap<string, MoveExplanation> = new Map(),
+  side: 'current' | 'baseline' = 'current',
 ): AreaDomDiff {
   const window = pad(area, options.areaPadding);
   const candidates: ElementChange[] = [];
   for (const pair of pairs) {
-    const inArea = (pair.current && intersects(pair.current.box, window)) || (pair.baseline && intersects(pair.baseline.box, window));
-    if (!inArea) continue;
+    // An area marks pixels on one image, so an element belongs to it by where it is on that image; an element that
+    // only used to be there has moved away, and its own change, if any, shows where it is now.
+    const placed = side === 'current' ? (pair.current ?? pair.baseline) : (pair.baseline ?? pair.current);
+    if (!placed || !intersects(placed.box, window)) continue;
     const isWrapper = [pair.current, pair.baseline].some((e) => e && areaOf(e.box) > options.wrapperRatio * areaOf(area));
     candidates.push(...changesFor(pair, isWrapper, options, moves));
   }

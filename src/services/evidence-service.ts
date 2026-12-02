@@ -123,7 +123,7 @@ export class EvidenceService {
       return { available, byArea };
     }
     const moves = explainMoves(pairs);
-    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect, undefined, moves) }));
+    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect, undefined, moves, area.side) }));
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
     for (const { area, diff } of perArea) {
       const changes = diff.changes.filter((c) => owner.get(changeKey(c)) === area.id).map((c) => ({ ...c, label: labelChange(c) }));

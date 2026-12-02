@@ -75,7 +75,7 @@ describe('diffArea', () => {
       [el('/html/body/aside', [100, 100, 100, 40]), el('/html/body/aside/a', [110, 110, 20, 10])],
       [el('/html/body/aside', [60, 100, 100, 40]), el('/html/body/aside/a', [70, 110, 20, 10])],
     );
-    const { changes } = diffArea(pairs, AREA);
+    const { changes } = diffArea(pairs, { x: 50, y: 100, width: 250, height: 40 });
     expect(plain(changes)).toEqual([{ kind: 'moved', elementId: '/html/body/aside', tag: 'aside', dx: -40, dy: 0, descendants: 1 }]);
   });
 
@@ -84,6 +84,13 @@ describe('diffArea', () => {
     expect(plain(diffArea(pairs, AREA).changes)).toEqual([
       { kind: 'missing', elementId: '/html/body/form/label', tag: 'label', before: 'Remember Me', descendants: 1 },
     ]);
+  });
+
+  it('places an element in an area by where it is on that area\'s image', () => {
+    // The price moved 44px down and changed; its old position overlaps the area of a banner inserted above it.
+    const pairs = pairElements([el('/html/body/p', [110, 105, 50, 20], { text: '$350' })], [el('/html/body/p', [110, 149, 50, 20], { text: '$870' })]);
+    expect(diffArea(pairs, AREA).changes).toEqual([]);
+    expect(diffArea(pairs, AREA, undefined, undefined, 'baseline').changes.map((c) => c.kind)).toEqual(['text', 'moved']);
   });
 
   it('ignores elements outside the area and size noise on page wrappers', () => {
