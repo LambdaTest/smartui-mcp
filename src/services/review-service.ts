@@ -102,7 +102,7 @@ export class ReviewService {
     const inScope = screenshots.filter((s) => NEEDS_REVIEW.has(s.status) && matchesScope(s, scope));
     const inputs: ScreenshotPlanInput[] = [];
     for (const screenshot of inScope) inputs.push(await this.planInput(screenshot));
-    const { groups, truncated } = planGroups(inputs, this.maxGroups);
+    const { groups, truncated, truncatedScreenshotIds } = planGroups(inputs, this.maxGroups);
     const at = this.now().toISOString();
     return {
       version: 1,
@@ -115,6 +115,7 @@ export class ReviewService {
       evidence: {},
       groups,
       truncatedGroups: truncated,
+      truncatedScreenshotIds,
     };
   }
 
@@ -122,7 +123,8 @@ export class ReviewService {
     const variant = variantOf(screenshot);
     if (screenshot.status === 'new') return { screenshot, variant, areas: [] };
     const { areas } = await this.deps.evidence.areas(screenshot);
-    const dom = await this.deps.evidence.domChanges(screenshot, areas);
+    // Every change is planned: one cut from the list would never be judged, and the review could still pass.
+    const dom = await this.deps.evidence.domChanges(screenshot, areas, { maxChanges: Number.MAX_SAFE_INTEGER });
     // An area another area's change accounts for is judged through that change, not as a pixel change of its own.
     const own = areas.filter((area) => (dom.byArea.get(area.id)?.sameAs.length ?? 0) === 0);
     return { screenshot, variant, areas: own.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null })) };

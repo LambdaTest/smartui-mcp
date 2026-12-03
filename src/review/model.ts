@@ -30,6 +30,11 @@ export const groupSchema = z.object({
   summary: z.string(),
   labels: z.array(z.string()),
   largestMovePx: z.number(),
+  // The furthest an element in this group was pushed by another change.
+  largestPushPx: z.number().default(0),
+  // "<screenshot name>|<element id>" of the elements this group's own changes are on, and of the changes that pushed it.
+  elements: z.array(z.string()).default([]),
+  causes: z.array(z.string()).default([]),
   members: z.array(memberSchema),
   finding: findingSchema.nullable(),
 });
@@ -46,6 +51,8 @@ export const reviewFileSchema = z.object({
   evidence: z.record(z.string(), z.array(z.string())),
   groups: z.array(groupSchema),
   truncatedGroups: z.number(),
+  // Screenshots with a change in a group the limit cut: they have changes nobody judged.
+  truncatedScreenshotIds: z.array(z.string()).default([]),
 });
 
 export type ReviewMember = z.infer<typeof memberSchema>;

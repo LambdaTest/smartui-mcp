@@ -37,6 +37,18 @@ export function checkFinding(file: ReviewFile, group: ReviewGroup, input: Findin
       'Use bug, or expected with a cited reason.',
     );
   }
+  // Elements pushed by another change are that change's effect. They vary from run to run only if it does.
+  if (input.verdict === 'dynamic' && group.largestPushPx > DRIFT_LIMIT_PX) {
+    const causeGroups = file.groups.filter((g) => g !== group && g.elements.some((element) => group.causes.includes(element)));
+    const causeIsDynamic = group.causes.length > 0 && group.causes.every((cause) => file.groups.some((g) => g.elements.includes(cause) && g.finding?.verdict === 'dynamic'));
+    if (!causeIsDynamic) {
+      const which = causeGroups.length > 0 ? ` (${causeGroups.map((g) => g.id).join(', ')})` : '';
+      throw new InvalidInputError(
+        `These elements were pushed up to ${group.largestPushPx}px by another change${which}; they are dynamic only if that change is.`,
+        causeGroups.length > 0 ? `Judge ${causeGroups.map((g) => g.id).join(', ')} first. If it is not dynamic, use bug, or expected with a cited reason.` : 'Use bug, or expected with a cited reason.',
+      );
+    }
+  }
   if (input.verdict === 'dynamic' && group.kind === 'new_screenshot') {
     throw new InvalidInputError('A new screenshot cannot be dynamic content.', 'Use expected with a cited reason, or bug.');
   }
@@ -83,13 +95,17 @@ export function summarize(file: ReviewFile): ReviewSummary {
       }
     }
   }
-  if (file.truncatedGroups > 0) needsPerson.push({ groupId: '-', why: `${file.truncatedGroups} more change group(s) beyond the review limit` });
+  const unjudged = new Set(file.truncatedScreenshotIds);
+  if (file.truncatedGroups > 0) {
+    needsPerson.push({ groupId: '-', why: `${file.truncatedGroups} more change group(s) beyond the review limit, on ${unjudged.size} screenshot(s) that are left out of the approve list` });
+  }
 
   const approve: string[] = [];
   const reject: string[] = [];
   for (const [screenshotId, verdicts] of verdictsByScreenshot) {
     if (verdicts.includes('bug')) reject.push(screenshotId);
-    else if (verdicts.every((v) => v === 'expected' || v === 'dynamic')) approve.push(screenshotId);
+    // A screenshot with a change the limit cut has changes nobody judged, whatever its judged groups say.
+    else if (verdicts.every((v) => v === 'expected' || v === 'dynamic') && !unjudged.has(screenshotId)) approve.push(screenshotId);
   }
   const reviewed = file.groups.filter((g) => g.finding).length;
   const outcome: Outcome = reject.length > 0 ? 'fail' : needsPerson.length === 0 ? 'pass' : 'needs_person';

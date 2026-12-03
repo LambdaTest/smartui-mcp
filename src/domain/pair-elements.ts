@@ -1,5 +1,6 @@
 import { isSamePattern } from './classify.js';
 import type { PageElement } from './elements.js';
+import { words } from './words.js';
 
 export interface ElementPair {
   baseline: PageElement | null;
@@ -184,7 +185,7 @@ function contents(...trees: Tree[]): Map<PageElement, Set<string>> {
   const of = (t: Tree, element: PageElement): Set<string> => {
     const cached = known.get(element);
     if (cached) return cached;
-    const tokens = new Set(words(element.text));
+    const tokens = new Set(words(element.text.replace(/\d/g, '0')));
     for (const child of t.children.get(element) ?? []) {
       if (tokens.size >= MAX_CONTENT_TOKENS) break;
       tokens.add(`<${child.tag}>`);
@@ -195,10 +196,6 @@ function contents(...trees: Tree[]): Map<PageElement, Set<string>> {
   };
   for (const t of trees) for (const element of t.parent.keys()) of(t, element);
   return known;
-}
-
-function words(text: string): string[] {
-  return text.toLowerCase().replace(/\d/g, '0').split(/[^a-z0-9$%]+/).filter(Boolean);
 }
 
 function hash(value: string): string {

@@ -8,7 +8,7 @@ import { toAreas } from '../domain/areas.js';
 import { buildLocation, diffBoxesKey, elementsKeyForImage, layoutDiffsKey, screenshotLocation, sourcePdfKey } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
-import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
+import { DEFAULT_DOM_DIFF_OPTIONS, diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
 import type { PageElement } from '../domain/elements.js';
 import type { ScreenshotMapping } from '../domain/regions.js';
 import { pad } from '../domain/geometry.js';
@@ -225,7 +225,8 @@ export class EvidenceService {
     return (await this.mappingsOf(projectId, buildId, documentName))[0]?.documentId ?? null;
   }
 
-  async domChanges(screenshot: Screenshot, areas: readonly Area[]) {
+  // maxChanges lifts the per-area cut for callers that must see every change, such as the review plan.
+  async domChanges(screenshot: Screenshot, areas: readonly Area[], limits: { maxChanges?: number } = {}) {
     const [baseline, current] = await Promise.all([this.elementsOf(screenshot, 'baseline'), this.elementsOf(screenshot, 'current')]);
     const available = { baseline: baseline !== null, current: current !== null };
     const pair = screenshot.document ? pairTextElements : pairElements;
@@ -239,7 +240,7 @@ export class EvidenceService {
     const layout = (await this.diffSource(screenshot)) === 'layout';
     const ignored = await this.ignoredRegions(screenshot);
     const perArea = areas.map((area) => {
-      const found = diffArea(pairs, area.rect, undefined, explanations, area.side);
+      const found = diffArea(pairs, area.rect, limits.maxChanges ? { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: limits.maxChanges } : undefined, explanations, area.side);
       const diff = { ...found, changes: found.changes.filter((c) => !ignored.some((region) => contains(region, c.box))) };
       // Nor does it count an element that was only pushed by another: the rectangles are elements it could not match.
       return { area, diff: layout ? { ...diff, changes: diff.changes.filter((c) => !CONTENT_KINDS.has(c.kind) && !c.knockOn) } : diff };
@@ -249,7 +250,7 @@ export class EvidenceService {
     // under the area the element is in, so this one points there instead of standing as an unexplained pixel change.
     const vacatedBy = (area: Area): string[] => {
       const formerSide = area.side === 'current' ? 'baseline' : 'current';
-      const owners = diffArea(pairs, area.rect, undefined, explanations, formerSide).changes.map((c) => owner.get(changeKey(c)));
+      const owners = diffArea(pairs, area.rect, { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: Number.MAX_SAFE_INTEGER }, explanations, formerSide).changes.map((c) => owner.get(changeKey(c)));
       return [...new Set(owners.filter((id): id is string => id !== undefined && id !== area.id))];
     };
     for (const { area, diff } of perArea) {

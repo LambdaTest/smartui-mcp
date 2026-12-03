@@ -1,6 +1,7 @@
 import { isSamePattern } from '../domain/classify.js';
 import type { ElementPair } from '../domain/dom-diff.js';
 import type { PageElement } from '../domain/elements.js';
+import { words } from '../domain/words.js';
 
 const MAX_ALIGNMENT_CELLS = 4_000_000;
 const MIN_WORD_OVERLAP = 0.5;
@@ -45,10 +46,6 @@ function isEdited(before: string, after: string): boolean {
   if (a.size === 0 || b.size === 0) return false;
   const shared = [...a].filter((word) => b.has(word)).length;
   return shared / Math.max(a.size, b.size) >= MIN_WORD_OVERLAP;
-}
-
-function words(text: string): string[] {
-  return text.toLowerCase().split(/[^a-z0-9$%.,]+/).filter(Boolean);
 }
 
 // Longest common subsequence on the text; index pairs of the lines that are identical on both pages, in order.

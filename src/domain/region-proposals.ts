@@ -54,10 +54,18 @@ export function proposeRegions(
   const byId = new Map((elements ?? []).map((e) => [e.elementId, e]));
   const seen = new Set<string>();
   for (const { area, changes } of areas) {
+    // An element that moved or changed size on its own is a layout change to look at, not content to hide.
+    const broken = new Set((changes ?? []).filter(isLayoutBreak).map((c) => c.elementId));
+    for (const elementId of broken) {
+      if (seen.has(elementId)) continue;
+      seen.add(elementId);
+      skipped.push({ areaId: area.id, elementId, reason: `moved or changed size by more than ${LAYOUT_BREAK_PX}px on its own: a layout change, not content to ignore` });
+    }
     const targets = (changes ?? [])
-      .filter((c) => !c.knockOn && c.kind !== 'missing')
+      .filter((c) => !c.knockOn && c.kind !== 'missing' && !broken.has(c.elementId))
       .map((c) => byId.get(c.elementId))
       .filter((e): e is PageElement => e !== undefined && !seen.has(e.elementId));
+    if (elements && targets.length === 0 && broken.size > 0) continue;
     if (!elements || targets.length === 0) {
       addIfSized(proposals, skipped, context, { areaId: area.id, method: 'pixel_region', rect: area.rect, element: null, selectors: [], options: null, snippet: null });
       continue;
@@ -82,12 +90,24 @@ export function proposeRegions(
   return { proposals, skipped };
 }
 
-// id and class work only when they pick out this one element on the page; otherwise the XPath always does.
+const LAYOUT_BREAK_PX = 3;
+
+function isLayoutBreak(change: ElementChange): boolean {
+  if (change.knockOn || (change.kind !== 'moved' && change.kind !== 'resized')) return false;
+  return [change.dx, change.dy, change.dw, change.dh].some((d) => Math.abs(d ?? 0) > LAYOUT_BREAK_PX);
+}
+
+// The SDK turns an id into "#id" and a class into ".class" as they are, so a name that is not a plain CSS
+// identifier (React's ":r1:", Tailwind's "md:flex", "2xl") would make a selector that matches nothing or throws.
+const PLAIN_NAME = /^-?[A-Za-z_][A-Za-z0-9_-]*$/;
+
+// id and class work only when they pick out this one element among the captured ones; otherwise the XPath does.
+// Elements with no size are not captured, so "one" here is not a promise about the live page.
 export function selectorsFor(element: PageElement, all: readonly PageElement[]): Selector[] {
   const selectors: Selector[] = [];
-  if (element.attrId && all.filter((e) => e.attrId === element.attrId).length === 1) selectors.push({ kind: 'id', value: element.attrId });
+  if (element.attrId && PLAIN_NAME.test(element.attrId) && all.filter((e) => e.attrId === element.attrId).length === 1) selectors.push({ kind: 'id', value: element.attrId });
   for (const name of element.classes) {
-    if (all.filter((e) => e.classes.includes(name)).length === 1) {
+    if (PLAIN_NAME.test(name) && all.filter((e) => e.classes.includes(name)).length === 1) {
       selectors.push({ kind: 'class', value: name });
       break;
     }

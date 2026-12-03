@@ -62,7 +62,7 @@ export function diffArea(
     candidates.push(...changesFor(pair, isWrapper, options, explanations));
   }
   const changes = collapse(candidates);
-  return { changes: changes.slice(0, options.maxChanges), truncated: Math.max(0, changes.length - options.maxChanges) };
+  return { changes: keepWhatMatters(changes, options.maxChanges), truncated: Math.max(0, changes.length - options.maxChanges) };
 }
 
 export interface ChangeExplanations {
@@ -123,6 +123,26 @@ function collapse(changes: readonly ElementChange[]): ElementChange[] {
   const textChanges = changes.filter((c) => c.kind === 'text');
   const innermostText = textChanges.filter((c) => !textChanges.some((o) => o !== c && isAncestor(c.elementId, o.elementId)));
   return [...kept, ...innermostText].sort((a, b) => CHANGE_KINDS.indexOf(a.kind) - CHANGE_KINDS.indexOf(b.kind));
+}
+
+const LAYOUT_BREAK_PX = 3;
+
+// When a list is cut, neither kind of change may crowd the other out: a dozen changed timestamps must not hide a
+// button that moved, nor a dozen moves a changed price. Unexplained moves and content changes take turns; moves
+// another change accounts for fill what is left. The kept changes stay in their usual order.
+function keepWhatMatters(changes: readonly ElementChange[], limit: number): ElementChange[] {
+  if (changes.length <= limit) return [...changes];
+  const isBreak = (c: ElementChange) => !c.knockOn && (c.kind === 'moved' || c.kind === 'resized') && [c.dx, c.dy, c.dw, c.dh].some((d) => Math.abs(d ?? 0) > LAYOUT_BREAK_PX);
+  const breaks = changes.filter(isBreak);
+  const content = changes.filter((c) => !c.knockOn && !isBreak(c));
+  const pushed = changes.filter((c) => c.knockOn);
+  const kept = new Set<ElementChange>();
+  for (let i = 0; kept.size < limit && (i < breaks.length || i < content.length); i++) {
+    if (i < content.length) kept.add(content[i]!);
+    if (kept.size < limit && i < breaks.length) kept.add(breaks[i]!);
+  }
+  for (const change of pushed) if (kept.size < limit) kept.add(change);
+  return changes.filter((c) => kept.has(c));
 }
 
 function sameEffect(ancestor: ElementChange, change: ElementChange): boolean {

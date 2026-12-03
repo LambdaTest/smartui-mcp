@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { diffArea, pairElements } from '../src/domain/dom-diff.js';
+import { DEFAULT_DOM_DIFF_OPTIONS, diffArea, pairElements } from '../src/domain/dom-diff.js';
+
+// These tests are about which changes are found and how they are explained, not about how a long list is cut.
+const ALL = { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: 1000 };
 import { parseElementsData } from '../src/domain/elements.js';
 import { labelChange } from '../src/domain/classify.js';
 import { explainMoves, explainResizes } from '../src/domain/move-causes.js';
@@ -11,7 +14,7 @@ const load = (name: string) => parseElementsData(JSON.parse(readFileSync(new URL
 
 describe('stage account page', () => {
   const pairs = pairElements(load('stage-account-chrome-baseline'), load('stage-account-chrome-current'));
-  const changesIn = (area: { x: number; y: number; width: number; height: number }) => diffArea(pairs, area).changes;
+  const changesIn = (area: { x: number; y: number; width: number; height: number }) => diffArea(pairs, area, ALL).changes;
 
   it('pairs the card although the banner renumbered it in the XPath', () => {
     const card = pairs.find((p) => p.baseline?.elementId === '/html/body/div/main/div');
@@ -36,7 +39,7 @@ describe('stage account page', () => {
   });
 
   it('traces every move to the narrower sidebar and the inserted banner', () => {
-    const moved = diffArea(pairs, { x: 0, y: 0, width: 1280, height: 800 }, undefined, { moves: explainMoves(pairs) }).changes.filter((c) => c.kind === 'moved');
+    const moved = diffArea(pairs, { x: 0, y: 0, width: 1280, height: 800 }, ALL, { moves: explainMoves(pairs) }).changes.filter((c) => c.kind === 'moved');
     const byId = new Map(moved.map((c) => [c.elementId, c]));
     const causes = (id: string) => byId.get(id)?.causedBy?.map((c) => [c.kind, c.elementId]);
 
@@ -69,7 +72,7 @@ describe('stage resizes', () => {
   const whole = { x: 0, y: 0, width: 1280, height: 1080 };
   const changesOf = (name: string) => {
     const pairs = pairElements(load(`stage-${name}-chrome-baseline`), load(`stage-${name}-chrome-current`));
-    return diffArea(pairs, whole, undefined, { moves: explainMoves(pairs), resizes: explainResizes(pairs) }).changes;
+    return diffArea(pairs, whole, ALL, { moves: explainMoves(pairs), resizes: explainResizes(pairs) }).changes;
   };
 
   it('keeps the narrower sidebar as a change and folds what it caused into it', () => {

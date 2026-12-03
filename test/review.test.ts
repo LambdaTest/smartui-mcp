@@ -85,13 +85,13 @@ describe('planGroups', () => {
 function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}): ReviewFile {
   return {
     version: 1, projectId: 'p', buildId: 'b', buildName: 'B', scope: { screenshotName: null, variant: null },
-    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0,
+    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0, truncatedScreenshotIds: [],
   };
 }
 
 function group(overrides: Partial<ReviewGroup> = {}): ReviewGroup {
   return {
-    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, finding: null,
+    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, largestPushPx: 0, elements: [], causes: [], finding: null,
     members: [{ screenshotId: 'chrome', screenshotName: 'Account', variant: 'chrome', areaIds: ['a1', 'a2'], rects: [rect, rect] }],
     ...overrides,
   };

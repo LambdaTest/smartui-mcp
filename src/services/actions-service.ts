@@ -1,5 +1,5 @@
 import { screenshotLocation } from '../domain/artefact-path.js';
-import { MAX_REGION_FRACTION, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
+import { MAX_REGION_FRACTION, MIN_REGION_AREA_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
 import { newRegionRecord, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
@@ -147,6 +147,19 @@ export class ActionsService {
     }
     if (rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
       throw new InvalidInputError('The region covers more than half of the screenshot, which would hide real changes.', 'Pick a smaller element or rectangle.');
+    }
+    if (rect.width * rect.height < MIN_REGION_AREA_PX) {
+      throw new InvalidInputError(`The region is smaller than ${MIN_REGION_AREA_PX} square pixels.`, 'Pick the element or area that actually changes.');
+    }
+    // The limit is on what the screenshot stops comparing, so regions already saved count towards it.
+    if (type === 'ignore') {
+      const already = mapping.regions.filter((r) => r.type === 'ignore').reduce((sum, r) => sum + r.rect.width * r.rect.height, 0);
+      if (already + rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
+        throw new InvalidInputError(
+          'With the ignore regions already saved, more than half of the screenshot would stop being compared.',
+          'Remove a region that is no longer needed first, or pick a smaller one.',
+        );
+      }
     }
     if (options.allPages && !screenshot.document) {
       throw new InvalidInputError('all_pages applies to PDF pages only.', 'Leave it out for a web or app screenshot.');

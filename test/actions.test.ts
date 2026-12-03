@@ -120,9 +120,9 @@ describe('region tools', () => {
 
   it('removes one region and keeps the rest', async () => {
     const { registry, api } = withBuild();
-    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 1, y: 2, width: 3, height: 4 });
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 1, y: 2, width: 30, height: 40 });
     const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
-    expect(api.savedRegions[1]?.regions).toEqual([expect.objectContaining({ x: 1, y: 2, width: 3, height: 4 })]);
+    expect(api.savedRegions[1]?.regions).toEqual([expect.objectContaining({ x: 1, y: 2, width: 30, height: 40 })]);
     expect(data(result).regions).toHaveLength(1);
   });
 

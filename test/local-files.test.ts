@@ -24,12 +24,13 @@ function review(buildId: string, screenshotId: string, judged: boolean): ReviewF
         kind: 'page_change',
         summary: 'x',
         labels: [],
-        largestMovePx: 0,
+        largestMovePx: 0, largestPushPx: 0, elements: [], causes: [],
         members: [{ screenshotId, screenshotName: 'n', variant: 'v', areaIds: ['a1'], rects: [] }],
         finding: judged ? { verdict: 'bug', description: 'd', reason: null, region: null, submittedAt: '2026-11-01T00:00:00Z' } : null,
       },
     ],
     truncatedGroups: 0,
+    truncatedScreenshotIds: [],
   } as ReviewFile;
 }
 
