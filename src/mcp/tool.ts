@@ -2,6 +2,7 @@ import type { z } from 'zod/v4';
 import type { Logger } from '../logging/logger.js';
 import type { ActionsService } from '../services/actions-service.js';
 import type { EvidenceService } from '../services/evidence-service.js';
+import type { HistoryService } from '../services/history-service.js';
 import type { LocalFilesService } from '../services/local-files.js';
 import type { ReviewService } from '../services/review-service.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
@@ -18,6 +19,7 @@ export interface ToolContext {
   evidence: EvidenceService;
   review: ReviewService;
   actions: ActionsService;
+  history: HistoryService;
   files: LocalFilesService;
   log: Logger;
 }

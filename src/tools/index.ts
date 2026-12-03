@@ -6,6 +6,7 @@ import { getChangeEvidence } from './get-change-evidence.js';
 import { getCrops } from './get-crops.js';
 import { getDiffAreas } from './get-diff-areas.js';
 import { getDomChanges } from './get-dom-changes.js';
+import { getScreenshotHistory } from './get-screenshot-history.js';
 import { listProjects } from './list-projects.js';
 import { listScreenshots } from './list-screenshots.js';
 import { finishReview, getReviewNext, resetReview, submitReviewFinding } from './review-tools.js';
@@ -18,6 +19,7 @@ export const allTools: readonly ToolDefinition[] = [
   getDomChanges,
   getChangeEvidence,
   getCrops,
+  getScreenshotHistory,
   getReviewNext,
   submitReviewFinding,
   finishReview,

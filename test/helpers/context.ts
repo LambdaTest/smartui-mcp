@@ -16,6 +16,7 @@ import { LocalFilesService } from '../../src/services/local-files.js';
 import { EvidenceService, type EvidenceBudget } from '../../src/services/evidence-service.js';
 import { ReviewService } from '../../src/services/review-service.js';
 import { allTools } from '../../src/tools/index.js';
+import { HistoryService } from '../../src/services/history-service.js';
 import type { WriteMode } from '../../src/constants/index.js';
 import { FakeSmartUIApi } from './fake-api.js';
 
@@ -84,7 +85,8 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     },
   });
   const files = new LocalFilesService({ cropDir, reviewDir, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')) });
-  const context: ToolContext = { api, evidence, review, actions, files, log: silentLogger };
+  const history = new HistoryService({ api, evidence });
+  const context: ToolContext = { api, evidence, review, actions, history, files, log: silentLogger };
   return { api, cropper, differ, pdfText, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context, options.writes ?? 'auto', options.now) };
 }
 

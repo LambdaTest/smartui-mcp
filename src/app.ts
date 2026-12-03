@@ -10,6 +10,7 @@ import { UnpdfTextReader } from './pdf/pdf-text.js';
 import { createLogger, type Logger } from './logging/logger.js';
 import { ToolRegistry } from './mcp/registry.js';
 import { createMcpServer } from './mcp/server.js';
+import { HistoryService } from './services/history-service.js';
 import type { ToolDefinition } from './mcp/tool.js';
 import { FileReviewStore } from './review/review-store.js';
 import { ActionsService } from './services/actions-service.js';
@@ -67,6 +68,7 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
   );
   const review = new ReviewService({ api, evidence, files, store: new FileReviewStore(path.join(envHome, 'reviews')) });
   const actions = new ActionsService({ api, evidence, approver: () => requireCredentials(config).username });
-  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, files, log }, config.writes);
+  const history = new HistoryService({ api, evidence });
+  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, history, files, log }, config.writes);
   return { server: createMcpServer(registry, version, config.inlineImages, log, config.writes, { environment: config.environment, apiBaseUrl: config.apiBaseUrl }), registry, log };
 }

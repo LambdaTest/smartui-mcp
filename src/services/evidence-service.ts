@@ -210,7 +210,7 @@ export class EvidenceService {
   }
 
   // Web screenshots carry the page structure captured with them; a PDF page's elements are its text, read from the PDF.
-  private async elementsOf(screenshot: Screenshot, side: 'baseline' | 'current'): Promise<PageElement[] | null> {
+  async elementsOf(screenshot: Screenshot, side: 'baseline' | 'current'): Promise<PageElement[] | null> {
     const imageKey = screenshot.artefacts[side];
     if (!screenshot.document) return (await readElements(this.deps.artefacts, elementsKeyForImage(imageKey)))?.elements ?? null;
     const image = imageKey ? buildLocation(imageKey) : null;

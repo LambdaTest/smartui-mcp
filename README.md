@@ -83,6 +83,7 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_get_dom_changes` | Page elements that changed inside each area (missing, new, text, moved, resized, restyled), each labelled bug_candidate, dynamic_candidate, minor_drift or needs_verdict. Text only |
 | `smartui_get_change_evidence` | Page changes per area, plus baseline, current and diff crops for areas the page changes do not explain. Paged by size |
 | `smartui_get_crops` | Baseline, current and diff crops of an area or any rectangle, at full resolution |
+| `smartui_get_screenshot_history` | How a screenshot and its elements looked in the 3 (at most 5) builds before this one: status and mismatch per build, each element's text per build, and whether it differs every build, only in this one, or sometimes |
 | `smartui_get_review_next` | Starts or resumes a guided build review: the next change group, grouped across browsers, viewports and pages, worst first |
 | `smartui_submit_review_finding` | Records bug, expected (with a cited reason) or dynamic for a group; refused until its evidence was fetched |
 | `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the proposed approvals, rejections and regions |

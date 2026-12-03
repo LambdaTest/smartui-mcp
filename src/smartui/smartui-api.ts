@@ -11,7 +11,10 @@ export interface SmartUIApi {
   listProjects(search?: string): Promise<Project[]>;
   getLatestBuild(projectId: string): Promise<Build | null>;
   getBuild(projectId: string, buildId: string): Promise<Build | null>;
-  getBuildScreenshots(projectId: string, buildId: string): Promise<BuildScreenshots>;
+  // screenshotName narrows the answer to that name's variants, which keeps the response small on a large build.
+  getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string): Promise<BuildScreenshots>;
+  // Builds of a project, newest created first.
+  listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]>;
   // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
   getArtefact(key: string): Promise<Buffer | null>;
   getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]>;
@@ -117,8 +120,14 @@ export class DesSmartUIApi implements SmartUIApi {
     return match ? toBuild(match) : null;
   }
 
-  async getBuildScreenshots(projectId: string, buildId: string): Promise<BuildScreenshots> {
-    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.SCREENSHOTS, { query: { project_id: projectId, build_id: buildId } }));
+  async listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]> {
+    const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit, offset } }));
+    return (parse(buildListDto, raw, API_PATH.BUILDS).data ?? []).map(toBuild);
+  }
+
+  async getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string): Promise<BuildScreenshots> {
+    const query = { project_id: projectId, build_id: buildId, ...(screenshotName ? { screenshot_name: screenshotName } : {}) };
+    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.SCREENSHOTS, { query }));
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
     return {
       build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '' },

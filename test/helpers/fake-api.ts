@@ -1,6 +1,6 @@
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
-import type { Build, BuildScreenshots, Project } from '../../src/domain/types.js';
+import type { Build, BuildScreenshots, Project, Screenshot } from '../../src/domain/types.js';
 import type {
   AIDiffRequest,
   AIDiffResult,
@@ -45,8 +45,21 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.builds.get(buildId) ?? null;
   }
 
-  async getBuildScreenshots(): Promise<BuildScreenshots> {
-    return this.screenshots;
+  // Screenshots of builds other than the one in `screenshots`, for tests that look across builds.
+  readonly screenshotsByBuild = new Map<string, Screenshot[]>();
+  // Newest first, as SmartUI lists them.
+  buildList: Build[] = [];
+  readonly screenshotListRequests: { buildId: string; screenshotName: string | undefined }[] = [];
+
+  async getBuildScreenshots(_projectId?: string, buildId?: string, screenshotName?: string): Promise<BuildScreenshots> {
+    if (buildId) this.screenshotListRequests.push({ buildId, screenshotName });
+    const other = buildId ? this.screenshotsByBuild.get(buildId) : undefined;
+    if (!other) return this.screenshots;
+    return { build: { id: buildId!, name: '' }, screenshots: other.filter((s) => !screenshotName || s.name === screenshotName) };
+  }
+
+  async listBuilds(_projectId: string, limit: number, offset: number): Promise<Build[]> {
+    return this.buildList.slice(offset, offset + limit);
   }
 
   async getArtefact(key: string): Promise<Buffer | null> {
