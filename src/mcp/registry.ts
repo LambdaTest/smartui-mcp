@@ -1,7 +1,17 @@
+import { z } from 'zod/v4';
+import type { WriteMode } from '../constants/index.js';
 import { AppError, ErrorCode, InvalidInputError } from '../errors.js';
 import { toInputJsonSchema, type JsonSchema } from './json-schema.js';
 import { errorResult, successResult, type ToolResult } from './results.js';
 import type { ToolContext, ToolDefinition } from './tool.js';
+import { CONFIRMATION_TTL_MS, type Confirmer, HOW_TO_CHANGE_WRITES, PendingConfirmations } from './write-gate.js';
+
+const confirmationId = z
+  .string()
+  .trim()
+  .max(40)
+  .optional()
+  .describe('Leave out. Send it only when an earlier call of this tool returned confirmation_required, with the same input, after the user agreed');
 
 export interface ListedTool {
   name: string;
@@ -21,21 +31,40 @@ export class ToolRegistry {
   private readonly tools: Map<string, ToolDefinition>;
   private readonly listing: ListedTool[];
 
+  private readonly pending: PendingConfirmations;
+
   constructor(
     tools: readonly ToolDefinition[],
     private readonly context: ToolContext,
+    private readonly writes: WriteMode,
+    now?: () => number,
   ) {
-    this.tools = new Map(tools.map((tool) => [tool.name, tool]));
-    if (this.tools.size !== tools.length) throw new Error('Duplicate tool names in the registry');
-    this.listing = tools.map(toListedTool);
+    if (new Set(tools.map((tool) => tool.name)).size !== tools.length) throw new Error('Duplicate tool names in the registry');
+    this.writeNames = new Set(tools.filter((tool) => tool.write).map((tool) => tool.name));
+    // In confirm mode a write tool also takes confirmation_id, for clients that cannot show the user a question.
+    const offered = tools
+      .filter((tool) => !tool.write || writes !== 'off')
+      .map((tool) => (tool.write && writes === 'confirm' ? { ...tool, input: tool.input.extend({ confirmation_id: confirmationId }) } : tool));
+    this.tools = new Map(offered.map((tool) => [tool.name, tool]));
+    this.listing = offered.map(toListedTool);
+    this.pending = new PendingConfirmations(now);
+  }
+
+  private readonly writeNames: Set<string>;
+
+  private async holdForConfirmation(tool: ToolDefinition, input: Record<string, unknown>, confirmation: string | undefined, confirm: Confirmer | undefined) {
+    return hold(this.pending, tool, await tool.write!.describe(input as never, this.context), input, confirmation, confirm);
   }
 
   list(): ListedTool[] {
     return this.listing;
   }
 
-  async call(name: string, args: unknown, options: { inlineImages?: boolean } = {}): Promise<ToolResult> {
+  async call(name: string, args: unknown, options: { inlineImages?: boolean; confirm?: Confirmer | undefined } = {}): Promise<ToolResult> {
     const tool = this.tools.get(name);
+    if (!tool && this.writeNames.has(name)) {
+      return errorResult(new AppError(ErrorCode.WritesOff, 'This server is read-only, so nothing was changed.', { hint: HOW_TO_CHANGE_WRITES }));
+    }
     if (!tool) return errorResult(new InvalidInputError(`Unknown tool: ${name}`));
     const parsed = tool.input.safeParse(args ?? {});
     if (!parsed.success) {
@@ -43,7 +72,12 @@ export class ToolRegistry {
       return errorResult(new InvalidInputError(describeIssues(parsed.error.issues, allowed), 'Fix the fields listed and call the tool again.'));
     }
     try {
-      return successResult(await tool.run(parsed.data, this.context), options.inlineImages ?? true, tool.pageContent === true);
+      const { confirmation_id: confirmation, ...input } = parsed.data as Record<string, unknown> & { confirmation_id?: string };
+      if (tool.write && this.writes === 'confirm') {
+        const held = await this.holdForConfirmation(tool, input, confirmation, options.confirm);
+        if (held) return held;
+      }
+      return successResult(await tool.run(input, this.context), options.inlineImages ?? true, tool.pageContent === true);
     } catch (error) {
       if (!(error instanceof AppError) || error.code === ErrorCode.Internal) {
         this.context.log.error('tool failed', { tool: name, error: error instanceof Error ? error.message : String(error) });
@@ -51,6 +85,43 @@ export class ToolRegistry {
       return errorResult(error);
     }
   }
+}
+
+// Returns what to answer instead of running the tool, or null once the user has confirmed.
+async function hold(
+  pending: PendingConfirmations,
+  tool: ToolDefinition,
+  action: string,
+  input: Record<string, unknown>,
+  confirmation: string | undefined,
+  confirm: Confirmer | undefined,
+): Promise<ToolResult | null> {
+  if (confirm) {
+    if ((await confirm(action)) === 'accepted') return null;
+    return errorResult(
+      new AppError(ErrorCode.NotConfirmed, `Not confirmed by the user, so nothing was changed. The action was: ${action}`, {
+        hint: `Do not call it again unless the user asks. In a run with nobody to answer, the question is declined. ${HOW_TO_CHANGE_WRITES}`,
+      }),
+    );
+  }
+  if (confirmation !== undefined) {
+    if (pending.redeem(confirmation, tool.name, input)) return null;
+    return errorResult(
+      new AppError(ErrorCode.NotConfirmed, 'That confirmation_id is not valid for this exact input, was already used, or has expired. Nothing was changed.', {
+        hint: 'Call the tool without confirmation_id to get a new one.',
+      }),
+    );
+  }
+  return successResult({
+    summary: `Nothing was changed yet: this needs the user's confirmation. ${action}`,
+    data: {
+      status: 'confirmation_required',
+      action,
+      confirmation_id: pending.issue(tool.name, input),
+      expires_in_seconds: CONFIRMATION_TTL_MS / 1000,
+      next: 'Show the user the action in your own message and wait for their answer. If they agree, call this tool again with the same input plus confirmation_id. If they do not, stop.',
+    },
+  });
 }
 
 function toListedTool(tool: ToolDefinition): ListedTool {

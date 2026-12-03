@@ -38,7 +38,36 @@ Settings come only from the `env` block of the client config. The server reads n
 | `LT_USERNAME`, `LT_ACCESS_KEY` | none | Your TestMu AI credentials. Tools return a setup error until both are set. |
 | `SMARTUI_MCP_HOME` | `~/.smartui-mcp` | Folder for downloaded files and review state. |
 | `SMARTUI_MCP_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr. |
+| `SMARTUI_MCP_WRITES` | `confirm` | `confirm`, `auto` or `off`: whether changes to your account ask you first. See below. |
 | `SMARTUI_ENV` | `prod` | `stage` for internal testing only. |
+
+## Changes to your account
+
+Seven tools change something in SmartUI: approving, rejecting and moving screenshots to the baseline, adding and removing regions, running an AI diff (it can spend AI credits) and creating a project. Everything else only reads, or keeps review progress on your machine.
+
+`SMARTUI_MCP_WRITES` decides how those seven behave:
+
+| Value | What happens |
+| --- | --- |
+| `confirm` (default) | You are asked before every change, with the action spelled out: which screenshots, which build, what it does. Nothing changes unless you accept. |
+| `auto` | Changes run as soon as the agent calls the tool. For people who accept that risk, and for runs with nobody to answer (CI, headless sessions). |
+| `off` | The seven tools are not offered at all. The agent can review and report, never change. |
+
+How you are asked depends on your client. Where the client can show a question from the server (Claude Code does), you get a prompt to accept or decline, and the agent cannot answer it for you. Where it cannot, the tool changes nothing and returns `confirmation_required`; the agent shows you the action and repeats the call with a one-time id only after you agree. That second form relies on the agent asking you, so use `off` if you need a hard guarantee on such a client.
+
+In a run with nobody to answer, `confirm` declines every change. Use `auto` there.
+
+To switch, set the variable in the `env` block of the server in your MCP client config and restart the client:
+
+```bash
+claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -e SMARTUI_MCP_WRITES=auto -- npx -y @lambdatest/smartui-mcp
+```
+
+```json
+"env": { "LT_USERNAME": "<username>", "LT_ACCESS_KEY": "<access key>", "SMARTUI_MCP_WRITES": "auto" }
+```
+
+Only that config can change it. The agent has no tool for it, and no file in your project is read. The agent is told which mode is on and how to change it, so you can ask it.
 
 ## Security
 

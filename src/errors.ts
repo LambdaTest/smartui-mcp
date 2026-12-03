@@ -5,6 +5,8 @@ export const ErrorCode = {
   NotFound: 'not_found',
   InvalidInput: 'invalid_input',
   Upstream: 'upstream',
+  NotConfirmed: 'not_confirmed',
+  WritesOff: 'writes_off',
   Internal: 'internal',
 } as const;
 

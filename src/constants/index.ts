@@ -72,10 +72,15 @@ export const ENV_VAR = {
   LOG_LEVEL: 'SMARTUI_MCP_LOG_LEVEL',
   INLINE_IMAGES: 'SMARTUI_MCP_INLINE_IMAGES',
   API_URL: 'SMARTUI_API_URL',
+  WRITES: 'SMARTUI_MCP_WRITES',
 } as const;
 
 // Credentials are sent to the API host, so an override must stay on a TestMu AI / LambdaTest domain.
 export const API_HOST_SUFFIXES = ['.lambdatest.com', '.lambdatestinternal.com', '.testmuai.com'] as const;
+
+// confirm: every change to the account is confirmed by the user first. auto: changes run when called. off: no write tools.
+export const WRITE_MODES = ['confirm', 'auto', 'off'] as const;
+export type WriteMode = (typeof WRITE_MODES)[number];
 
 export const INLINE_IMAGE_MODES = ['auto', 'always', 'never'] as const;
 export type InlineImageMode = (typeof INLINE_IMAGE_MODES)[number];

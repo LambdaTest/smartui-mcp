@@ -4,7 +4,9 @@ import { InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
 import type { ActionsService, Decision, ScreenshotAfter, StatusChangeResult } from '../services/actions-service.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
-import { presentProject, presentScreenshot } from './present.js';
+import { presentProject, presentScreenshot, variantLabel } from './present.js';
+import type { Screenshot } from '../domain/types.js';
+import type { ToolContext } from '../mcp/tool.js';
 
 const WRITE: ToolHints = { readOnly: false, destructive: false, idempotent: true, openWorld: false };
 
@@ -41,6 +43,24 @@ function statusSummary(verb: string, result: StatusChangeResult): string {
   return parts.join(' ');
 }
 
+const MAX_NAMED = 6;
+const named = (screenshot: Screenshot) => `"${screenshot.name}" (${variantLabel(screenshot)})`;
+
+function listed(screenshots: readonly Screenshot[]): string {
+  const more = screenshots.length > MAX_NAMED ? ` and ${screenshots.length - MAX_NAMED} more` : '';
+  return `${screenshots.slice(0, MAX_NAMED).map(named).join(', ')}${more}`;
+}
+
+async function screenshotOf(input: { project_id: string; build_id: string; screenshot_id: string }, { evidence }: ToolContext): Promise<string> {
+  return named(await evidence.findScreenshot({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }));
+}
+
+const STATUS_ACTION: Record<Decision, { verb: string; effect: string }> = {
+  approve: { verb: 'Approve', effect: 'Their changes are accepted.' },
+  reject: { verb: 'Reject', effect: 'Their changes are marked as bugs.' },
+  'approve-move': { verb: 'Approve and move to the baseline', effect: 'This replaces their baseline images, and later builds compare against them.' },
+};
+
 function statusTool(name: string, title: string, decision: Decision, verb: string, description: string, hints: ToolHints) {
   return defineTool({
     name,
@@ -48,6 +68,19 @@ function statusTool(name: string, title: string, decision: Decision, verb: strin
     description,
     input: z.object({ project_id: projectId, build_id: buildId, screenshot_ids: screenshotIds, document: documentName, whole_build: wholeBuild }).strict(),
     hints,
+    write: {
+      async describe(input, { actions }) {
+        const { build, screenshots, notFound } = await actions.statusTargets(input.project_id, input.build_id, {
+          screenshotIds: input.screenshot_ids,
+          wholeBuild: input.whole_build,
+          document: input.document,
+        });
+        const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of "${input.document}"` : 'the screenshots named';
+        const unknown = notFound.length ? ` ${notFound.length} id(s) are not in this build and are skipped.` : '';
+        const { verb: action, effect } = STATUS_ACTION[decision];
+        return `${action} ${screenshots.length} screenshot(s) in build "${build.name || build.id}" (${scope}): ${listed(screenshots) || 'none'}. ${effect}${unknown}`;
+      },
+    },
     async run(input, { actions }) {
       const result = await actions.changeStatus(input.project_id, input.build_id, decision, {
         screenshotIds: input.screenshot_ids,
@@ -185,7 +218,7 @@ export const addRegion = defineTool({
     'to that element in every browser, resolution and later build. Or give x, y, width and height in current-screenshot ' +
     'pixels. On a PDF page, all_pages: true saves the region on every page of the document (headers, footers). A ' +
     'screenshot holds either ignore or select regions, not both. Waits for SmartUI to compare the screenshot again and ' +
-    'returns its new status in screenshot_after. Only for regions the user approved.',
+    'returns its new status in screenshot_after.',
   input: z
     .object({
       ...ref,
@@ -199,6 +232,18 @@ export const addRegion = defineTool({
     })
     .strict(),
   hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
+  write: {
+    async describe(input, context) {
+      const where = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
+      const reach = input.all_pages
+        ? ' It is saved on every page of the document.'
+        : input.element_id
+          ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.'
+          : '';
+      const effect = input.region_type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
+      return `Add ${input.region_type === 'ignore' ? 'an ignore' : 'a select'} region to ${await screenshotOf(input, context)}, ${where}. ${effect}${reach}`;
+    },
+  },
   async run(input, { actions }) {
     const rect = [input.x, input.y, input.width, input.height];
     const hasRect = rect.every((v) => v !== undefined);
@@ -235,6 +280,11 @@ export const removeRegion = defineTool({
     'are kept. Waits for SmartUI to compare the screenshot again and returns its new status in screenshot_after.',
   input: z.object({ ...ref, region_id: z.string().regex(REGION_ID_PATTERN).describe('Region id, from smartui_get_screenshot_regions') }).strict(),
   hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
+  write: {
+    async describe(input, context) {
+      return `Remove region ${input.region_id} from ${await screenshotOf(input, context)}. What it covered is compared again.`;
+    },
+  },
   async run(input, { actions }) {
     const result = await actions.removeRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, input.region_id);
     return {
@@ -288,6 +338,11 @@ export const runAIDiff = defineTool({
   input: z.object(ref).strict(),
   hints: { readOnly: false, destructive: true, idempotent: false, openWorld: true },
   pageContent: true,
+  write: {
+    async describe(input, context) {
+      return `Run SmartUI Visual AI on ${await screenshotOf(input, context)}. This spends AI credits from the organisation unless a result is already stored.`;
+    },
+  },
   async run(input, { actions }) {
     return aiDiffOutput(await actions.aiDiff({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, true));
   },
@@ -307,6 +362,11 @@ export const createProject = defineTool({
     })
     .strict(),
   hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
+  write: {
+    async describe(input) {
+      return `Create a SmartUI ${input.category} project named "${input.name}".`;
+    },
+  },
   async run(input, { api }) {
     const project = await api.createProject({ name: input.name, category: input.category });
     return {

@@ -39,6 +39,8 @@ export interface ToolDefinition<Input extends z.ZodObject = z.ZodObject> {
   description: string;
   input: Input;
   hints: ToolHints;
+  // Set on tools that change the SmartUI account. describe says, in words a person can agree to, what this call would do.
+  write?: { describe(input: z.infer<Input>, context: ToolContext): Promise<string> };
   // True when the result carries text or images taken from the page or document under test.
   pageContent?: boolean;
   run(input: z.infer<Input>, context: ToolContext): Promise<ToolOutput>;

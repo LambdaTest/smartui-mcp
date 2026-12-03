@@ -1,7 +1,7 @@
 import { screenshotLocation } from '../domain/artefact-path.js';
 import { MAX_REGION_FRACTION, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
 import { newRegionRecord, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
-import type { Box, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { requireFound, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
 import type { EvidenceService, ScreenshotRef } from './evidence-service.js';
@@ -59,7 +59,8 @@ export class ActionsService {
   // A whole build is sent as its open ids, because the build-level activities also flip screenshots already decided.
   // Every id is checked against the build before the write, and statuses are read back after it, because the
   // endpoint answers 200 even for ids it ignored.
-  async changeStatus(projectId: string, buildId: string, decision: Decision, targets: StatusTargets): Promise<StatusChangeResult> {
+  // The screenshots a status change would touch, without changing anything.
+  async statusTargets(projectId: string, buildId: string, targets: StatusTargets): Promise<{ build: Build; screenshots: Screenshot[]; notFound: string[] }> {
     if ([targets.screenshotIds?.length, targets.wholeBuild, targets.document].filter(Boolean).length !== 1) {
       throw new InvalidInputError('Give exactly one of screenshot_ids, document, or whole_build: true.');
     }
@@ -71,7 +72,12 @@ export class ActionsService {
     const open = before.filter((s) => OPEN_STATUSES.has(s.status) && (!targets.document || s.document?.name === targets.document));
     const ids = targets.screenshotIds?.length ? [...new Set(targets.screenshotIds)] : open.map((s) => s.id);
     const notFound = ids.filter((id) => !before.some((s) => s.id === id));
-    const known = ids.filter((id) => !notFound.includes(id));
+    return { build, screenshots: before.filter((s) => ids.includes(s.id)), notFound };
+  }
+
+  async changeStatus(projectId: string, buildId: string, decision: Decision, targets: StatusTargets): Promise<StatusChangeResult> {
+    const { build, screenshots, notFound } = await this.statusTargets(projectId, buildId, targets);
+    const known = screenshots.map((s) => s.id);
     if (known.length === 0) {
       return { changed: [], unchanged: [], notFound };
     }

@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod/v4';
-import { API_BASE_URL, API_HOST_SUFFIXES, ENVIRONMENTS, ENV_VAR, type Environment, INLINE_IMAGE_MODES, type InlineImageMode } from '../constants/index.js';
+import { API_BASE_URL, API_HOST_SUFFIXES, ENVIRONMENTS, ENV_VAR, type Environment, INLINE_IMAGE_MODES, type InlineImageMode, WRITE_MODES, type WriteMode } from '../constants/index.js';
 import { ConfigError } from '../errors.js';
 import { LOG_LEVELS, type LogLevel } from '../logging/logger.js';
 
@@ -15,6 +15,7 @@ export interface Config {
   homeDir: string;
   logLevel: LogLevel;
   inlineImages: InlineImageMode;
+  writes: WriteMode;
   // Where the SmartUI APIs are called; the environment's host unless overridden for an internal environment.
   apiBaseUrl: string;
   // Missing credentials are reported on the first tool call, so the client can still list tools.
@@ -29,6 +30,7 @@ const envSchema = z.object({
   [ENV_VAR.LOG_LEVEL]: z.enum(LOG_LEVELS).default('info'),
   [ENV_VAR.INLINE_IMAGES]: z.enum(INLINE_IMAGE_MODES).default('auto'),
   [ENV_VAR.API_URL]: z.string().trim().min(1).optional(),
+  [ENV_VAR.WRITES]: z.enum(WRITE_MODES).default('confirm'),
 });
 
 export interface LoadConfigOptions {
@@ -53,6 +55,7 @@ export function loadConfig(options: LoadConfigOptions): Config {
     homeDir: env[ENV_VAR.HOME] ?? path.join(options.homedir ?? os.homedir(), '.smartui-mcp'),
     logLevel: env[ENV_VAR.LOG_LEVEL],
     inlineImages: env[ENV_VAR.INLINE_IMAGES],
+    writes: env[ENV_VAR.WRITES],
     apiBaseUrl: apiBaseUrl(env[ENV_VAR.API_URL], env[ENV_VAR.ENVIRONMENT]),
     credentials: username && accessKey ? { username, accessKey } : undefined,
   };

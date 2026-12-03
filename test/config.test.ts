@@ -9,7 +9,7 @@ import { createLogger } from '../src/logging/logger.js';
 describe('loadConfig', () => {
   it('defaults to prod, info logging and a home folder under the user home', () => {
     const config = loadConfig({ env: {}, homedir: '/home/me' });
-    expect(config).toEqual({ environment: 'prod', homeDir: '/home/me/.smartui-mcp', logLevel: 'info', inlineImages: 'auto', apiBaseUrl: 'https://api.lambdatest.com', credentials: undefined });
+    expect(config).toEqual({ environment: 'prod', homeDir: '/home/me/.smartui-mcp', logLevel: 'info', inlineImages: 'auto', writes: 'confirm', apiBaseUrl: 'https://api.lambdatest.com', credentials: undefined });
   });
 
   it('reads credentials from the environment', () => {
@@ -29,6 +29,12 @@ describe('loadConfig', () => {
     } finally {
       process.chdir(before);
     }
+  });
+
+  it('takes the write mode from the environment and refuses an unknown one', () => {
+    expect(loadConfig({ env: { SMARTUI_MCP_WRITES: 'auto' } }).writes).toBe('auto');
+    expect(loadConfig({ env: { SMARTUI_MCP_WRITES: 'off' } }).writes).toBe('off');
+    expect(() => loadConfig({ env: { SMARTUI_MCP_WRITES: 'yes' } })).toThrow(ConfigError);
   });
 
   it('rejects an unknown environment', () => {

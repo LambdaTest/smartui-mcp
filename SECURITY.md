@@ -14,4 +14,4 @@ Include the package version, what you did and what happened. We fix the latest r
 - **Writes** only under `~/.smartui-mcp` (or `SMARTUI_MCP_HOME`): a download cache, image crops and review progress.
 - **Runs no shell commands** and no install scripts, and sends no usage data.
 
-Text and images taken from a page or PDF under test are returned to the agent marked as content to report, not instructions to follow. Approving, rejecting, moving a baseline and changing regions are separate tools that an agent is told to call only after you agree.
+Text and images taken from a page or PDF under test are returned to the agent marked as content to report, not instructions to follow. Tools that change your account (approve, reject, move to baseline, regions, AI diff, create project) ask you first by default. `SMARTUI_MCP_WRITES` in the client config sets this to `confirm`, `auto` or `off`; no tool call and no file in your project can change it. See the README.
