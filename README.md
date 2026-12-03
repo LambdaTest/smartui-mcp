@@ -31,7 +31,7 @@ Other clients (`mcpServers` JSON):
 }
 ```
 
-The server also reads a `.env` file in the folder the client starts it from. Values set in the client config win.
+Settings come only from the `env` block of the client config. The server reads no `.env` file: the folder it starts in is whatever repository your agent is working on, and that folder should not decide where your access key goes.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -39,6 +39,10 @@ The server also reads a `.env` file in the folder the client starts it from. Val
 | `SMARTUI_MCP_HOME` | `~/.smartui-mcp` | Folder for downloaded files and review state. |
 | `SMARTUI_MCP_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr. |
 | `SMARTUI_ENV` | `prod` | `stage` for internal testing only. |
+
+## Security
+
+What the package reads, sends and writes on your machine, and how to report a vulnerability, is in [SECURITY.md](SECURITY.md).
 
 ## Tools
 
@@ -74,7 +78,7 @@ Run the built server against stage from a client config with `"command": "node",
 
 | Folder | Holds |
 | --- | --- |
-| `src/config` | Environment and `.env` loading |
+| `src/config` | Settings from the environment |
 | `src/http` | HTTP client: timeouts, retries for reads, artefact downloads through signed links |
 | `src/smartui` | SmartUI API client, response schemas and mapping to domain types |
 | `src/artefacts` | Disk cache for downloaded artefacts and readers for diff boxes and page structure |

@@ -43,7 +43,7 @@ export class ToolRegistry {
       return errorResult(new InvalidInputError(describeIssues(parsed.error.issues, allowed), 'Fix the fields listed and call the tool again.'));
     }
     try {
-      return successResult(await tool.run(parsed.data, this.context), options.inlineImages ?? true);
+      return successResult(await tool.run(parsed.data, this.context), options.inlineImages ?? true, tool.pageContent === true);
     } catch (error) {
       if (!(error instanceof AppError) || error.code === ErrorCode.Internal) {
         this.context.log.error('tool failed', { tool: name, error: error instanceof Error ? error.message : String(error) });

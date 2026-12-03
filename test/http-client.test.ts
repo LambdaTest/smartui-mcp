@@ -59,6 +59,20 @@ describe('artefact downloads', () => {
     await expect(client(fetchImpl).redirectLocation('/serve', {})).rejects.toThrow('unexpected host');
   });
 
+  it('refuses a host on AWS that is not S3', async () => {
+    for (const location of ['https://abc.execute-api.us-east-1.amazonaws.com/x', 'https://evil.elb.amazonaws.com/x', 'https://s3.amazonaws.com.evil.example/x']) {
+      const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 302, headers: { location } }));
+      await expect(client(fetchImpl).redirectLocation('/serve', {})).rejects.toThrow('unexpected host');
+    }
+  });
+
+  it('accepts the S3 host shapes signed links use', async () => {
+    for (const location of ['https://bucket.s3.amazonaws.com/k', 'https://bucket.s3.eu-central-1.amazonaws.com/k', 'https://s3.us-east-1.amazonaws.com/bucket/k', 'https://bucket.s3.dualstack.us-east-1.amazonaws.com/k']) {
+      const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 302, headers: { location } }));
+      await expect(client(fetchImpl).redirectLocation('/serve', {})).resolves.toBe(location);
+    }
+  });
+
   it('downloads a signed link without sending our credentials', async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response('{"a":1}'));
     const bytes = await client(fetchImpl as typeof fetch).downloadSignedUrl('https://bucket.s3.amazonaws.com/k?sig=1');

@@ -1,7 +1,5 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseEnv } from 'node:util';
 import { z } from 'zod/v4';
 import { API_BASE_URL, API_HOST_SUFFIXES, ENVIRONMENTS, ENV_VAR, type Environment, INLINE_IMAGE_MODES, type InlineImageMode } from '../constants/index.js';
 import { ConfigError } from '../errors.js';
@@ -35,13 +33,14 @@ const envSchema = z.object({
 
 export interface LoadConfigOptions {
   env: NodeJS.ProcessEnv;
-  cwd: string;
   homedir?: string;
 }
 
+// Settings come only from the environment the client starts the server with. No file in the working folder is
+// read: that folder is whatever repository the agent was opened in, and it must not be able to say where the
+// access key is sent or where files are written and deleted.
 export function loadConfig(options: LoadConfigOptions): Config {
-  const merged = { ...readDotEnv(options.cwd), ...definedOnly(options.env) };
-  const parsed = envSchema.safeParse(merged);
+  const parsed = envSchema.safeParse(definedOnly(options.env));
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     throw new ConfigError(`Invalid ${String(issue?.path[0] ?? 'environment')}: ${issue?.message ?? 'unknown error'}`);
@@ -77,14 +76,8 @@ export function requireCredentials(config: Config): Credentials {
   if (config.credentials) return config.credentials;
   throw new ConfigError(
     `${ENV_VAR.USERNAME} and ${ENV_VAR.ACCESS_KEY} are not set.`,
-    `Add them to the env block of this MCP server in your client config, or to a .env file in the project root.`,
+    `Add them to the env block of this MCP server in your client config.`,
   );
-}
-
-function readDotEnv(cwd: string): Record<string, string> {
-  const file = path.join(cwd, '.env');
-  if (!fs.existsSync(file)) return {};
-  return parseEnv(fs.readFileSync(file, 'utf8')) as Record<string, string>;
 }
 
 function definedOnly(env: NodeJS.ProcessEnv): Record<string, string> {

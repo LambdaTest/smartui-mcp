@@ -1,4 +1,4 @@
-import { ARTEFACT_HOST_SUFFIXES, HTTP } from '../constants/index.js';
+import { ARTEFACT_HOST_SUFFIXES, ARTEFACT_S3_HOST, HTTP } from '../constants/index.js';
 import { ApiError, AppError, ErrorCode } from '../errors.js';
 import { silentLogger, type Logger } from '../logging/logger.js';
 
@@ -140,7 +140,8 @@ export function basicAuthorization(username: string, accessKey: string): string 
 
 function assertArtefactHost(url: string): void {
   const host = new URL(url).hostname;
-  if (new URL(url).protocol !== 'https:' || !ARTEFACT_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+  const known = ARTEFACT_S3_HOST.test(host) || ARTEFACT_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  if (new URL(url).protocol !== 'https:' || !known) {
     throw new AppError(ErrorCode.Upstream, `Refusing to download from an unexpected host: ${host}`);
   }
 }

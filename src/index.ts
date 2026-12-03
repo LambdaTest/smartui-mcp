@@ -5,7 +5,7 @@ import { AppError } from './errors.js';
 import { VERSION } from './version.js';
 
 async function main(): Promise<void> {
-  const config = loadConfig({ env: process.env, cwd: process.cwd() });
+  const config = loadConfig({ env: process.env });
   const { server, log } = createApp(config, VERSION);
   await server.connect(new StdioServerTransport());
   log.info('started', { version: VERSION, environment: config.environment, credentials: config.credentials ? 'set' : 'missing' });

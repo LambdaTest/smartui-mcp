@@ -20,6 +20,7 @@ export const getChangeEvidence = defineTool({
     })
     .strict(),
   hints: READ_ONLY,
+  pageContent: true,
   async run(input, { evidence, review }) {
     const page = await evidence.evidence({
       projectId: input.project_id,

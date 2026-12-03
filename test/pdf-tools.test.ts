@@ -130,7 +130,7 @@ describe('document region requests', () => {
 });
 
 describe('SMARTUI_API_URL', () => {
-  const load = (url: string) => loadConfig({ env: { SMARTUI_API_URL: url }, cwd: '/nonexistent', homedir: '/home/me' });
+  const load = (url: string) => loadConfig({ env: { SMARTUI_API_URL: url }, homedir: '/home/me' });
 
   it('points the server at an internal environment', () => {
     expect(load('https://api-color-threshold-dev.lambdatestinternal.com/').apiBaseUrl).toBe('https://api-color-threshold-dev.lambdatestinternal.com');

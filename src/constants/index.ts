@@ -22,7 +22,9 @@ export const API_PATH = {
 } as const;
 
 // serve-screenshot redirects to a short-lived signed link on one of these hosts.
-export const ARTEFACT_HOST_SUFFIXES = ['.amazonaws.com', '.lambdatest.com', '.lambdatestinternal.com'] as const;
+export const ARTEFACT_HOST_SUFFIXES = ['.lambdatest.com', '.lambdatestinternal.com'] as const;
+// S3 only: other hosts under amazonaws.com (load balancers, API gateways) can be created by anyone.
+export const ARTEFACT_S3_HOST = /(^|\.)s3[a-z0-9.-]*\.amazonaws\.com$/;
 
 export const HTTP = {
   TIMEOUT_MS: 30_000,

@@ -30,7 +30,7 @@ jobs:
           cache: npm
 
       - name: Install
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Type check
         run: npm run typecheck
@@ -46,7 +46,7 @@ jobs:
         run: |
           npm pack --dry-run --json | node -e '
             const files = JSON.parse(require("fs").readFileSync(0, "utf8"))[0].files.map(f => f.path);
-            const allowed = new Set(["package.json", "README.md", "dist/index.js"]);
+            const allowed = new Set(["package.json", "README.md", "dist/index.js", "dist/THIRD_PARTY_LICENSES.txt"]);
             const extra = files.filter(f => !allowed.has(f));
             console.log(files.join("\n"));
             if (extra.length) { console.error("::error::unexpected files in package: " + extra.join(", ")); process.exit(1); }

@@ -39,6 +39,8 @@ export interface ToolDefinition<Input extends z.ZodObject = z.ZodObject> {
   description: string;
   input: Input;
   hints: ToolHints;
+  // True when the result carries text or images taken from the page or document under test.
+  pageContent?: boolean;
   run(input: z.infer<Input>, context: ToolContext): Promise<ToolOutput>;
 }
 
