@@ -6,7 +6,10 @@ For claude.ai and ChatGPT, use the hosted TestMu AI MCP server at `https://mcp.l
 
 ## Setup
 
-You need your TestMu AI username and access key (Profile > Access key).
+You need:
+
+- Node 22.23.4+, 24.22.1+ or 26.12.1+ (the oldest releases with current security fixes).
+- Your TestMu AI username and access key (Profile > Access key).
 
 Claude Code:
 

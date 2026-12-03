@@ -10,7 +10,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=20.12"
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
   },
   "scripts": {
     "build": "tsup",
@@ -34,7 +34,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "sharp": "0.35.5",
-    "unpdf": "1.7.0",
+    "unpdf": "2.2.3",
     "zod": "3.25.76"
   },
   "devDependencies": {
