@@ -14,6 +14,13 @@ const screenshotIds = z
   .max(500)
   .optional()
   .describe('Screenshot ids (ss_id) to change; leave out and set whole_build to change every open screenshot');
+const documentName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(300)
+  .optional()
+  .describe('Name of an uploaded PDF, to change every page of it that still waits for a decision');
 const wholeBuild = z
   .boolean()
   .optional()
@@ -39,12 +46,13 @@ function statusTool(name: string, title: string, decision: Decision, verb: strin
     name,
     title,
     description,
-    input: z.object({ project_id: projectId, build_id: buildId, screenshot_ids: screenshotIds, whole_build: wholeBuild }).strict(),
+    input: z.object({ project_id: projectId, build_id: buildId, screenshot_ids: screenshotIds, document: documentName, whole_build: wholeBuild }).strict(),
     hints,
     async run(input, { actions }) {
       const result = await actions.changeStatus(input.project_id, input.build_id, decision, {
         screenshotIds: input.screenshot_ids,
         wholeBuild: input.whole_build,
+        document: input.document,
       });
       return { summary: statusSummary(verb, result), data: presentStatusChange(result) };
     },
@@ -56,8 +64,9 @@ export const approveScreenshots = statusTool(
   'Approve screenshots',
   'approve',
   'Approved',
-  'Approve screenshots of a build, so their changes are accepted. Give screenshot_ids, or whole_build: true for every ' +
-    'screenshot still waiting for a decision. The new status is read back, and ids that did not change are reported.',
+  'Approve screenshots of a build, so their changes are accepted. Give screenshot_ids, document for every open page of ' +
+    'one PDF, or whole_build: true for every screenshot still waiting for a decision. The new status is read back, and ' +
+    'ids that did not change are reported.',
   WRITE,
 );
 
@@ -66,8 +75,9 @@ export const rejectScreenshots = statusTool(
   'Reject screenshots',
   'reject',
   'Rejected',
-  'Reject screenshots of a build, marking their changes as bugs. Give screenshot_ids, or whole_build: true for every ' +
-    'screenshot still waiting for a decision. The new status is read back, and ids that did not change are reported.',
+  'Reject screenshots of a build, marking their changes as bugs. Give screenshot_ids, document for every open page of ' +
+    'one PDF, or whole_build: true for every screenshot still waiting for a decision. The new status is read back, and ' +
+    'ids that did not change are reported.',
   WRITE,
 );
 
@@ -77,7 +87,8 @@ export const moveToBaseline = statusTool(
   'approve-move',
   'Approved and moved',
   'Approve screenshots and copy them into the baseline build, so later builds compare against them. This replaces the ' +
-    'baseline images of those screenshots. Give screenshot_ids, or whole_build: true for every open screenshot.',
+    'baseline images of those screenshots. Give screenshot_ids, document for every open page of one PDF, or ' +
+    'whole_build: true for every open screenshot.',
   { readOnly: false, destructive: true, idempotent: true, openWorld: false },
 );
 
@@ -157,7 +168,8 @@ export const addRegion = defineTool({
     'Save an ignore region (changes inside it are not compared) or a select region (only changes inside it are ' +
     'compared) on a screenshot. Give element_id to cover a page element: on omni projects SmartUI anchors the region ' +
     'to that element in every browser, resolution and later build. Or give x, y, width and height in current-screenshot ' +
-    'pixels. A screenshot holds either ignore or select regions, not both. Only for regions the user approved.',
+    'pixels. On a PDF page, all_pages: true saves the region on every page of the document (headers, footers). A ' +
+    'screenshot holds either ignore or select regions, not both. Only for regions the user approved.',
   input: z
     .object({
       ...ref,
@@ -167,6 +179,7 @@ export const addRegion = defineTool({
       y: pixels('Top edge in pixels'),
       width: pixels('Width in pixels', 1),
       height: pixels('Height in pixels', 1),
+      all_pages: z.boolean().optional().describe('PDF pages only: true to save the region on every page of the document'),
     })
     .strict(),
   hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
@@ -179,7 +192,9 @@ export const addRegion = defineTool({
     const target = input.element_id
       ? { elementId: input.element_id }
       : { rect: { x: input.x!, y: input.y!, width: input.width!, height: input.height! } };
-    const result = await actions.addRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, target, input.region_type);
+    const result = await actions.addRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, target, input.region_type, {
+      allPages: input.all_pages,
+    });
     const how = result.anchored ? ' anchored to the element' : '';
     return {
       summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.`,

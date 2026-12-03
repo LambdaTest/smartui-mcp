@@ -123,9 +123,21 @@ function rank(draft: Draft): number {
 // Geometry is left out so a change still matches across browsers that render a pixel apart.
 function pageSignature(changes: readonly PlannedChange[]): string {
   return changes
-    .map((c) => [c.kind, c.elementId, c.before ?? '', c.after ?? ''].join('|'))
+    .map((c) => (c.elementId.startsWith(PDF_ELEMENT_PREFIX) ? documentSignature(c) : [c.kind, c.elementId, c.before ?? '', c.after ?? ''].join('|')))
     .sort()
     .join('||');
+}
+
+const PDF_ELEMENT_PREFIX = '/pdf/';
+
+// A PDF line has no identity beyond its text, and the same edit often repeats on every page (a footer date), where the
+// rest of the line differs only by the page number. So an edit is known by the words it removed and added.
+function documentSignature(change: PlannedChange): string {
+  const before = (change.before ?? '').split(/\s+/).filter(Boolean);
+  const after = (change.after ?? '').split(/\s+/).filter(Boolean);
+  const removed = before.filter((word) => !after.includes(word));
+  const added = after.filter((word) => !before.includes(word));
+  return [change.kind, 'pdf', removed.join(' '), added.join(' ')].join('|');
 }
 
 function describePushed(changes: readonly PlannedChange[]): string {

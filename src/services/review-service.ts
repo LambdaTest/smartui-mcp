@@ -123,11 +123,14 @@ export class ReviewService {
     if (screenshot.status === 'new') return { screenshot, variant, areas: [] };
     const { areas } = await this.deps.evidence.areas(screenshot);
     const dom = await this.deps.evidence.domChanges(screenshot, areas);
-    return { screenshot, variant, areas: areas.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null })) };
+    // An area another area's change accounts for is judged through that change, not as a pixel change of its own.
+    const own = areas.filter((area) => (dom.byArea.get(area.id)?.sameAs.length ?? 0) === 0);
+    return { screenshot, variant, areas: own.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null })) };
   }
 }
 
 function variantOf(screenshot: Screenshot): string {
+  if (screenshot.document) return `page ${screenshot.document.page}`;
   return [screenshot.browser, screenshot.viewport].filter(Boolean).join(' ') || 'default';
 }
 

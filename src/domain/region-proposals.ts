@@ -36,6 +36,8 @@ export interface ProposalContext {
   // SmartUI anchors regions to elements only on omni projects, and only where the page structure was captured.
   canAnchor: boolean;
   image: { width: number; height: number };
+  // A PDF page: its elements are text runs with no selectors, so a region is anchored to the text or drawn as pixels.
+  isDocument?: boolean;
 }
 
 // The same bounds Applitools enforces: a region over half the screenshot hides too much, a tiny one is noise.
@@ -62,10 +64,10 @@ export function proposeRegions(
     }
     for (const element of targets) {
       seen.add(element.elementId);
-      const selectors = selectorsFor(element, elements);
-      const method: RegionMethod = context.canAnchor ? 'anchored_region' : 'code_change';
-      const best = selectors[0]!;
-      const options = method === 'code_change' ? { [optionsKey(context.regionType)]: { [best.kind]: [best.value] } } : null;
+      const selectors = context.isDocument ? [] : selectorsFor(element, elements);
+      const method: RegionMethod = context.canAnchor ? 'anchored_region' : context.isDocument ? 'pixel_region' : 'code_change';
+      const best = selectors[0];
+      const options = method === 'code_change' && best ? { [optionsKey(context.regionType)]: { [best.kind]: [best.value] } } : null;
       addIfSized(proposals, skipped, context, {
         areaId: area.id,
         method,

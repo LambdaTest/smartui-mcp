@@ -6,6 +6,7 @@ import { API_BASE_URL } from './constants/index.js';
 import { basicAuthorization, HttpClient } from './http/http-client.js';
 import { SharpCropper, type ImageCropper } from './imaging/cropper.js';
 import { SharpPixelDiffer, type PixelDiffer } from './imaging/pixel-diff.js';
+import { UnpdfTextReader } from './pdf/pdf-text.js';
 import { createLogger, type Logger } from './logging/logger.js';
 import { ToolRegistry } from './mcp/registry.js';
 import { createMcpServer } from './mcp/server.js';
@@ -39,7 +40,7 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
   const secrets = config.credentials ? [config.credentials.accessKey] : [];
   const log = overrides.log ?? createLogger({ level: config.logLevel, secrets });
   const http = new HttpClient({
-    baseUrl: API_BASE_URL[config.environment],
+    baseUrl: config.apiBaseUrl,
     authorization: () => {
       const { username, accessKey } = requireCredentials(config);
       return basicAuthorization(username, accessKey);
@@ -49,13 +50,14 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
   });
   const api = overrides.api ?? new DesSmartUIApi(http);
   // Cache and crops are split by environment so stage files never mix with prod ones.
-  const envHome = path.join(config.homeDir, config.environment);
+  const envHome = path.join(config.homeDir, config.apiBaseUrl === API_BASE_URL[config.environment] ? config.environment : new URL(config.apiBaseUrl).hostname);
   const artefacts = overrides.artefacts ?? new CachedArtefactStore(api, { dir: path.join(envHome, 'cache'), log });
   const evidence = new EvidenceService({
     api,
     artefacts,
     cropper: overrides.cropper ?? new SharpCropper(),
     differ: overrides.differ ?? new SharpPixelDiffer(),
+    pdfText: new UnpdfTextReader(),
     cropDir: path.join(envHome, 'crops'),
   });
   const files = new LocalFilesService({ cropDir: path.join(envHome, 'crops'), reviewDir: path.join(envHome, 'reviews'), cacheDir: path.join(envHome, 'cache') });

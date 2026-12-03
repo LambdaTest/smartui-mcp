@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Box } from '../../src/domain/types.js';
 import type { Crop, ImageCropper } from '../../src/imaging/cropper.js';
+import type { PageElement } from '../../src/domain/elements.js';
 import type { PixelDiffer } from '../../src/imaging/pixel-diff.js';
+import type { PdfTextReader } from '../../src/pdf/pdf-text.js';
 import { silentLogger } from '../../src/logging/logger.js';
 import { ToolRegistry } from '../../src/mcp/registry.js';
 import type { ToolResult } from '../../src/mcp/results.js';
@@ -40,16 +42,25 @@ export class FakeDiffer implements PixelDiffer {
   }
 }
 
+// "PDFs" in tests are JSON: { "<page>": [elements] }.
+export class FakePdfText implements PdfTextReader {
+  async pageElements(pdf: Buffer, pageNumber: number): Promise<PageElement[] | null> {
+    return (JSON.parse(pdf.toString()) as Record<string, PageElement[]>)[String(pageNumber)] ?? null;
+  }
+}
+
 export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number } = {}) {
   const api = new FakeSmartUIApi();
   const cropper = new FakeCropper();
   const differ = new FakeDiffer();
+  const pdfText = new FakePdfText();
   const cropDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-crops-'));
   const evidence = new EvidenceService({
     api,
     artefacts: { get: (key) => api.getArtefact(key) },
     cropper,
     differ,
+    pdfText,
     cropDir,
     ...(options.budget ? { budget: options.budget } : {}),
   });
@@ -73,7 +84,7 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
   });
   const files = new LocalFilesService({ cropDir, reviewDir, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')) });
   const context: ToolContext = { api, evidence, review, actions, files, log: silentLogger };
-  return { api, cropper, differ, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context) };
+  return { api, cropper, differ, pdfText, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context) };
 }
 
 export function text(result: ToolResult): string {

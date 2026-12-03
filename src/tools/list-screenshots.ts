@@ -12,6 +12,7 @@ const input = z.object({
   name: z.string().trim().min(1).max(300).optional().describe('Part of the screenshot name to match, case-insensitive'),
   browser: z.string().trim().min(1).max(100).optional().describe('Browser or device to match, case-insensitive'),
   viewport: z.string().trim().min(1).max(100).optional().describe('Viewport to match, e.g. 1366 or "iPhone 14"'),
+  document: z.string().trim().min(1).max(300).optional().describe('Only the pages of this uploaded PDF, by its file name'),
   page,
   limit,
 }).strict();
@@ -21,7 +22,8 @@ export const listScreenshots = defineTool({
   title: 'List screenshots in a SmartUI build',
   description:
     'List the screenshots of a build with their status, mismatch percentage and variant (browser and viewport). ' +
-    'Filter by status, name, browser or viewport. Each row has ss_id, which the other screenshot tools take. Paged. Read-only.',
+    'Filter by status, name, browser, viewport or document. Each page of an uploaded PDF is one row, with its document ' +
+    'and page. Each row has ss_id, which the other screenshot tools take. Paged. Read-only.',
   input,
   hints: READ_ONLY,
   async run(args, { api }) {
@@ -40,6 +42,7 @@ function matches(filter: z.infer<typeof input>) {
   return (screenshot: Screenshot) =>
     (!filter.status || screenshot.status === filter.status) &&
     contains(screenshot.name, filter.name) &&
+    (!filter.document || screenshot.document?.name === filter.document) &&
     contains(screenshot.browser, filter.browser) &&
     contains(screenshot.viewport, filter.viewport);
 }

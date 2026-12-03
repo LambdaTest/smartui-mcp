@@ -1,5 +1,5 @@
 import { artefactKeyFromUrl, comparisonIdFromKey } from '../domain/artefact-path.js';
-import type { Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { Build, DocumentPage, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import type { BuildDto, ProjectDto, ScreenshotDto } from './dto.js';
 
 // The project list also returns each project's token; it is deliberately not mapped so it can never reach the agent.
@@ -32,7 +32,7 @@ export function toBuild(dto: BuildDto): Build {
   };
 }
 
-export function toScreenshot(dto: ScreenshotDto): Screenshot {
+export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null): Screenshot {
   // Smart Ignore comparisons have no compared_image; their diff image is captured_diff.
   const diffKey = artefactKeyFromUrl(dto.compared_image) ?? artefactKeyFromUrl(dto.captured_diff);
   return {
@@ -50,8 +50,17 @@ export function toScreenshot(dto: ScreenshotDto): Screenshot {
       diff: diffKey,
       baselineDiff: artefactKeyFromUrl(dto.baseline_diff),
     },
+    document: toDocumentPage(dto.screenshot_name ?? '', dto.browser_name ?? null, buildType),
     currentUrl: dto.captured_image ?? null,
   };
+}
+
+// A PDF page is named "<document>#<page>". Legacy PDF builds hold only pages; in an omni build a page row carries its
+// document name as the browser, which keeps a web screenshot that happens to end in "#3" from being read as a page.
+function toDocumentPage(name: string, browser: string | null, buildType: string | null): DocumentPage | null {
+  const match = name.match(/^(.+)#(\d+)$/);
+  if (!match || (buildType !== 'pdf' && browser !== match[1])) return null;
+  return { name: match[1]!, page: Number(match[2]) };
 }
 
 const STATUS_MAP: Record<string, ScreenshotStatus> = {

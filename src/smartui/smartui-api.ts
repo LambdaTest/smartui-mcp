@@ -45,6 +45,8 @@ export interface SaveRegionsRequest {
   regions: Record<string, unknown>[];
   // Also removes, from every other browser and resolution, the saved-for-all regions missing from this list.
   propagateDeletions: boolean;
+  // Set for a PDF page: regions are stored per document page, on this page or on every page.
+  document?: { name: string; id: string; page: number; totalPages: number; allPages: boolean; baselineBuildId: string | null };
 }
 
 export interface AIDiffRequest {
@@ -100,7 +102,7 @@ export class DesSmartUIApi implements SmartUIApi {
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
     return {
       build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '' },
-      screenshots: (dto.screenshots ?? []).map(toScreenshot),
+      screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null)),
     };
   }
 
@@ -129,13 +131,18 @@ export class DesSmartUIApi implements SmartUIApi {
     const dto = parse(testinfoDto, raw, API_PATH.TESTINFO);
     const shot = (dto.data?.Screenshots ?? []).find((s) => s.screenshotname === screenshotName);
     const mappings: ScreenshotMapping[] = [];
+    const pages = (shot?.Images ?? []).flatMap((image) => image.screenshotMapping ?? []).filter((m) => m.pageno != null && m.pageno !== '').length;
     for (const image of shot?.Images ?? []) {
       for (const mapping of image.screenshotMapping ?? []) {
         const currentId = mapping.tobeComparedScreenshotData?.screenshotId;
         if (!currentId) continue;
+        const page = Number(mapping.pageno);
         mappings.push({
           browser: image.browserName ?? '',
           resolution: mapping.resolution || mapping.deviceName || '',
+          page: mapping.pageno != null && mapping.pageno !== '' && Number.isInteger(page) ? page : null,
+          documentId: shot?.documentId || null,
+          totalPages: pages,
           currentScreenshotId: currentId,
           baselineScreenshotId: mapping.baselineScreenshotData?.screenshotId || null,
           regions: (mapping.tobeComparedScreenshotData?.rectangles ?? []).map((r) => toRegion(r as never)),
@@ -147,6 +154,28 @@ export class DesSmartUIApi implements SmartUIApi {
 
   // The endpoint stores the full list it receives for that screenshot, so callers always send every region to keep.
   async saveRegions(request: SaveRegionsRequest): Promise<void> {
+    const pair = { tobeComparedScreenshotId: request.currentScreenshotId, baselineScreenshotId: request.baselineScreenshotId ?? '' };
+    if (request.document) {
+      const { document } = request;
+      const allPages = document.allPages || request.propagateDeletions;
+      await this.http.json('POST', API_PATH.REGIONS, {
+        body: {
+          projectId: request.projectId,
+          projectCategory: request.projectCategory,
+          buildId: request.buildId,
+          rectangles: request.regions,
+          screenshotName: document.name,
+          documentName: document.name,
+          documentId: document.id,
+          documentPageNumber: String(document.page),
+          totalPages: document.totalPages,
+          applyToAllPages: allPages,
+          baselineBuildId: document.baselineBuildId ?? '',
+          ...(allPages ? {} : { tobeComparedScreenshotids: [{ configuration: String(document.page), ...pair }] }),
+        },
+      });
+      return;
+    }
     await this.http.json('POST', API_PATH.REGIONS, {
       body: {
         projectId: request.projectId,
@@ -156,12 +185,7 @@ export class DesSmartUIApi implements SmartUIApi {
         resolution: request.resolution,
         rectangles: request.regions,
         tobeComparedScreenshotids: [
-          {
-            configuration: request.browser,
-            tobeComparedScreenshotId: request.currentScreenshotId,
-            baselineScreenshotId: request.baselineScreenshotId ?? '',
-            isActive: true,
-          },
+          { configuration: request.browser, ...pair, isActive: true },
         ],
         applyToAllPages: request.propagateDeletions,
       },

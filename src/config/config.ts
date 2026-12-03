@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { z } from 'zod/v4';
-import { ENVIRONMENTS, ENV_VAR, type Environment, INLINE_IMAGE_MODES, type InlineImageMode } from '../constants/index.js';
+import { API_BASE_URL, API_HOST_SUFFIXES, ENVIRONMENTS, ENV_VAR, type Environment, INLINE_IMAGE_MODES, type InlineImageMode } from '../constants/index.js';
 import { ConfigError } from '../errors.js';
 import { LOG_LEVELS, type LogLevel } from '../logging/logger.js';
 
@@ -17,6 +17,8 @@ export interface Config {
   homeDir: string;
   logLevel: LogLevel;
   inlineImages: InlineImageMode;
+  // Where the SmartUI APIs are called; the environment's host unless overridden for an internal environment.
+  apiBaseUrl: string;
   // Missing credentials are reported on the first tool call, so the client can still list tools.
   credentials: Credentials | undefined;
 }
@@ -28,6 +30,7 @@ const envSchema = z.object({
   [ENV_VAR.HOME]: z.string().trim().min(1).optional(),
   [ENV_VAR.LOG_LEVEL]: z.enum(LOG_LEVELS).default('info'),
   [ENV_VAR.INLINE_IMAGES]: z.enum(INLINE_IMAGE_MODES).default('auto'),
+  [ENV_VAR.API_URL]: z.string().trim().min(1).optional(),
 });
 
 export interface LoadConfigOptions {
@@ -51,8 +54,23 @@ export function loadConfig(options: LoadConfigOptions): Config {
     homeDir: env[ENV_VAR.HOME] ?? path.join(options.homedir ?? os.homedir(), '.smartui-mcp'),
     logLevel: env[ENV_VAR.LOG_LEVEL],
     inlineImages: env[ENV_VAR.INLINE_IMAGES],
+    apiBaseUrl: apiBaseUrl(env[ENV_VAR.API_URL], env[ENV_VAR.ENVIRONMENT]),
     credentials: username && accessKey ? { username, accessKey } : undefined,
   };
+}
+
+function apiBaseUrl(override: string | undefined, environment: Environment): string {
+  if (!override) return API_BASE_URL[environment];
+  let url: URL;
+  try {
+    url = new URL(override);
+  } catch {
+    throw new ConfigError(`${ENV_VAR.API_URL} is not a URL.`);
+  }
+  if (url.protocol !== 'https:' || !API_HOST_SUFFIXES.some((suffix) => url.hostname.endsWith(suffix))) {
+    throw new ConfigError(`${ENV_VAR.API_URL} must be an https URL on ${API_HOST_SUFFIXES.join(', ')}.`);
+  }
+  return url.origin;
 }
 
 export function requireCredentials(config: Config): Credentials {

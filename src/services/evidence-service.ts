@@ -5,7 +5,7 @@ import { readDiffBoxes, readElements } from '../artefacts/readers.js';
 import type { ArtefactStore } from '../artefacts/artefact-store.js';
 import { safeSegment } from '../artefacts/file-names.js';
 import { toAreas } from '../domain/areas.js';
-import { buildLocation, diffBoxesKey, elementsKeyForImage } from '../domain/artefact-path.js';
+import { buildLocation, diffBoxesKey, elementsKeyForImage, screenshotLocation, sourcePdfKey } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
@@ -16,6 +16,8 @@ import type { Area, AreaSide, Box, DiffBoxes, DiffSource, Screenshot } from '../
 import { NotFoundError } from '../errors.js';
 import type { ImageCropper } from '../imaging/cropper.js';
 import type { PixelDiffer } from '../imaging/pixel-diff.js';
+import { pairTextElements } from '../pdf/pair-text.js';
+import type { PdfTextReader } from '../pdf/pdf-text.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
 
 export const CROP_ROLES = ['baseline', 'current', 'diff'] as const;
@@ -34,6 +36,8 @@ export interface LabelledChange extends ElementChange {
 export interface AreaDom {
   changes: LabelledChange[];
   truncated: number;
+  // Areas whose changes also account for this one: what changed or moved there used to be here.
+  sameAs: string[];
 }
 
 export interface CropFile {
@@ -81,6 +85,7 @@ export interface EvidenceServiceDeps {
   artefacts: ArtefactStore;
   cropper: ImageCropper;
   differ: PixelDiffer;
+  pdfText: PdfTextReader;
   cropDir: string;
   budget?: Partial<EvidenceBudget>;
 }
@@ -92,6 +97,7 @@ export class EvidenceService {
   private readonly budget: EvidenceBudget;
   private readonly strategies = new Map<string, Promise<string | null>>();
   private readonly strictBoxes = new Map<string, Promise<DiffBoxes | null>>();
+  private readonly documentIds = new Map<string, Promise<string | null>>();
 
   constructor(private readonly deps: EvidenceServiceDeps) {
     this.budget = { textChars: EVIDENCE.TEXT_BUDGET_CHARS, images: EVIDENCE.IMAGE_BUDGET, ...deps.budget };
@@ -107,12 +113,13 @@ export class EvidenceService {
   }
 
   async diffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
-    const location = screenshot.artefacts.current ? buildLocation(screenshot.artefacts.current) : null;
-    return location ? readDiffBoxes(this.deps.artefacts, diffBoxesKey(location, screenshot.id)) : null;
+    const location = screenshotLocation(screenshot.artefacts);
+    const key = location ? diffBoxesKey(location, screenshot.id) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key) : null;
   }
 
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
-    const location = screenshot.artefacts.current ? buildLocation(screenshot.artefacts.current) : null;
+    const location = screenshotLocation(screenshot.artefacts);
     const strict = location !== null && (await this.strategyOf(location.projectId, location.buildId)) === STRICT_STRATEGY;
     const boxes = strict ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
     return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []), source: strict ? 'strict' : 'smart_ignore' };
@@ -145,18 +152,39 @@ export class EvidenceService {
     return known;
   }
 
-  // The current screenshot's captured page elements, in screenshot pixels; null when none were captured.
+  // The current screenshot's page elements, in screenshot pixels; null when none were captured.
   async currentElements(screenshot: Screenshot): Promise<PageElement[] | null> {
-    return (await readElements(this.deps.artefacts, elementsKeyForImage(screenshot.artefacts.current)))?.elements ?? null;
+    return this.elementsOf(screenshot, 'current');
+  }
+
+  // Web screenshots carry the page structure captured with them; a PDF page's elements are its text, read from the PDF.
+  private async elementsOf(screenshot: Screenshot, side: 'baseline' | 'current'): Promise<PageElement[] | null> {
+    const imageKey = screenshot.artefacts[side];
+    if (!screenshot.document) return (await readElements(this.deps.artefacts, elementsKeyForImage(imageKey)))?.elements ?? null;
+    const image = imageKey ? buildLocation(imageKey) : null;
+    const orgPrefix = screenshotLocation(screenshot.artefacts)?.orgPrefix;
+    if (!image || !orgPrefix) return null;
+    const documentId = await this.documentId(image.projectId, image.buildId, screenshot.document.name);
+    const pdf = documentId ? await this.deps.artefacts.get(sourcePdfKey(orgPrefix, image.projectId, image.buildId, documentId)) : null;
+    return pdf ? this.deps.pdfText.pageElements(pdf, screenshot.document.page).catch(() => null) : null;
+  }
+
+  private documentId(projectId: string, buildId: string, documentName: string): Promise<string | null> {
+    const key = `${buildId}|${documentName}`;
+    let known = this.documentIds.get(key);
+    if (!known) {
+      known = this.deps.api.getScreenshotMappings(projectId, buildId, documentName).then((mappings) => mappings[0]?.documentId ?? null);
+      this.documentIds.set(key, known);
+      known.catch(() => this.documentIds.delete(key));
+    }
+    return known;
   }
 
   async domChanges(screenshot: Screenshot, areas: readonly Area[]) {
-    const [baseline, current] = await Promise.all([
-      readElements(this.deps.artefacts, elementsKeyForImage(screenshot.artefacts.baseline)),
-      readElements(this.deps.artefacts, elementsKeyForImage(screenshot.artefacts.current)),
-    ]);
+    const [baseline, current] = await Promise.all([this.elementsOf(screenshot, 'baseline'), this.elementsOf(screenshot, 'current')]);
     const available = { baseline: baseline !== null, current: current !== null };
-    const pairs: ElementPair[] | null = baseline && current ? pairElements(baseline.elements, current.elements) : null;
+    const pair = screenshot.document ? pairTextElements : pairElements;
+    const pairs: ElementPair[] | null = baseline && current ? pair(baseline, current) : null;
     const byArea = new Map<string, AreaDom | null>();
     if (!pairs) {
       for (const area of areas) byArea.set(area.id, null);
@@ -165,9 +193,16 @@ export class EvidenceService {
     const explanations = { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
     const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect, undefined, explanations, area.side) }));
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
+    // An area with nothing in it now may be where an element was before it moved or changed; that change is reported
+    // under the area the element is in, so this one points there instead of standing as an unexplained pixel change.
+    const vacatedBy = (area: Area): string[] => {
+      const formerSide = area.side === 'current' ? 'baseline' : 'current';
+      const owners = diffArea(pairs, area.rect, undefined, explanations, formerSide).changes.map((c) => owner.get(changeKey(c)));
+      return [...new Set(owners.filter((id): id is string => id !== undefined && id !== area.id))];
+    };
     for (const { area, diff } of perArea) {
       const changes = diff.changes.filter((c) => owner.get(changeKey(c)) === area.id).map((c) => ({ ...c, label: labelChange(c) }));
-      byArea.set(area.id, { changes, truncated: diff.truncated });
+      byArea.set(area.id, { changes, truncated: diff.truncated, sameAs: changes.length > 0 ? [] : vacatedBy(area) });
     }
     return { available, byArea };
   }
@@ -184,7 +219,7 @@ export class EvidenceService {
     let textUsed = 0;
     for (const area of selected) {
       const areaDom = dom.byArea.get(area.id) ?? null;
-      const explained = (areaDom?.changes.length ?? 0) > 0;
+      const explained = isExplained(areaDom);
       const wantsCrops = !explained || request.cropsForExplained === true;
       const images = wantsCrops ? await imagesFor(area.side) : {};
       const cropCount = CROP_ROLES.filter((role) => images[role]).length;
@@ -272,6 +307,10 @@ export class EvidenceService {
     }
     return files;
   }
+}
+
+export function isExplained(dom: AreaDom | null | undefined): boolean {
+  return dom !== null && dom !== undefined && (dom.changes.length > 0 || dom.sameAs.length > 0);
 }
 
 // A change near two areas is reported once, in the area its element overlaps most.

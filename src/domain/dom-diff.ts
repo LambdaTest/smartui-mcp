@@ -1,4 +1,4 @@
-import { depth, isAncestor, type PageElement } from './elements.js';
+import { depth, isAncestor, TEXT_RUN_TAG, type PageElement } from './elements.js';
 import { areaOf, intersects, pad } from './geometry.js';
 import type { MoveCause, MoveExplanation } from './move-causes.js';
 import type { Box } from './types.js';
@@ -143,7 +143,8 @@ function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptio
     changes.push({ kind: 'moved', ...base, dx, dy, ...cause });
   }
   // A large block that moved is a real layout change; its size and styles are what churn on page wrappers.
-  if (isWrapper) return changes;
+  // A PDF text run's size follows from its text, so only its text and position say anything.
+  if (isWrapper || current.tag === TEXT_RUN_TAG) return changes;
 
   const dw = round(current.box.width - baseline.box.width);
   const dh = round(current.box.height - baseline.box.height);

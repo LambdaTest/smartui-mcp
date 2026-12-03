@@ -44,6 +44,7 @@ export function presentScreenshot(screenshot: Screenshot) {
     os: screenshot.os,
     status: screenshot.status,
     mismatch_percentage: screenshot.mismatchPercentage,
+    ...(screenshot.document ? { document: screenshot.document.name, page: screenshot.document.page } : {}),
   };
 }
 
@@ -80,7 +81,7 @@ function presentCause(cause: MoveCause) {
 
 export function presentAreaDom(dom: AreaDom | null) {
   if (!dom) return null;
-  return { changes: dom.changes.map(presentChange), more_changes: dom.truncated };
+  return { changes: dom.changes.map(presentChange), more_changes: dom.truncated, ...(dom.sameAs.length > 0 ? { explained_by_areas: dom.sameAs } : {}) };
 }
 
 export function presentCrop(crop: CropFile) {
@@ -93,7 +94,9 @@ export function countByStatus(screenshots: readonly Screenshot[]): Record<Screen
   return counts;
 }
 
+// A PDF page has no browser or viewport; its variant is its page.
 export function variantLabel(screenshot: Screenshot): string {
+  if (screenshot.document) return `page ${screenshot.document.page}`;
   return [screenshot.browser, screenshot.viewport].filter(Boolean).join(' ') || 'default';
 }
 

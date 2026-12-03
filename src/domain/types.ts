@@ -53,8 +53,15 @@ export interface Screenshot {
   mismatchPercentage: number | null;
   status: ScreenshotStatus;
   artefacts: ArtefactPaths;
+  // Set when the screenshot is one page of an uploaded PDF.
+  document: DocumentPage | null;
   // Kept only for endpoints that require it (AI diff); never returned to the agent.
   currentUrl: string | null;
+}
+
+export interface DocumentPage {
+  name: string;
+  page: number;
 }
 
 export interface BuildScreenshots {

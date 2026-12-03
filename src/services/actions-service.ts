@@ -1,4 +1,4 @@
-import { buildLocation } from '../domain/artefact-path.js';
+import { screenshotLocation } from '../domain/artefact-path.js';
 import { MAX_REGION_FRACTION, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
 import { newRegionRecord, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Screenshot, ScreenshotStatus } from '../domain/types.js';
@@ -9,6 +9,8 @@ import type { EvidenceService, ScreenshotRef } from './evidence-service.js';
 export interface StatusTargets {
   screenshotIds?: readonly string[] | undefined;
   wholeBuild?: boolean | undefined;
+  // Every page of this PDF that still waits for a decision.
+  document?: string | undefined;
 }
 
 export interface StatusChangeResult {
@@ -48,12 +50,16 @@ export class ActionsService {
   // Every id is checked against the build before the write, and statuses are read back after it, because the
   // endpoint answers 200 even for ids it ignored.
   async changeStatus(projectId: string, buildId: string, decision: Decision, targets: StatusTargets): Promise<StatusChangeResult> {
-    if (Boolean(targets.wholeBuild) === Boolean(targets.screenshotIds?.length)) {
-      throw new InvalidInputError('Give either screenshot_ids or whole_build: true.');
+    if ([targets.screenshotIds?.length, targets.wholeBuild, targets.document].filter(Boolean).length !== 1) {
+      throw new InvalidInputError('Give exactly one of screenshot_ids, document, or whole_build: true.');
     }
     const build = requireFound(await this.deps.api.getBuild(projectId, buildId), `Build ${buildId} was not found in project ${projectId}.`);
     const before = (await this.deps.api.getBuildScreenshots(projectId, buildId)).screenshots;
-    const ids = targets.wholeBuild ? before.filter((s) => OPEN_STATUSES.has(s.status)).map((s) => s.id) : [...new Set(targets.screenshotIds)];
+    if (targets.document && !before.some((s) => s.document?.name === targets.document)) {
+      throw new NotFoundError(`Build ${buildId} has no PDF named "${targets.document}".`, 'Use smartui_list_screenshots to see the document names.');
+    }
+    const open = before.filter((s) => OPEN_STATUSES.has(s.status) && (!targets.document || s.document?.name === targets.document));
+    const ids = targets.screenshotIds?.length ? [...new Set(targets.screenshotIds)] : open.map((s) => s.id);
     const notFound = ids.filter((id) => !before.some((s) => s.id === id));
     const known = ids.filter((id) => !notFound.includes(id));
     if (known.length === 0) {
@@ -99,11 +105,16 @@ export class ActionsService {
     ]);
     const canAnchor = canAnchorProject && elements !== null;
     const perArea = selected.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null }));
-    const result = proposeRegions(perArea, elements, { screenshotName: screenshot.name, regionType: type, canAnchor, image });
+    const result = proposeRegions(perArea, elements, { screenshotName: screenshot.name, regionType: type, canAnchor, image, isDocument: screenshot.document !== null });
     return { screenshot, canAnchor, ...result };
   }
 
-  async addRegion(ref: ScreenshotRef, target: RegionTarget, type: RegionType): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean }> {
+  async addRegion(
+    ref: ScreenshotRef,
+    target: RegionTarget,
+    type: RegionType,
+    options: { allPages?: boolean | undefined } = {},
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean }> {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -121,7 +132,12 @@ export class ActionsService {
     if (rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
       throw new InvalidInputError('The region covers more than half of the screenshot, which would hide real changes.', 'Pick a smaller element or rectangle.');
     }
-    const record = newRegionRecord(rect, type, image, anchored);
+    if (options.allPages && !screenshot.document) {
+      throw new InvalidInputError('all_pages applies to PDF pages only.', 'Leave it out for a web or app screenshot.');
+    }
+    // An anchored web region is saved for every browser and resolution, as the dashboard does; on a PDF the caller picks one page or all.
+    const applyToAll = screenshot.document ? options.allPages === true : anchored;
+    const record = newRegionRecord(rect, type, image, { anchored, applyToAll });
     const regions = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
     const added = regions.find((r) => r.id === record.id);
     if (!added) throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the region but did not store it.', { retryable: true });
@@ -171,8 +187,8 @@ export class ActionsService {
   async aiDiff(ref: ScreenshotRef, compute: boolean): Promise<{ screenshot: Screenshot; state: 'ready' | 'processing' | 'none'; diff: AIDiff | null }> {
     const screenshot = await this.deps.evidence.findScreenshot(ref);
     const mapping = await this.mappingFor(ref, screenshot);
-    const location = screenshot.artefacts.current ? buildLocation(screenshot.artefacts.current) : null;
-    if (!mapping.baselineScreenshotId || !location || !screenshot.currentUrl) {
+    const location = screenshotLocation(screenshot.artefacts);
+    if (!mapping.baselineScreenshotId || !location?.orgPrefix || !screenshot.currentUrl) {
       throw new AppError(ErrorCode.InvalidInput, `Screenshot ${screenshot.id} has no baseline to compare with, so it has no AI diff.`);
     }
     const request = {
@@ -194,7 +210,7 @@ export class ActionsService {
   }
 
   private async mappingFor(ref: ScreenshotRef, screenshot: Screenshot): Promise<ScreenshotMapping> {
-    const mappings = await this.deps.api.getScreenshotMappings(ref.projectId, ref.buildId, screenshot.name);
+    const mappings = await this.deps.api.getScreenshotMappings(ref.projectId, ref.buildId, screenshot.document?.name ?? screenshot.name);
     const mapping = mappings.find((m) => m.currentScreenshotId === screenshot.id);
     if (!mapping) throw new NotFoundError(`SmartUI has no comparison details for screenshot ${screenshot.id}.`);
     return mapping;
@@ -208,6 +224,10 @@ export class ActionsService {
     propagateDeletions = false,
   ): Promise<Region[]> {
     const build = requireFound(await this.deps.api.getBuild(ref.projectId, ref.buildId), `Build ${ref.buildId} was not found.`);
+    if (screenshot.document && (!mapping.documentId || !mapping.page)) {
+      throw new AppError(ErrorCode.Upstream, `SmartUI returned no document details for page ${screenshot.document.page} of "${screenshot.document.name}".`);
+    }
+    const allPages = regions.some((r) => r['applyToAll'] === true);
     await this.deps.api.saveRegions({
       projectId: ref.projectId,
       projectCategory: build.category ?? 'web',
@@ -219,6 +239,18 @@ export class ActionsService {
       baselineScreenshotId: mapping.baselineScreenshotId,
       regions,
       propagateDeletions,
+      ...(screenshot.document && mapping.documentId && mapping.page
+        ? {
+            document: {
+              name: screenshot.document.name,
+              id: mapping.documentId,
+              page: mapping.page,
+              totalPages: mapping.totalPages,
+              allPages,
+              baselineBuildId: build.baselineBuildId,
+            },
+          }
+        : {}),
     });
     return (await this.mappingFor(ref, screenshot)).regions;
   }

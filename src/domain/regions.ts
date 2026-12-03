@@ -14,6 +14,10 @@ export interface Region {
 export interface ScreenshotMapping {
   browser: string;
   resolution: string;
+  // For a PDF page: its page number, and the document it belongs to in this build.
+  page: number | null;
+  documentId: string | null;
+  totalPages: number;
   currentScreenshotId: string;
   baselineScreenshotId: string | null;
   regions: Region[];
@@ -38,15 +42,20 @@ export const REGION_ID_PATTERN = /^r-(ignore|select)-\d+-\d+-\d+x\d+$/;
 export const ANCHOR_SEARCH_AREA_PX = 50;
 
 // The dashboard scales stored regions by the image's natural size and skips drawing them when it is missing.
-// An anchored region follows its element into every browser and resolution, as the dashboard saves it.
-export function newRegionRecord(rect: Box, type: RegionType, image: { width: number; height: number }, anchored = false): Record<string, unknown> {
+// applyToAll saves the region on every variant: every browser and resolution of a page, or every page of a PDF.
+export function newRegionRecord(
+  rect: Box,
+  type: RegionType,
+  image: { width: number; height: number },
+  { anchored = false, applyToAll = false }: { anchored?: boolean; applyToAll?: boolean } = {},
+): Record<string, unknown> {
   return {
     ...rect,
     type,
     id: regionId(rect, type),
     imgNaturalWidth: image.width,
     imgNaturalHeight: image.height,
-    applyToAll: anchored,
+    applyToAll,
     plotOnBaseline: false,
     ...(anchored ? { anchor: { enabled: true, searchArea: ANCHOR_SEARCH_AREA_PX } } : {}),
   };

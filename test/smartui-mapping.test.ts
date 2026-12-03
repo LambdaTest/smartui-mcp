@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artefactKeyFromUrl, buildLocation, comparisonIdFromKey, diffBoxesKey } from '../src/domain/artefact-path.js';
+import { artefactKeyFromUrl, buildLocation, comparisonIdFromKey, diffBoxesKey, screenshotLocation } from '../src/domain/artefact-path.js';
 import { toBuild, toProject, toScreenshot, toStatus } from '../src/smartui/mappers.js';
 import { BUILD_PREFIX, smartIgnoreScreenshotDto } from './helpers/fixtures.js';
 
@@ -17,7 +17,23 @@ describe('artefact paths', () => {
     const location = buildLocation(`${BUILD_PREFIX}/base-screenshots/a.png`);
     expect(location).not.toBeNull();
     expect(diffBoxesKey(location!, 'ss-9')).toBe(`${BUILD_PREFIX}/diffs/ss-9.json`);
-    expect(buildLocation('project/build')).toBeNull();
+    expect(buildLocation('project')).toBeNull();
+  });
+
+  it('accepts a PDF page key, which has no org folder, and takes the org from the diff image', () => {
+    const page = '01M8XDDK5G62W9B75H12XGGWXP/79c0dda7-e7ec-4c21-b29b-5eb372ad6b58/base-screenshots/159293f2.png';
+    expect(artefactKeyFromUrl(`https://cdn.example.com/${page}?sig=x`)).toBe(page);
+    const location = screenshotLocation({ current: page, baseline: null, diff: `org-7/01M8XDDK5G62W9B75H12XGGWXP/79c0dda7-e7ec-4c21-b29b-5eb372ad6b58/compared-screenshots/c.png`, baselineDiff: null });
+    expect(location).toEqual({ orgPrefix: 'org-7', projectId: '01M8XDDK5G62W9B75H12XGGWXP', buildId: '79c0dda7-e7ec-4c21-b29b-5eb372ad6b58' });
+    expect(diffBoxesKey(location!, 'ss-9')).toBe('org-7/01M8XDDK5G62W9B75H12XGGWXP/79c0dda7-e7ec-4c21-b29b-5eb372ad6b58/diffs/ss-9.json');
+    expect(diffBoxesKey({ ...location!, orgPrefix: null }, 'ss-9')).toBeNull();
+  });
+
+  it('never returns a key with dot segments', () => {
+    // URL parsing resolves dot segments; ones hidden behind an encoded slash survive it and are refused.
+    expect(artefactKeyFromUrl('https://cdn.example.com/zz/../org-1/p/b/a.png')).toBe('org-1/p/b/a.png');
+    expect(artefactKeyFromUrl('https://cdn.example.com/org-1/p/b/..%2F..%2F..%2Forg-2/secret.png')).toBeNull();
+    expect(artefactKeyFromUrl('https://cdn.example.com/a/b.png')).toBeNull();
   });
 
   it('reads the comparison id from a compared-screenshots key', () => {
@@ -42,6 +58,23 @@ describe('toScreenshot', () => {
     const screenshot = toScreenshot(smartIgnoreScreenshotDto({ captured_diff: null, status: 'new-screenshot' }));
     expect(screenshot.comparisonId).toBeNull();
     expect(screenshot.status).toBe('new');
+  });
+});
+
+describe('PDF pages', () => {
+  const row = (name: string, browser: string) => smartIgnoreScreenshotDto({ screenshot_name: name, browser_name: browser });
+
+  it('reads the document and page of an omni PDF row', () => {
+    expect(toScreenshot(row('statement.pdf#2', 'statement.pdf'), 'omni').document).toEqual({ name: 'statement.pdf', page: 2 });
+  });
+
+  it('reads every row of a legacy PDF build as a page', () => {
+    expect(toScreenshot(row('report v2.pdf#11', 'default'), 'pdf').document).toEqual({ name: 'report v2.pdf', page: 11 });
+  });
+
+  it('leaves a web screenshot that ends in #3 alone', () => {
+    expect(toScreenshot(row('checkout#3', 'chrome'), 'omni').document).toBeNull();
+    expect(toScreenshot(row('swatches.png', 'default'), 'omni').document).toBeNull();
   });
 });
 

@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
+import { isExplained } from '../services/evidence-service.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
 import { labelsOf, presentAreaDom, presentCrop, presentHint, presentScreenshot, variantLabel } from './present.js';
 
@@ -41,7 +42,7 @@ export const getDomChanges = defineTool({
       };
     }
 
-    const explainedIds = selected.filter((a) => (dom.byArea.get(a.id)?.changes.length ?? 0) > 0).map((a) => a.id);
+    const explainedIds = selected.filter((a) => isExplained(dom.byArea.get(a.id))).map((a) => a.id);
     // Areas the page changes explain count as seen for the review; the rest still need crops through the evidence tool.
     await review.recordEvidence(input.project_id, input.build_id, input.screenshot_id, explainedIds);
     return {

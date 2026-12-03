@@ -1,5 +1,5 @@
 import type { ElementPair } from './dom-diff.js';
-import type { PageElement } from './elements.js';
+import { TEXT_RUN_TAG, type PageElement } from './elements.js';
 import type { Box } from './types.js';
 
 export interface MoveCause {
@@ -35,9 +35,13 @@ interface Candidate extends MoveCause {
   // Box on the side where its position means something: current for new and resized, baseline for missing.
   box: Box;
   side: 'baseline' | 'current';
+  // The pair a resize belongs to. Ids cannot tell an element from its cause: a removed element's id is often the
+  // very id the element after it has now (renumbered XPaths, PDF line numbers).
+  pair?: ElementPair;
 }
 
 const MIN_PX = 1;
+const DRIFT_PX = 3;
 const EDGE_TOLERANCE_PX = 1;
 
 // An inserted banner pushes down everything after it, so a move is first measured against the parent's own move and
@@ -64,7 +68,8 @@ export function explainMoves(pairs: readonly ElementPair[]): Map<string, MoveExp
       if (Math.abs(own) < MIN_PX) return { delta, explained: inherited.explained };
       const cause = findCause(pair, name, own, candidates.get(parentOf(pair.current.elementId)) ?? []);
       if (cause) causes.push(cause);
-      return { delta, explained: cause !== null && inherited.explained };
+      // A leftover within rendering drift does not turn an explained move back into a layout break.
+      return { delta, explained: (cause !== null || Math.abs(own) <= DRIFT_PX) && inherited.explained };
     };
     const result = { x: axis('x'), y: axis('y'), causes: [] as MoveCause[] };
     result.causes = dedupe(causes);
@@ -76,7 +81,7 @@ export function explainMoves(pairs: readonly ElementPair[]): Map<string, MoveExp
   for (const pair of matched) {
     const result = explain(pair);
     if (Math.abs(result.x.delta) < MIN_PX && Math.abs(result.y.delta) < MIN_PX) continue;
-    explanations.set(pair.current.elementId, { explained: result.x.explained && result.y.explained, causes: result.causes });
+    explanations.set(pair.current.elementId, { explained: result.causes.length > 0 && result.x.explained && result.y.explained, causes: result.causes });
   }
   return explanations;
 }
@@ -84,7 +89,10 @@ export function explainMoves(pairs: readonly ElementPair[]): Map<string, MoveExp
 function siblingCandidates(pairs: readonly ElementPair[], byBaselineId: Map<string, Matched>): Map<string, Candidate[]> {
   const byParent = new Map<string, Candidate[]>();
   const add = (parentId: string, candidate: Candidate) => byParent.set(parentId, [...(byParent.get(parentId) ?? []), candidate]);
-  for (const { baseline, current } of pairs) {
+  for (const pair of pairs) {
+    const { baseline, current } = pair;
+    // A text run's width follows from its words; it pushes nothing.
+    if (baseline && current && current.tag === TEXT_RUN_TAG) continue;
     if (current && !baseline) {
       add(parentOf(current.elementId), { kind: 'new', ...describe(current), box: current.box, side: 'current' });
     } else if (baseline && !current) {
@@ -95,7 +103,7 @@ function siblingCandidates(pairs: readonly ElementPair[], byBaselineId: Map<stri
       const dw = current.box.width - baseline.box.width;
       const dh = current.box.height - baseline.box.height;
       if (Math.abs(dw) >= MIN_PX || Math.abs(dh) >= MIN_PX) {
-        add(parentOf(current.elementId), { kind: 'resized', ...describe(current), dw: round(dw), dh: round(dh), box: baseline.box, side: 'baseline' });
+        add(parentOf(current.elementId), { kind: 'resized', ...describe(current), dw: round(dw), dh: round(dh), box: baseline.box, side: 'baseline', pair });
       }
     }
   }
@@ -104,13 +112,12 @@ function siblingCandidates(pairs: readonly ElementPair[], byBaselineId: Map<stri
 
 function findCause(pair: Matched, axis: Axis, own: number, siblings: readonly Candidate[]): MoveCause | null {
   for (const sibling of siblings) {
-    if (sibling.elementId === pair.current.elementId) continue;
+    if (sibling.pair === pair) continue;
     const element = sibling.side === 'current' ? pair.current.box : pair.baseline.box;
     if (!before(sibling.box, element, axis)) continue;
     const push = sibling.kind === 'new' ? 1 : sibling.kind === 'missing' ? -1 : Math.sign((axis === 'x' ? sibling.dw : sibling.dh) ?? 0);
     if (push !== 0 && push === Math.sign(own)) {
-      const { box: _box, side: _side, ...cause } = sibling;
-      return cause;
+      return strip(sibling);
     }
   }
   return null;
@@ -174,7 +181,7 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
     const dw = pair.current.box.width - pair.baseline.box.width;
     const dh = pair.current.box.height - pair.baseline.box.height;
     if (Math.abs(dw) < MIN_PX && Math.abs(dh) < MIN_PX) continue;
-    const kids = (children.get(pair.current.elementId) ?? []).filter((c) => c.elementId !== pair.current.elementId);
+    const kids = (children.get(pair.current.elementId) ?? []).filter((c) => c.pair !== pair);
     const causes: MoveCause[] = [];
     let explained = true;
     if (Math.abs(dh) >= MIN_PX) {
@@ -204,7 +211,7 @@ function pushes(candidate: Candidate, axis: Axis): number {
 }
 
 function strip(candidate: Candidate): MoveCause {
-  const { box: _box, side: _side, ...cause } = candidate;
+  const { box: _box, side: _side, pair: _pair, ...cause } = candidate;
   return cause;
 }
 

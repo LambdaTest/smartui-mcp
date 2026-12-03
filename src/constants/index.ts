@@ -68,7 +68,11 @@ export const ENV_VAR = {
   HOME: 'SMARTUI_MCP_HOME',
   LOG_LEVEL: 'SMARTUI_MCP_LOG_LEVEL',
   INLINE_IMAGES: 'SMARTUI_MCP_INLINE_IMAGES',
+  API_URL: 'SMARTUI_API_URL',
 } as const;
+
+// Credentials are sent to the API host, so an override must stay on a TestMu AI / LambdaTest domain.
+export const API_HOST_SUFFIXES = ['.lambdatest.com', '.lambdatestinternal.com', '.testmuai.com'] as const;
 
 export const INLINE_IMAGE_MODES = ['auto', 'always', 'never'] as const;
 export type InlineImageMode = (typeof INLINE_IMAGE_MODES)[number];

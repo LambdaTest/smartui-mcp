@@ -53,7 +53,7 @@ export const screenshotDto = z.object({
 
 export const buildScreenshotsDto = z.object({
   screenshots: z.array(screenshotDto).nullish(),
-  build: z.object({ build_id: str, name: str }).nullish(),
+  build: z.object({ build_id: str, name: str, build_type: str }).nullish(),
 });
 
 const boxDto = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
@@ -85,12 +85,13 @@ export const testinfoDto = z.object({
         .array(
           z.object({
             screenshotname: str,
+            documentId: str,
             Images: z
               .array(
                 z.object({
                   browserName: str,
                   screenshotMapping: z
-                    .array(z.object({ resolution: str, deviceName: str, tobeComparedScreenshotData: mappingSide, baselineScreenshotData: mappingSide }))
+                    .array(z.object({ resolution: str, deviceName: str, pageno: z.union([z.string(), z.number()]).nullish(), tobeComparedScreenshotData: mappingSide, baselineScreenshotData: mappingSide }))
                     .nullish(),
                 }),
               )

@@ -12,6 +12,9 @@ export interface PageElement {
   state: string;
 }
 
+// Tag of an element that is a run of text from a PDF page: its size is its text, and it has no styles or state.
+export const TEXT_RUN_TAG = 'text';
+
 export interface CapturedElements {
   elements: PageElement[];
 }
