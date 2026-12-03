@@ -49,7 +49,7 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
     ...(overrides.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}),
   });
   const api = overrides.api ?? new DesSmartUIApi(http);
-  // Cache and crops are split by environment so stage files never mix with prod ones.
+  // Cache and crops are split by environment so files of one never mix with another's.
   const envHome = path.join(config.homeDir, config.apiBaseUrl === API_BASE_URL[config.environment] ? config.environment : new URL(config.apiBaseUrl).hostname);
   const artefacts = overrides.artefacts ?? new CachedArtefactStore(api, { dir: path.join(envHome, 'cache'), log });
   const evidence = new EvidenceService({

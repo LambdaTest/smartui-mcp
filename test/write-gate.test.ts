@@ -191,8 +191,14 @@ describe('through a real MCP session', () => {
 });
 
 describe('which environment the agent is told it reached', () => {
-  it('is production when nothing is set', () => {
-    expect(environmentGuidance('prod', 'https://api.lambdatest.com')).toContain('connected to SmartUI production.');
+  it('is not mentioned at all on production, the only environment a user sees', async () => {
+    expect(environmentGuidance('prod', 'https://api.lambdatest.com')).toBe('');
+    const ctx = testContext();
+    const server = createMcpServer(ctx.registry, '0.0.0', 'never', undefined, 'confirm');
+    const client = new Client({ name: 'test-client', version: '1' });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    expect(client.getInstructions()).not.toMatch(/stage|environment|SMARTUI_ENV|SMARTUI_API_URL|production/i);
   });
 
   it('names stage or a dev host, and says it is not production', () => {
@@ -201,7 +207,7 @@ describe('which environment the agent is told it reached', () => {
   });
 
   it('says how the user changes it and that a tool cannot', () => {
-    const text = environmentGuidance('prod', 'https://api.lambdatest.com');
+    const text = environmentGuidance('stage', 'https://stage-api.lambdatestinternal.com');
     expect(text).toContain("env block of this server in the user's MCP client config");
     expect(text).toContain('no tool can switch it');
     expect(text).toContain('adds this server twice under different names');

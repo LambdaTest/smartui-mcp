@@ -9,7 +9,7 @@ Include the package version, what you did and what happened. We fix the latest r
 ## What the package does on your machine
 
 - **Reads** its settings from the environment your MCP client starts it with (`LT_USERNAME`, `LT_ACCESS_KEY` and the `SMARTUI_*` variables). It reads no file from the folder it is started in.
-- **Sends** your username and access key only to the SmartUI API over HTTPS: `api.lambdatest.com`, unless you point it at another SmartUI environment in that same client config.
+- **Sends** your username and access key only to the SmartUI API over HTTPS (`api.lambdatest.com`).
 - **Downloads** screenshots, page data and PDFs of your own builds, over HTTPS, from SmartUI storage. These downloads carry no credentials and are limited to 25 MB each.
 - **Writes** only under `~/.smartui-mcp` (or `SMARTUI_MCP_HOME`): a download cache, image crops and review progress.
 - **Runs no shell commands** and no install scripts, and sends no usage data.

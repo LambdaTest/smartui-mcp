@@ -39,7 +39,6 @@ Settings come only from the `env` block of the client config. The server reads n
 | `SMARTUI_MCP_HOME` | `~/.smartui-mcp` | Folder for downloaded files and review state. |
 | `SMARTUI_MCP_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr. |
 | `SMARTUI_MCP_WRITES` | `confirm` | `confirm`, `auto` or `off`: whether changes to your account ask you first. See below. |
-| `SMARTUI_ENV` | `prod` | `stage` for internal testing only. |
 
 ## Changes to your account
 
@@ -101,7 +100,7 @@ npm run check      # type check and tests
 npm run build      # dist/index.js
 ```
 
-Run the built server against stage from a client config with `"command": "node", "args": ["<repo>/dist/index.js"]` and `SMARTUI_ENV=stage`.
+Run the built server from a client config with `"command": "node", "args": ["<repo>/dist/index.js"]`.
 
 ### Layout
 
