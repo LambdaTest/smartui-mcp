@@ -196,9 +196,16 @@ export const addRegion = defineTool({
       allPages: input.all_pages,
     });
     const how = result.anchored ? ' anchored to the element' : '';
+    // An anchored region lands only where SmartUI finds the element again, so "every page" may mean fewer.
+    const reach = result.appliedTo ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).` : '';
     return {
-      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.`,
-      data: { added: presentRegion(result.added), anchored: result.anchored, regions: result.regions.map(presentRegion) },
+      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach}`,
+      data: {
+        added: presentRegion(result.added),
+        anchored: result.anchored,
+        ...(result.appliedTo ? { applied_to: result.appliedTo } : {}),
+        regions: result.regions.map(presentRegion),
+      },
     };
   },
 });

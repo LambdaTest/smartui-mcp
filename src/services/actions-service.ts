@@ -3,7 +3,7 @@ import { MAX_REGION_FRACTION, proposeRegions, type RegionProposal, type SkippedP
 import { newRegionRecord, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
-import { requireFound, type SmartUIApi } from '../smartui/smartui-api.js';
+import { requireFound, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
 import type { EvidenceService, ScreenshotRef } from './evidence-service.js';
 
 export interface StatusTargets {
@@ -114,7 +114,7 @@ export class ActionsService {
     target: RegionTarget,
     type: RegionType,
     options: { allPages?: boolean | undefined } = {},
-  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean }> {
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored'] }> {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -138,10 +138,10 @@ export class ActionsService {
     // An anchored web region is saved for every browser and resolution, as the dashboard does; on a PDF the caller picks one page or all.
     const applyToAll = screenshot.document ? options.allPages === true : anchored;
     const record = newRegionRecord(rect, type, image, { anchored, applyToAll });
-    const regions = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
+    const { regions, report } = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
     const added = regions.find((r) => r.id === record.id);
     if (!added) throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the region but did not store it.', { retryable: true });
-    return { screenshot, regions, added, anchored };
+    return { screenshot, regions, added, anchored, appliedTo: report.anchored };
   }
 
   private async resolveTarget(ref: ScreenshotRef, screenshot: Screenshot, target: RegionTarget): Promise<{ rect: Box; anchored: boolean }> {
@@ -179,7 +179,7 @@ export class ActionsService {
     }
     // A region saved for every variant lives as a copy on each; removing it only here would leave the others behind.
     const propagate = mapping.regions.find((r) => r.id === regionId)?.raw['applyToAll'] === true;
-    const regions = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
+    const { regions } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
     if (regions.some((r) => r.id === regionId)) throw new AppError(ErrorCode.Upstream, 'SmartUI did not remove the region.', { retryable: true });
     return { screenshot, regions };
   }
@@ -222,13 +222,13 @@ export class ActionsService {
     mapping: ScreenshotMapping,
     regions: Record<string, unknown>[],
     propagateDeletions = false,
-  ): Promise<Region[]> {
+  ): Promise<{ regions: Region[]; report: RegionSaveReport }> {
     const build = requireFound(await this.deps.api.getBuild(ref.projectId, ref.buildId), `Build ${ref.buildId} was not found.`);
     if (screenshot.document && (!mapping.documentId || !mapping.page)) {
       throw new AppError(ErrorCode.Upstream, `SmartUI returned no document details for page ${screenshot.document.page} of "${screenshot.document.name}".`);
     }
     const allPages = regions.some((r) => r['applyToAll'] === true);
-    await this.deps.api.saveRegions({
+    const report = await this.deps.api.saveRegions({
       projectId: ref.projectId,
       projectCategory: build.category ?? 'web',
       buildId: ref.buildId,
@@ -252,7 +252,7 @@ export class ActionsService {
           }
         : {}),
     });
-    return (await this.mappingFor(ref, screenshot)).regions;
+    return { regions: (await this.mappingFor(ref, screenshot)).regions, report };
   }
 
   // Reads can trail a write by a moment, so one more read is made before calling an update failed.

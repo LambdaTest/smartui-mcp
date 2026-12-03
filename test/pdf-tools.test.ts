@@ -71,6 +71,14 @@ describe('PDF pages through the tools', () => {
     });
   });
 
+  it('says how many pages an anchored region reached', async () => {
+    const { registry, api } = withPdf();
+    api.anchorReport = { applied: 1, total: 3, message: 'Applied to 1 of 3 pages' };
+    const result = await registry.call('smartui_add_region', { ...target, screenshot_id: 'page-1', region_type: 'ignore', element_id: '/pdf/text[1]', all_pages: true });
+    expect(text(result)).toContain('SmartUI applied it to 1 of 3 page(s) or variant(s).');
+    expect(data(result)).toMatchObject({ anchored: true, applied_to: { applied: 1, total: 3 } });
+  });
+
   it('keeps a region on its own page by default, and refuses all_pages on a web screenshot', async () => {
     const { registry, api } = withPdf();
     await registry.call('smartui_add_region', { ...target, screenshot_id: 'page-1', region_type: 'ignore', x: 100, y: 100, width: 400, height: 40 });

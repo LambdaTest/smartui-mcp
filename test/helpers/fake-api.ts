@@ -6,6 +6,7 @@ import type {
   AIDiffResult,
   CreatedProject,
   CreateProjectRequest,
+  RegionSaveReport,
   SaveRegionsRequest,
   ScreenshotUpdate,
   SmartUIApi,
@@ -20,6 +21,7 @@ export class FakeSmartUIApi implements SmartUIApi {
   readonly artefactRequests: string[] = [];
   mappings: ScreenshotMapping[] = [];
   readonly savedRegions: SaveRegionsRequest[] = [];
+  anchorReport: RegionSaveReport['anchored'] = null;
   readonly updates: ScreenshotUpdate[] = [];
   // Applies each update to the stored screenshots, like DES does, unless set to false to simulate a write that did not land.
   applyUpdates = true;
@@ -52,10 +54,11 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.mappings;
   }
 
-  async saveRegions(request: SaveRegionsRequest): Promise<void> {
+  async saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport> {
     this.savedRegions.push(request);
     const mapping = this.mappings.find((m) => m.currentScreenshotId === request.currentScreenshotId);
     if (mapping) mapping.regions = request.regions.map((r) => toRegion(r as never));
+    return { anchored: this.anchorReport };
   }
 
   async updateScreenshots(update: ScreenshotUpdate): Promise<string> {

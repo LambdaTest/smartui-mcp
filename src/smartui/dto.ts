@@ -114,6 +114,10 @@ export const aiDiffDto = z.object({
     .nullish(),
 });
 
+export const savedRegionsDto = z
+  .object({ anchorSummary: z.object({ applied: z.number(), total: z.number(), message: str }).nullish() })
+  .nullish();
+
 export const createdProjectDto = z.object({
   data: z.object({ projectId: z.string(), name: str, projectCategory: str, platform: str }).passthrough(),
 });

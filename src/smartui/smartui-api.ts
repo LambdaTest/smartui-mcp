@@ -3,7 +3,7 @@ import { ApiError, ErrorCode, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
 import type { Build, BuildScreenshots, Project } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
-import { aiDiffDto, buildListDto, buildScreenshotsDto, createdProjectDto, projectListDto, testinfoDto } from './dto.js';
+import { aiDiffDto, buildListDto, buildScreenshotsDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot } from './mappers.js';
 
@@ -15,7 +15,7 @@ export interface SmartUIApi {
   // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
   getArtefact(key: string): Promise<Buffer | null>;
   getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]>;
-  saveRegions(request: SaveRegionsRequest): Promise<void>;
+  saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport>;
   updateScreenshots(request: ScreenshotUpdate): Promise<string>;
   getAIDiff(request: AIDiffRequest): Promise<AIDiffResult>;
   createProject(request: CreateProjectRequest): Promise<CreatedProject>;
@@ -31,6 +31,11 @@ export interface ScreenshotUpdate {
   baselineBuildId: string | null;
   screenshotIds: string[];
   approver: string;
+}
+
+// How far an anchored region travelled: SmartUI applies it only where it finds the element again.
+export interface RegionSaveReport {
+  anchored: { applied: number; total: number; message: string } | null;
 }
 
 export interface SaveRegionsRequest {
@@ -153,12 +158,16 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   // The endpoint stores the full list it receives for that screenshot, so callers always send every region to keep.
-  async saveRegions(request: SaveRegionsRequest): Promise<void> {
+  async saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport> {
+    const report = (raw: unknown): RegionSaveReport => {
+      const summary = parse(savedRegionsDto, raw, API_PATH.REGIONS)?.anchorSummary;
+      return { anchored: summary ? { applied: summary.applied, total: summary.total, message: summary.message ?? '' } : null };
+    };
     const pair = { tobeComparedScreenshotId: request.currentScreenshotId, baselineScreenshotId: request.baselineScreenshotId ?? '' };
     if (request.document) {
       const { document } = request;
       const allPages = document.allPages || request.propagateDeletions;
-      await this.http.json('POST', API_PATH.REGIONS, {
+      const raw = await this.http.json('POST', API_PATH.REGIONS, {
         body: {
           projectId: request.projectId,
           projectCategory: request.projectCategory,
@@ -174,9 +183,9 @@ export class DesSmartUIApi implements SmartUIApi {
           ...(allPages ? {} : { tobeComparedScreenshotids: [{ configuration: String(document.page), ...pair }] }),
         },
       });
-      return;
+      return report(raw);
     }
-    await this.http.json('POST', API_PATH.REGIONS, {
+    const raw = await this.http.json('POST', API_PATH.REGIONS, {
       body: {
         projectId: request.projectId,
         projectCategory: request.projectCategory,
@@ -190,6 +199,7 @@ export class DesSmartUIApi implements SmartUIApi {
         applyToAllPages: request.propagateDeletions,
       },
     });
+    return report(raw);
   }
 
   async updateScreenshots(request: ScreenshotUpdate): Promise<string> {
