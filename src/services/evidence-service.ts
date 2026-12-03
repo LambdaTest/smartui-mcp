@@ -10,6 +10,7 @@ import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
 import type { PageElement } from '../domain/elements.js';
+import type { ScreenshotMapping } from '../domain/regions.js';
 import { pad } from '../domain/geometry.js';
 import { explainMoves, explainResizes } from '../domain/move-causes.js';
 import type { Area, AreaSide, Box, DiffBoxes, DiffSource, Screenshot } from '../domain/types.js';
@@ -100,8 +101,7 @@ export class EvidenceService {
   private readonly budget: EvidenceBudget;
   private readonly strategies = new Map<string, Promise<string | null>>();
   private readonly strictBoxes = new Map<string, Promise<DiffBoxes | null>>();
-  private readonly documentIds = new Map<string, Promise<string | null>>();
-  private readonly modes = new Map<string, Promise<string[]>>();
+  private readonly mappings = new Map<string, Promise<ScreenshotMapping[]>>();
 
   constructor(private readonly deps: EvidenceServiceDeps) {
     this.budget = { textChars: EVIDENCE.TEXT_BUDGET_CHARS, images: EVIDENCE.IMAGE_BUDGET, ...deps.budget };
@@ -124,28 +124,51 @@ export class EvidenceService {
 
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
     const source = await this.diffSource(screenshot);
-    const boxes = source === 'layout' ? await this.layoutDiffBoxes(screenshot) : source === 'strict' ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
+    const stored = source === 'layout' ? await this.layoutDiffBoxes(screenshot) : source === 'strict' ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
+    // A saved ignore region takes what is inside it out of the comparison, but not out of boxes found before it
+    // was saved or by the pixel compare done here.
+    const ignored = await this.ignoredRegions(screenshot);
+    const visible = (box: Box) => !ignored.some((region) => contains(region, box));
+    const boxes = stored ? { current: stored.current.filter(visible), baseline: stored.baseline.filter(visible) } : null;
     return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []), source };
+  }
+
+  // Regions change the comparison, so what was read for a screenshot name is dropped when its regions are saved.
+  forgetRegions(buildId: string, screenshot: Screenshot): void {
+    this.mappings.delete(`${buildId}|${screenshot.document?.name ?? screenshot.name}`);
+    this.strictBoxes.delete(screenshot.id);
+  }
+
+  private async ignoredRegions(screenshot: Screenshot): Promise<Box[]> {
+    const location = screenshotLocation(screenshot.artefacts);
+    if (!location) return [];
+    const mappings = await this.mappingsOf(location.projectId, location.buildId, screenshot.document?.name ?? screenshot.name);
+    const own = mappings.find((m) => m.currentScreenshotId === screenshot.id);
+    return (own?.regions ?? []).filter((r) => r.type === 'ignore').map((r) => r.rect);
+  }
+
+  private mappingsOf(projectId: string, buildId: string, name: string): Promise<ScreenshotMapping[]> {
+    const key = `${buildId}|${name}`;
+    let known = this.mappings.get(key);
+    if (!known) {
+      known = this.deps.api.getScreenshotMappings(projectId, buildId, name);
+      this.mappings.set(key, known);
+      known.catch(() => this.mappings.delete(key));
+    }
+    return known;
   }
 
   // Layout mode is set per screenshot when it is taken, so it is read from the screenshot, never from the build:
   // a build reports the layout strategy only when every one of its screenshots is in layout mode.
-  private async diffSource(screenshot: Screenshot): Promise<DiffSource> {
+  async diffSource(screenshot: Screenshot): Promise<DiffSource> {
     const location = screenshotLocation(screenshot.artefacts);
     if (!location) return 'smart_ignore';
     if (!screenshot.document && (await this.ignoreTypes(location.projectId, location.buildId, screenshot.name)).includes(LAYOUT_MODE)) return 'layout';
     return (await this.strategyOf(location.projectId, location.buildId)) === STRICT_STRATEGY ? 'strict' : 'smart_ignore';
   }
 
-  private ignoreTypes(projectId: string, buildId: string, screenshotName: string): Promise<string[]> {
-    const key = `${buildId}|${screenshotName}`;
-    let known = this.modes.get(key);
-    if (!known) {
-      known = this.deps.api.getScreenshotMappings(projectId, buildId, screenshotName).then((mappings) => mappings[0]?.ignoreTypes ?? []);
-      this.modes.set(key, known);
-      known.catch(() => this.modes.delete(key));
-    }
-    return known;
+  private async ignoreTypes(projectId: string, buildId: string, screenshotName: string): Promise<string[]> {
+    return (await this.mappingsOf(projectId, buildId, screenshotName))[0]?.ignoreTypes ?? [];
   }
 
   private async layoutDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
@@ -198,15 +221,8 @@ export class EvidenceService {
     return pdf ? this.deps.pdfText.pageElements(pdf, screenshot.document.page).catch(() => null) : null;
   }
 
-  private documentId(projectId: string, buildId: string, documentName: string): Promise<string | null> {
-    const key = `${buildId}|${documentName}`;
-    let known = this.documentIds.get(key);
-    if (!known) {
-      known = this.deps.api.getScreenshotMappings(projectId, buildId, documentName).then((mappings) => mappings[0]?.documentId ?? null);
-      this.documentIds.set(key, known);
-      known.catch(() => this.documentIds.delete(key));
-    }
-    return known;
+  private async documentId(projectId: string, buildId: string, documentName: string): Promise<string | null> {
+    return (await this.mappingsOf(projectId, buildId, documentName))[0]?.documentId ?? null;
   }
 
   async domChanges(screenshot: Screenshot, areas: readonly Area[]) {
@@ -221,8 +237,10 @@ export class EvidenceService {
     }
     const explanations = { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
     const layout = (await this.diffSource(screenshot)) === 'layout';
+    const ignored = await this.ignoredRegions(screenshot);
     const perArea = areas.map((area) => {
-      const diff = diffArea(pairs, area.rect, undefined, explanations, area.side);
+      const found = diffArea(pairs, area.rect, undefined, explanations, area.side);
+      const diff = { ...found, changes: found.changes.filter((c) => !ignored.some((region) => contains(region, c.box))) };
       // Nor does it count an element that was only pushed by another: the rectangles are elements it could not match.
       return { area, diff: layout ? { ...diff, changes: diff.changes.filter((c) => !CONTENT_KINDS.has(c.kind) && !c.knockOn) } : diff };
     });
@@ -345,6 +363,10 @@ export class EvidenceService {
 
 export function isExplained(dom: AreaDom | null | undefined): boolean {
   return dom !== null && dom !== undefined && (dom.changes.length > 0 || dom.sameAs.length > 0);
+}
+
+function contains(outer: Box, inner: Box): boolean {
+  return inner.x >= outer.x - 1 && inner.y >= outer.y - 1 && inner.x + inner.width <= outer.x + outer.width + 1 && inner.y + inner.height <= outer.y + outer.height + 1;
 }
 
 // A change near two areas is reported once, in the area its element overlaps most.

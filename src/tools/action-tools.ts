@@ -2,7 +2,7 @@ import { z } from 'zod/v4';
 import { REGION_ID_PATTERN, REGION_TYPES, type Region } from '../domain/regions.js';
 import { InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
-import type { ActionsService, Decision, StatusChangeResult } from '../services/actions-service.js';
+import type { ActionsService, Decision, ScreenshotAfter, StatusChangeResult } from '../services/actions-service.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
 import { presentProject, presentScreenshot } from './present.js';
 
@@ -115,6 +115,20 @@ export const getScreenshotRegions = defineTool({
   },
 });
 
+function presentAfter(after: ScreenshotAfter) {
+  return { status: after.status, mismatch_percentage: after.mismatchPercentage, comparison_settled: after.settled };
+}
+
+// The agent reports what it is told, so it is told the result of the new comparison, or that there is none yet.
+function afterSentence(after: ScreenshotAfter): string {
+  if (!after.settled) {
+    return 'SmartUI is still comparing the screenshot again; its status is not final. Read it with smartui_list_screenshots in a minute before saying whether this worked.';
+  }
+  const mismatch = after.mismatchPercentage === null ? '' : ` at ${after.mismatchPercentage}% mismatch`;
+  const open = after.status === 'changes_found' || after.status === 'under_review';
+  return `Compared again: the screenshot is now ${after.status.replace('_', ' ')}${mismatch}${open ? ', so changes remain outside the regions' : ''}.`;
+}
+
 const pixels = (what: string, min = 0) => z.number().int().min(min).max(100_000).optional().describe(what);
 const regionType = z.enum(REGION_TYPES).describe('ignore to skip changes inside the region, select to compare only inside it');
 const elementId = z
@@ -169,7 +183,8 @@ export const addRegion = defineTool({
     'compared) on a screenshot. Give element_id to cover a page element: on omni projects SmartUI anchors the region ' +
     'to that element in every browser, resolution and later build. Or give x, y, width and height in current-screenshot ' +
     'pixels. On a PDF page, all_pages: true saves the region on every page of the document (headers, footers). A ' +
-    'screenshot holds either ignore or select regions, not both. Only for regions the user approved.',
+    'screenshot holds either ignore or select regions, not both. Waits for SmartUI to compare the screenshot again and ' +
+    'returns its new status in screenshot_after. Only for regions the user approved.',
   input: z
     .object({
       ...ref,
@@ -199,12 +214,13 @@ export const addRegion = defineTool({
     // An anchored region lands only where SmartUI finds the element again, so "every page" may mean fewer.
     const reach = result.appliedTo ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).` : '';
     return {
-      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach}`,
+      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${afterSentence(result.after)}`,
       data: {
         added: presentRegion(result.added),
         anchored: result.anchored,
         ...(result.appliedTo ? { applied_to: result.appliedTo } : {}),
         regions: result.regions.map(presentRegion),
+        screenshot_after: presentAfter(result.after),
       },
     };
   },
@@ -213,14 +229,16 @@ export const addRegion = defineTool({
 export const removeRegion = defineTool({
   name: 'smartui_remove_region',
   title: 'Remove a region from a screenshot',
-  description: 'Delete one saved region from a screenshot by its region_id, from smartui_get_screenshot_regions. The other regions are kept.',
+  description:
+    'Delete one saved region from a screenshot by its region_id, from smartui_get_screenshot_regions. The other regions ' +
+    'are kept. Waits for SmartUI to compare the screenshot again and returns its new status in screenshot_after.',
   input: z.object({ ...ref, region_id: z.string().regex(REGION_ID_PATTERN).describe('Region id, from smartui_get_screenshot_regions') }).strict(),
   hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
   async run(input, { actions }) {
     const result = await actions.removeRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, input.region_id);
     return {
-      summary: `${result.screenshot.name}: removed ${input.region_id}; ${result.regions.length} region(s) left.`,
-      data: { regions: result.regions.map(presentRegion) },
+      summary: `${result.screenshot.name}: removed ${input.region_id}; ${result.regions.length} region(s) left. ${afterSentence(result.after)}`,
+      data: { regions: result.regions.map(presentRegion), screenshot_after: presentAfter(result.after) },
     };
   },
 });

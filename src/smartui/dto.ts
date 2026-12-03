@@ -119,6 +119,9 @@ export const savedRegionsDto = z
   .object({ anchorSummary: z.object({ applied: z.number(), total: z.number(), message: str }).nullish() })
   .nullish();
 
+// One shape for a finished comparison and for one still running; only a finished one carries screenshotStatus.
+export const comparisonDto = z.object({ message: str, screenshotStatus: str, misMatchPercentage: z.union([z.string(), z.number()]).nullish() });
+
 export const createdProjectDto = z.object({
   data: z.object({ projectId: z.string(), name: str, projectCategory: str, platform: str }).passthrough(),
 });

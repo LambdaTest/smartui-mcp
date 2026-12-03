@@ -4,6 +4,8 @@ import type { Build, BuildScreenshots, Project } from '../../src/domain/types.js
 import type {
   AIDiffRequest,
   AIDiffResult,
+  ComparisonRequest,
+  ComparisonState,
   CreatedProject,
   CreateProjectRequest,
   RegionSaveReport,
@@ -80,6 +82,18 @@ export class FakeSmartUIApi implements SmartUIApi {
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {
     this.createdProjects.push(request);
     return { id: 'new-project', name: request.name, category: request.category, platform: request.category };
+  }
+
+  // Answers for getComparison, oldest first; "ready" with the screenshot's own status once the queue is empty.
+  comparisonStates: ComparisonState[] = [];
+  readonly comparisonRequests: ComparisonRequest[] = [];
+
+  async getComparison(request: ComparisonRequest): Promise<ComparisonState> {
+    this.comparisonRequests.push(request);
+    const queued = this.comparisonStates.shift();
+    if (queued) return queued;
+    const shot = this.screenshots.screenshots.find((s) => s.id === request.currentScreenshotId);
+    return { state: 'ready', status: shot?.status ?? 'other', mismatchPercentage: shot?.mismatchPercentage ?? null };
   }
 
   setJson(key: string, value: unknown): void {

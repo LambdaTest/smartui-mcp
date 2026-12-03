@@ -19,6 +19,14 @@ export interface StatusChangeResult {
   notFound: string[];
 }
 
+// Where a screenshot stands once SmartUI has compared it again after a region change. settled is false when the
+// comparison was still running at the end of the wait, and the status is then the last one read.
+export interface ScreenshotAfter {
+  status: ScreenshotStatus;
+  mismatchPercentage: number | null;
+  settled: boolean;
+}
+
 export type RegionTarget = { rect: Box } | { elementId: string };
 
 export interface ActionsServiceDeps {
@@ -28,6 +36,8 @@ export interface ActionsServiceDeps {
   sleep?: (ms: number) => Promise<void>;
   aiDiffPollMs?: number;
   aiDiffWaitMs?: number;
+  settlePollMs?: number;
+  settleWaitMs?: number;
 }
 
 export type Decision = 'approve' | 'reject' | 'approve-move';
@@ -114,7 +124,7 @@ export class ActionsService {
     target: RegionTarget,
     type: RegionType,
     options: { allPages?: boolean | undefined } = {},
-  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored'] }> {
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter }> {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -138,10 +148,10 @@ export class ActionsService {
     // An anchored web region is saved for every browser and resolution, as the dashboard does; on a PDF the caller picks one page or all.
     const applyToAll = screenshot.document ? options.allPages === true : anchored;
     const record = newRegionRecord(rect, type, image, { anchored, applyToAll });
-    const { regions, report } = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
+    const { regions, report, after } = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
     const added = regions.find((r) => r.id === record.id);
     if (!added) throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the region but did not store it.', { retryable: true });
-    return { screenshot, regions, added, anchored, appliedTo: report.anchored };
+    return { screenshot, regions, added, anchored, appliedTo: report.anchored, after };
   }
 
   private async resolveTarget(ref: ScreenshotRef, screenshot: Screenshot, target: RegionTarget): Promise<{ rect: Box; anchored: boolean }> {
@@ -172,16 +182,16 @@ export class ActionsService {
     return image;
   }
 
-  async removeRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[] }> {
+  async removeRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter }> {
     const { screenshot, mapping } = await this.regions(ref);
     if (!mapping.regions.some((r) => r.id === regionId)) {
       throw new NotFoundError(`Region ${regionId} is not on this screenshot.`, 'Use smartui_get_screenshot_regions to list region ids.');
     }
     // A region saved for every variant lives as a copy on each; removing it only here would leave the others behind.
     const propagate = mapping.regions.find((r) => r.id === regionId)?.raw['applyToAll'] === true;
-    const { regions } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
+    const { regions, after } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
     if (regions.some((r) => r.id === regionId)) throw new AppError(ErrorCode.Upstream, 'SmartUI did not remove the region.', { retryable: true });
-    return { screenshot, regions };
+    return { screenshot, regions, after };
   }
 
   async aiDiff(ref: ScreenshotRef, compute: boolean): Promise<{ screenshot: Screenshot; state: 'ready' | 'processing' | 'none'; diff: AIDiff | null }> {
@@ -222,7 +232,7 @@ export class ActionsService {
     mapping: ScreenshotMapping,
     regions: Record<string, unknown>[],
     propagateDeletions = false,
-  ): Promise<{ regions: Region[]; report: RegionSaveReport }> {
+  ): Promise<{ regions: Region[]; report: RegionSaveReport; after: ScreenshotAfter }> {
     const build = requireFound(await this.deps.api.getBuild(ref.projectId, ref.buildId), `Build ${ref.buildId} was not found.`);
     if (screenshot.document && (!mapping.documentId || !mapping.page)) {
       throw new AppError(ErrorCode.Upstream, `SmartUI returned no document details for page ${screenshot.document.page} of "${screenshot.document.name}".`);
@@ -252,7 +262,36 @@ export class ActionsService {
           }
         : {}),
     });
-    return { regions: (await this.mappingFor(ref, screenshot)).regions, report };
+    this.deps.evidence.forgetRegions(ref.buildId, screenshot);
+    const after = await this.settle(ref, screenshot, mapping);
+    return { regions: (await this.mappingFor(ref, screenshot)).regions, report, after };
+  }
+
+  // Saving regions makes SmartUI compare the screenshot again. A strict comparison is done when the save returns; a
+  // Smart Ignore or layout one runs in the background, and until it finishes the screenshot list still shows the
+  // strict pass's numbers. So the result is read from the endpoint that knows whether that comparison is running.
+  private async settle(ref: ScreenshotRef, screenshot: Screenshot, mapping: ScreenshotMapping): Promise<ScreenshotAfter> {
+    const source = await this.deps.evidence.diffSource(screenshot);
+    const orgId = Number(screenshotLocation(screenshot.artefacts)?.orgPrefix?.replace('org-', ''));
+    if (source !== 'strict' && mapping.baselineScreenshotId && orgId > 0) {
+      const pollMs = this.deps.settlePollMs ?? 2_000;
+      const attempts = Math.ceil((this.deps.settleWaitMs ?? 60_000) / pollMs);
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (attempt > 0) await this.sleep(pollMs);
+        const state = await this.deps.api.getComparison({
+          orgId,
+          projectId: ref.projectId,
+          buildId: ref.buildId,
+          screenshotName: screenshot.name,
+          baselineScreenshotId: mapping.baselineScreenshotId,
+          currentScreenshotId: screenshot.id,
+          layout: source === 'layout',
+        });
+        if (state.state === 'ready') return { status: state.status, mismatchPercentage: state.mismatchPercentage, settled: true };
+      }
+    }
+    const latest = (await this.deps.api.getBuildScreenshots(ref.projectId, ref.buildId)).screenshots.find((s) => s.id === screenshot.id) ?? screenshot;
+    return { status: latest.status, mismatchPercentage: latest.mismatchPercentage, settled: source === 'strict' };
   }
 
   // Reads can trail a write by a moment, so one more read is made before calling an update failed.

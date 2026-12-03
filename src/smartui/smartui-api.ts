@@ -1,11 +1,11 @@
 import { API_PATH } from '../constants/index.js';
 import { ApiError, ErrorCode, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
-import type { Build, BuildScreenshots, Project } from '../domain/types.js';
+import type { Build, BuildScreenshots, Project, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
-import { aiDiffDto, buildListDto, buildScreenshotsDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
+import { aiDiffDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
-import { toBuild, toProject, toScreenshot } from './mappers.js';
+import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
 export interface SmartUIApi {
   listProjects(search?: string): Promise<Project[]>;
@@ -19,7 +19,22 @@ export interface SmartUIApi {
   updateScreenshots(request: ScreenshotUpdate): Promise<string>;
   getAIDiff(request: AIDiffRequest): Promise<AIDiffResult>;
   createProject(request: CreateProjectRequest): Promise<CreatedProject>;
+  // The result of the comparison that decides a screenshot's status, or that it is still running.
+  getComparison(request: ComparisonRequest): Promise<ComparisonState>;
 }
+
+export interface ComparisonRequest {
+  orgId: number;
+  projectId: string;
+  buildId: string;
+  screenshotName: string;
+  baselineScreenshotId: string;
+  currentScreenshotId: string;
+  // True for a screenshot taken in layout mode, whose status comes from the layout comparison.
+  layout: boolean;
+}
+
+export type ComparisonState = { state: 'ready'; status: ScreenshotStatus; mismatchPercentage: number | null } | { state: 'in_progress' };
 
 export const SCREENSHOT_ACTIVITIES = ['approve', 'reject', 'approve-move'] as const;
 export type ScreenshotActivity = (typeof SCREENSHOT_ACTIVITIES)[number];
@@ -261,6 +276,26 @@ export class DesSmartUIApi implements SmartUIApi {
         }),
       },
     };
+  }
+
+  // The endpoint the dashboard reads a Smart Ignore or layout result from. After a region is saved SmartUI compares
+  // again in the background, and until that finishes the screenshot list shows the numbers of an earlier pass.
+  async getComparison(request: ComparisonRequest): Promise<ComparisonState> {
+    const raw = await this.http.json('POST', API_PATH.COMPARISON, {
+      body: {
+        orgId: request.orgId,
+        projectId: request.projectId,
+        buildId: request.buildId,
+        screenshotName: request.screenshotName,
+        firstScreenshotId: request.baselineScreenshotId,
+        secondScreenshotId: request.currentScreenshotId,
+        ...(request.layout ? { isSelectiveDiffing: true } : {}),
+      },
+    });
+    const dto = parse(comparisonDto, raw, API_PATH.COMPARISON);
+    if (!dto.screenshotStatus) return { state: 'in_progress' };
+    const mismatch = Number(dto.misMatchPercentage);
+    return { state: 'ready', status: toStatus(dto.screenshotStatus), mismatchPercentage: dto.misMatchPercentage == null || Number.isNaN(mismatch) ? null : mismatch };
   }
 
   // The response echoes the creator's access key and the project token; neither is mapped.
