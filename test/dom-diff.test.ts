@@ -53,9 +53,95 @@ describe('pairElements', () => {
     expect(pairs.every((p) => p.baseline && p.current)).toBe(true);
   });
 
-  it('leaves ambiguous text matches unpaired', () => {
+  it('lines repeated siblings up in order, so one more of the same is one added', () => {
     const pairs = pairElements([el('/a/p[1]', [0, 0, 1, 1], { text: 'x' })], [el('/b/p[1]', [0, 0, 1, 1], { text: 'x' }), el('/b/p[2]', [0, 0, 1, 1], { text: 'x' })]);
-    expect(pairs.filter((p) => p.baseline && p.current)).toHaveLength(0);
+    expect(pairs.filter((p) => p.baseline && p.current).map((p) => p.current?.elementId)).toEqual(['/b/p[1]']);
+    expect(pairs.filter((p) => !p.baseline).map((p) => p.current?.elementId)).toEqual(['/b/p[2]']);
+  });
+});
+
+// An XPath is a position: one insertion or removal renumbers every sibling after it, so paths repeat across builds
+// on different elements. These pages have no ids to fall back on.
+describe('pairElements when siblings are renumbered', () => {
+  const main = el('/html/body/main', [0, 0, 400, 300]);
+  const p = (n: number, text: string) => el(`/html/body/main/p[${n}]`, [0, n * 40, 400, 30], { tag: 'p', text });
+  const li = (n: number, text: string) => el(`/html/body/main/li[${n}]`, [0, n * 40, 400, 30], { tag: 'li', text });
+  const matched = (pairs: ReturnType<typeof pairElements>) => pairs.filter((x) => x.baseline && x.current).map((x) => [x.baseline!.text, x.current!.text]);
+  const added = (pairs: ReturnType<typeof pairElements>) => pairs.filter((x) => !x.baseline).map((x) => x.current!.text);
+  const removed = (pairs: ReturnType<typeof pairElements>) => pairs.filter((x) => !x.current).map((x) => x.baseline!.text);
+
+  it('reports an inserted first sibling as the one new element', () => {
+    const pairs = pairElements([main, p(1, 'Alpha'), p(2, 'Beta')], [main, p(1, 'Sale ends today'), p(2, 'Alpha'), p(3, 'Beta')]);
+    expect(matched(pairs)).toEqual([['', ''], ['Alpha', 'Alpha'], ['Beta', 'Beta']]);
+    expect(added(pairs)).toEqual(['Sale ends today']);
+    expect(removed(pairs)).toEqual([]);
+  });
+
+  it('reports a removed first row as the one missing element', () => {
+    const pairs = pairElements([main, li(1, 'Visa 1111'), li(2, 'Visa 2222'), li(3, 'Visa 3333')], [main, li(1, 'Visa 2222'), li(2, 'Visa 3333')]);
+    expect(matched(pairs)).toEqual([['', ''], ['Visa 2222', 'Visa 2222'], ['Visa 3333', 'Visa 3333']]);
+    expect(removed(pairs)).toEqual(['Visa 1111']);
+    expect(added(pairs)).toEqual([]);
+  });
+
+  it('matches containers by what is inside them, not by their number', () => {
+    const card = (n: number, label: string) => [el(`/html/body/main/div[${n}]`, [0, n * 40, 400, 30]), el(`/html/body/main/div[${n}]/span`, [0, n * 40, 100, 30], { tag: 'span', text: label })];
+    const banner = el('/html/body/main/div[1]', [0, 0, 400, 30], { text: 'Sale ends today' });
+    const pairs = pairElements([main, ...card(1, 'Balance'), ...card(2, 'Limit')], [main, banner, ...card(2, 'Balance'), ...card(3, 'Limit')]);
+    expect(added(pairs)).toEqual(['Sale ends today']);
+    expect(pairs.find((x) => x.baseline?.text === 'Balance')?.current?.elementId).toBe('/html/body/main/div[2]/span');
+    expect(pairs.find((x) => x.baseline?.elementId === '/html/body/main/div[2]')?.current?.elementId).toBe('/html/body/main/div[3]');
+    expect(removed(pairs)).toEqual([]);
+  });
+
+  it('still sees an edit in place as a text change', () => {
+    const pairs = pairElements([main, p(1, 'Alpha'), p(2, 'Your plan renews on 3 March'), p(3, 'Gamma')], [main, p(1, 'Alpha'), p(2, 'Your plan renews on 9 April'), p(3, 'Gamma')]);
+    expect(matched(pairs)).toContainEqual(['Your plan renews on 3 March', 'Your plan renews on 9 April']);
+    expect(added(pairs)).toEqual([]);
+    expect(removed(pairs)).toEqual([]);
+  });
+
+  it('separates an insertion from an edit next to it', () => {
+    const pairs = pairElements([main, p(1, 'Total due 350 dollars'), p(2, 'Footer')], [main, p(1, 'New notice'), p(2, 'Total due 870 dollars'), p(3, 'Footer')]);
+    expect(matched(pairs)).toContainEqual(['Total due 350 dollars', 'Total due 870 dollars']);
+    expect(added(pairs)).toEqual(['New notice']);
+  });
+
+  it('treats a sibling replaced by something unrelated as changed in place', () => {
+    const pairs = pairElements([main, p(1, 'Alpha'), p(2, 'Old terms apply'), p(3, 'Gamma')], [main, p(1, 'Alpha'), p(2, 'Completely different wording'), p(3, 'Gamma')]);
+    expect(matched(pairs)).toContainEqual(['Old terms apply', 'Completely different wording']);
+  });
+
+  it('does not pair an element with a different tag that took its path', () => {
+    const pairs = pairElements([main, el('/html/body/main/div', [0, 0, 400, 30], { tag: 'div', text: 'Card' })], [main, el('/html/body/main/div', [0, 0, 400, 30], { tag: 'table', text: 'Rows' })]);
+    expect(removed(pairs)).toEqual(['Card']);
+    expect(added(pairs)).toEqual(['Rows']);
+  });
+
+  it('follows a block that moved into another container by its unique text', () => {
+    const side = el('/html/body/aside', [400, 0, 200, 300], { tag: 'aside' });
+    const pairs = pairElements(
+      [main, el('/html/body/main/p', [0, 0, 400, 30], { tag: 'p', text: 'Need help? Call us' }), side],
+      [main, side, el('/html/body/aside/p', [400, 0, 200, 30], { tag: 'p', text: 'Need help? Call us' })],
+    );
+    expect(pairs.find((x) => x.baseline?.text === 'Need help? Call us')?.current?.elementId).toBe('/html/body/aside/p');
+  });
+
+  it('keeps an id match even when everything around it moved', () => {
+    const pairs = pairElements(
+      [main, el('/html/body/main/div[1]', [0, 0, 400, 30], { attrId: 'balance', text: '$350' }), p(1, 'Alpha')],
+      [main, p(1, 'Notice'), p(2, 'Alpha'), el('/html/body/main/div[4]', [0, 120, 400, 30], { attrId: 'balance', text: 'a completely different string' })],
+    );
+    expect(pairs.find((x) => x.baseline?.attrId === 'balance')?.current?.elementId).toBe('/html/body/main/div[4]');
+  });
+
+  it('stays quick on a long list with one row removed', () => {
+    const rows = (from: number, count: number) => Array.from({ length: count }, (_, i) => li(i + 1, `Order ${from + i}`));
+    const started = Date.now();
+    const pairs = pairElements([main, ...rows(1, 1500)], [main, ...rows(2, 1499)]);
+    expect(removed(pairs)).toEqual(['Order 1']);
+    expect(added(pairs)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 });
 

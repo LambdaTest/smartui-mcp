@@ -40,63 +40,9 @@ export interface DomDiffOptions {
 
 export const DEFAULT_DOM_DIFF_OPTIONS: DomDiffOptions = { maxChanges: 12, areaPadding: 8, wrapperRatio: 4, maxStyleProperties: 5 };
 
-export interface ElementPair {
-  baseline: PageElement | null;
-  current: PageElement | null;
-}
+export { pairElements, type ElementPair } from './pair-elements.js';
+import type { ElementPair } from './pair-elements.js';
 
-interface Unpaired {
-  pairs: ElementPair[];
-  baseline: PageElement[];
-  current: PageElement[];
-}
-
-// Inserting one node renumbers its later siblings in every XPath, so exact XPath alone reports false removals and additions.
-// Later passes pair what is left by HTML id, by tag and text, by being the parent of already-paired children, and by
-// XPath without sibling numbers.
-export function pairElements(baseline: readonly PageElement[], current: readonly PageElement[]): ElementPair[] {
-  let state = pairByKey([...baseline], [...current], (e) => e.elementId, { pairs: [] });
-  state = pairByKey(state.baseline, state.current, (e) => (e.attrId ? `${e.tag}#${e.attrId}` : null), state);
-  state = pairByKey(state.baseline, state.current, (e) => (e.text ? `${e.tag}|${e.text}` : null), state);
-  state = pairByParent(state);
-  state = pairByKey(state.baseline, state.current, (e) => `${e.tag}|${e.elementId.replace(/\[\d+\]/g, '')}`, state);
-  return [
-    ...state.pairs,
-    ...state.baseline.map((e) => ({ baseline: e, current: null })),
-    ...state.current.map((e) => ({ baseline: null, current: e })),
-  ];
-}
-
-function pairByParent(start: Unpaired): Unpaired {
-  let state = start;
-  for (let changed = true; changed; ) {
-    changed = false;
-    const counterpart = new Map(state.pairs.filter((p) => p.baseline && p.current).map((p) => [p.baseline!.elementId, p.current!.elementId]));
-    const currentById = new Map(state.current.map((e) => [e.elementId, e]));
-    const restBaseline: PageElement[] = [];
-    const paired = new Set<PageElement>();
-    for (const element of state.baseline) {
-      const parents = new Set(
-        [...counterpart].filter(([childId]) => parentOf(childId) === element.elementId).map(([, currentChildId]) => parentOf(currentChildId)),
-      );
-      const [onlyParent] = parents;
-      const match = parents.size === 1 && onlyParent ? currentById.get(onlyParent) : undefined;
-      if (match && match.tag === element.tag && !paired.has(match)) {
-        state.pairs.push({ baseline: element, current: match });
-        paired.add(match);
-        changed = true;
-      } else {
-        restBaseline.push(element);
-      }
-    }
-    state = { pairs: state.pairs, baseline: restBaseline, current: state.current.filter((e) => !paired.has(e)) };
-  }
-  return state;
-}
-
-function parentOf(elementId: string): string {
-  return elementId.slice(0, elementId.lastIndexOf('/'));
-}
 
 export function diffArea(
   pairs: readonly ElementPair[],
@@ -185,38 +131,6 @@ function sameEffect(ancestor: ElementChange, change: ElementChange): boolean {
   return false;
 }
 
-function pairByKey(
-  baseline: readonly PageElement[],
-  current: readonly PageElement[],
-  key: (e: PageElement) => string | null,
-  state: { pairs: ElementPair[] },
-): Unpaired {
-  const uniqueCurrent = uniqueBy(current, key);
-  const uniqueBaseline = uniqueBy(baseline, key);
-  const pairs = state.pairs;
-  const pairedCurrent = new Set<PageElement>();
-  const restBaseline: PageElement[] = [];
-  for (const element of baseline) {
-    const k = key(element);
-    const match = k && uniqueBaseline.has(k) ? uniqueCurrent.get(k) : undefined;
-    if (match && !pairedCurrent.has(match)) {
-      pairs.push({ baseline: element, current: match });
-      pairedCurrent.add(match);
-    } else {
-      restBaseline.push(element);
-    }
-  }
-  return { pairs, baseline: restBaseline, current: current.filter((e) => !pairedCurrent.has(e)) };
-}
-
-function uniqueBy(elements: readonly PageElement[], key: (e: PageElement) => string | null): Map<string, PageElement> {
-  const seen = new Map<string, PageElement | null>();
-  for (const element of elements) {
-    const k = key(element);
-    if (k) seen.set(k, seen.has(k) ? null : element);
-  }
-  return new Map([...seen].filter((entry): entry is [string, PageElement] => entry[1] !== null));
-}
 
 function styleChanges(before: Record<string, string>, after: Record<string, string>) {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
