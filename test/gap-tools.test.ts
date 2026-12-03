@@ -185,6 +185,14 @@ describe('smartui_get_setup_guide', () => {
     expect(await snippet('webdriverio')).toContain("smartuiSnapshot(browser, 'Pricing')");
   });
 
+  it('warns that the Cypress driver does not work on Cypress 16', async () => {
+    const { registry } = setup();
+    const cypress = await registry.call('smartui_get_setup_guide', { framework: 'cypress' });
+    expect(data(cypress).note).toContain('Use Cypress 10 to 15');
+    expect(text(cypress)).toContain('pin cypress@15');
+    expect(data(await registry.call('smartui_get_setup_guide', { framework: 'playwright' })).note).toBeUndefined();
+  });
+
   it('never carries a credential value', async () => {
     const result = await setup().registry.call('smartui_get_setup_guide', { framework: 'playwright' });
     expect(JSON.stringify(data(result))).toContain('never ask for them in chat');

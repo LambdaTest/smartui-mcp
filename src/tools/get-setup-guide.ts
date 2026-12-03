@@ -11,6 +11,8 @@ interface Framework {
   driver: string | null;
   snapshot: string;
   run: string;
+  // Something about this framework the steps do not work without.
+  note?: string;
 }
 
 // Package names and call signatures as published; each call takes an optional options object last.
@@ -32,6 +34,8 @@ const FRAMEWORKS = {
     driver: '@lambdatest/cypress-driver',
     snapshot: "// cypress/support/e2e.js\nimport '@lambdatest/cypress-driver';\n\n// in a test\ncy.visit('https://example.com/pricing');\ncy.smartuiSnapshot('Pricing');",
     run: 'npx cypress run',
+    // Cypress 16 removed Cypress.env(), which the driver reads; its snapshot call throws there.
+    note: 'Use Cypress 10 to 15. With Cypress 16 the driver (1.0.9-beta.4) fails on the snapshot call with "Cypress.env() was removed"; pin cypress@15 until a newer driver is published.',
   },
   puppeteer: {
     label: 'Puppeteer',
@@ -125,9 +129,10 @@ export const getSetupGuide = defineTool({
   hints: READ_ONLY,
   async run(input) {
     const guide = steps(input.framework, input.project_name ?? '<project name>');
+    const note = (FRAMEWORKS[input.framework] as Framework).note;
     return {
-      summary: `${FRAMEWORKS[input.framework].label}: ${guide.length} steps to the first SmartUI build.`,
-      data: { framework: input.framework, steps: guide, other_frameworks: Object.keys(FRAMEWORKS).filter((name) => name !== input.framework) },
+      summary: `${FRAMEWORKS[input.framework].label}: ${guide.length} steps to the first SmartUI build.${note ? ` ${note}` : ''}`,
+      data: { framework: input.framework, ...(note ? { note } : {}), steps: guide, other_frameworks: Object.keys(FRAMEWORKS).filter((name) => name !== input.framework) },
     };
   },
 });
