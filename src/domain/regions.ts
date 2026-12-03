@@ -18,6 +18,8 @@ export interface ScreenshotMapping {
   page: number | null;
   documentId: string | null;
   totalPages: number;
+  // Comparison modes set on this screenshot when it was taken, such as "layout".
+  ignoreTypes: string[];
   currentScreenshotId: string;
   baselineScreenshotId: string | null;
   regions: Region[];

@@ -20,6 +20,8 @@ export class FakeSmartUIApi implements SmartUIApi {
   readonly artefacts = new Map<string, Buffer>();
   readonly artefactRequests: string[] = [];
   mappings: ScreenshotMapping[] = [];
+  // Set to answer per screenshot name; otherwise every name gets `mappings`.
+  mappingsFor: ((screenshotName: string) => ScreenshotMapping[]) | null = null;
   readonly savedRegions: SaveRegionsRequest[] = [];
   anchorReport: RegionSaveReport['anchored'] = null;
   readonly updates: ScreenshotUpdate[] = [];
@@ -50,8 +52,8 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.artefacts.get(key) ?? null;
   }
 
-  async getScreenshotMappings(): Promise<ScreenshotMapping[]> {
-    return this.mappings;
+  async getScreenshotMappings(_projectId: string, _buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {
+    return this.mappingsFor ? this.mappingsFor(screenshotName) : this.mappings;
   }
 
   async saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport> {

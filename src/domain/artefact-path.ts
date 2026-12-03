@@ -45,6 +45,12 @@ export function diffBoxesKey(location: BuildLocation, screenshotId: string): str
   return `${location.orgPrefix}/${location.projectId}/${location.buildId}/diffs/${screenshotId}.json`;
 }
 
+// Layout comparison writes the elements it could not match here, in the same shape as the Smart Ignore boxes.
+export function layoutDiffsKey(location: BuildLocation, screenshotId: string): string | null {
+  if (!location.orgPrefix) return null;
+  return `${location.orgPrefix}/${location.projectId}/${location.buildId}/layout-diffs/${screenshotId}.json`;
+}
+
 // The uploaded PDF is kept in its build under the document id; the .png extension is how the upload service names it.
 export function sourcePdfKey(orgPrefix: string, projectId: string, buildId: string, documentId: string): string {
   return `${orgPrefix}/${projectId}/${buildId}/base-screenshots/${documentId}.png`;

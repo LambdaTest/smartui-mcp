@@ -9,7 +9,8 @@ export const getDiffAreas = defineTool({
   description:
     'Get where a screenshot differs from its baseline, as numbered areas (area_id, x, y, width, height in the current ' +
     'screenshot). Nearby diff boxes are merged into one area. diff_source says where they come from: smart_ignore ' +
-    '(SmartUI\'s stored boxes) or strict (changed pixels, computed here for builds compared strictly). An empty list ' +
+    '(SmartUI\'s stored boxes), strict (changed pixels, computed here for builds compared strictly) or layout (the ' +
+    'elements SmartUI\'s layout comparison could not match, for screenshots taken in layout mode). An empty list ' +
     'means no differences were found. Read-only.',
   input: z.object({ project_id: projectId, build_id: buildId, screenshot_id: screenshotId }).strict(),
   hints: READ_ONLY,

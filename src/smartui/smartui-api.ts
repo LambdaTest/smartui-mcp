@@ -148,6 +148,7 @@ export class DesSmartUIApi implements SmartUIApi {
           page: mapping.pageno != null && mapping.pageno !== '' && Number.isInteger(page) ? page : null,
           documentId: shot?.documentId || null,
           totalPages: pages,
+          ignoreTypes: parseIgnoreTypes(shot?.ignoreType),
           currentScreenshotId: currentId,
           baselineScreenshotId: mapping.baselineScreenshotData?.screenshotId || null,
           regions: (mapping.tobeComparedScreenshotData?.rectangles ?? []).map((r) => toRegion(r as never)),
@@ -269,6 +270,17 @@ export class DesSmartUIApi implements SmartUIApi {
     });
     const data = parse(createdProjectDto, raw, API_PATH.CREATE_PROJECT).data;
     return { id: data.projectId, name: data.name ?? request.name, category: data.projectCategory ?? null, platform: data.platform ?? null };
+  }
+}
+
+// testinfo returns the snapshot's ignoreType option as a JSON array in a string, or an empty string.
+function parseIgnoreTypes(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
   }
 }
 

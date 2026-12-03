@@ -31,7 +31,7 @@ function withPdf() {
     });
   ctx.api.screenshots = { build: { id: 'b-214', name: 'pdf-changes' }, screenshots: [page(1, 'changes_found'), page(2, 'changes_found'), page(3, 'approved'), screenshot({ id: 'web-1' })] };
   ctx.api.mappings = [1, 2, 3].map((n) => ({
-    browser: 'default', resolution: 'default', page: n, documentId: 'doc-1', totalPages: 3, currentScreenshotId: `page-${n}`, baselineScreenshotId: `old-${n}`, regions: [],
+    browser: 'default', resolution: 'default', page: n, documentId: 'doc-1', totalPages: 3, ignoreTypes: [], currentScreenshotId: `page-${n}`, baselineScreenshotId: `old-${n}`, regions: [],
   }));
   ctx.api.setJson(`org-7/${PROJECT}/b-214/diffs/page-1.json`, { baselineDiffs: [], capturedDiffs: [{ x: 100, y: 100, width: 400, height: 40 }] });
   ctx.api.setJson(`org-7/${PROJECT}/b-214/base-screenshots/doc-1.png`, { 1: [line(1, 'Balance due: $870.00', 100)] });
@@ -83,7 +83,7 @@ describe('PDF pages through the tools', () => {
     const { registry, api } = withPdf();
     await registry.call('smartui_add_region', { ...target, screenshot_id: 'page-1', region_type: 'ignore', x: 100, y: 100, width: 400, height: 40 });
     expect(api.savedRegions[0]).toMatchObject({ document: { allPages: false }, regions: [expect.objectContaining({ applyToAll: false })] });
-    api.mappings.push({ browser: 'chrome', resolution: '1366', page: null, documentId: null, totalPages: 0, currentScreenshotId: 'web-1', baselineScreenshotId: null, regions: [] });
+    api.mappings.push({ browser: 'chrome', resolution: '1366', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 'web-1', baselineScreenshotId: null, regions: [] });
     api.setJson(screenshot().artefacts.current!, {});
     const web = await registry.call('smartui_add_region', { ...target, screenshot_id: 'web-1', region_type: 'ignore', x: 1, y: 1, width: 5, height: 5, all_pages: true });
     expect(text(web)).toContain('all_pages applies to PDF pages only');

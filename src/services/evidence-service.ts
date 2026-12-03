@@ -5,7 +5,7 @@ import { readDiffBoxes, readElements } from '../artefacts/readers.js';
 import type { ArtefactStore } from '../artefacts/artefact-store.js';
 import { safeSegment } from '../artefacts/file-names.js';
 import { toAreas } from '../domain/areas.js';
-import { buildLocation, diffBoxesKey, elementsKeyForImage, screenshotLocation, sourcePdfKey } from '../domain/artefact-path.js';
+import { buildLocation, diffBoxesKey, elementsKeyForImage, layoutDiffsKey, screenshotLocation, sourcePdfKey } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
 import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
@@ -92,12 +92,16 @@ export interface EvidenceServiceDeps {
 
 // The build-level strategy SmartUI stores for strict pixel comparison.
 const STRICT_STRATEGY = 'p2p';
+const LAYOUT_MODE = 'layout';
+// Layout comparison ignores what an element says and how it is styled; only its presence, place and size count.
+const CONTENT_KINDS = new Set(['text', 'style', 'state']);
 
 export class EvidenceService {
   private readonly budget: EvidenceBudget;
   private readonly strategies = new Map<string, Promise<string | null>>();
   private readonly strictBoxes = new Map<string, Promise<DiffBoxes | null>>();
   private readonly documentIds = new Map<string, Promise<string | null>>();
+  private readonly modes = new Map<string, Promise<string[]>>();
 
   constructor(private readonly deps: EvidenceServiceDeps) {
     this.budget = { textChars: EVIDENCE.TEXT_BUDGET_CHARS, images: EVIDENCE.IMAGE_BUDGET, ...deps.budget };
@@ -119,10 +123,35 @@ export class EvidenceService {
   }
 
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
+    const source = await this.diffSource(screenshot);
+    const boxes = source === 'layout' ? await this.layoutDiffBoxes(screenshot) : source === 'strict' ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
+    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []), source };
+  }
+
+  // Layout mode is set per screenshot when it is taken, so it is read from the screenshot, never from the build:
+  // a build reports the layout strategy only when every one of its screenshots is in layout mode.
+  private async diffSource(screenshot: Screenshot): Promise<DiffSource> {
     const location = screenshotLocation(screenshot.artefacts);
-    const strict = location !== null && (await this.strategyOf(location.projectId, location.buildId)) === STRICT_STRATEGY;
-    const boxes = strict ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
-    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []), source: strict ? 'strict' : 'smart_ignore' };
+    if (!location) return 'smart_ignore';
+    if (!screenshot.document && (await this.ignoreTypes(location.projectId, location.buildId, screenshot.name)).includes(LAYOUT_MODE)) return 'layout';
+    return (await this.strategyOf(location.projectId, location.buildId)) === STRICT_STRATEGY ? 'strict' : 'smart_ignore';
+  }
+
+  private ignoreTypes(projectId: string, buildId: string, screenshotName: string): Promise<string[]> {
+    const key = `${buildId}|${screenshotName}`;
+    let known = this.modes.get(key);
+    if (!known) {
+      known = this.deps.api.getScreenshotMappings(projectId, buildId, screenshotName).then((mappings) => mappings[0]?.ignoreTypes ?? []);
+      this.modes.set(key, known);
+      known.catch(() => this.modes.delete(key));
+    }
+    return known;
+  }
+
+  private async layoutDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
+    const location = screenshotLocation(screenshot.artefacts);
+    const key = location ? layoutDiffsKey(location, screenshot.id) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key) : null;
   }
 
   // A build's strategy never changes, so it is looked up once per build.
@@ -191,7 +220,12 @@ export class EvidenceService {
       return { available, byArea };
     }
     const explanations = { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
-    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect, undefined, explanations, area.side) }));
+    const layout = (await this.diffSource(screenshot)) === 'layout';
+    const perArea = areas.map((area) => {
+      const diff = diffArea(pairs, area.rect, undefined, explanations, area.side);
+      // Nor does it count an element that was only pushed by another: the rectangles are elements it could not match.
+      return { area, diff: layout ? { ...diff, changes: diff.changes.filter((c) => !CONTENT_KINDS.has(c.kind) && !c.knockOn) } : diff };
+    });
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
     // An area with nothing in it now may be where an element was before it moved or changed; that change is reported
     // under the area the element is in, so this one points there instead of standing as an unexplained pixel change.

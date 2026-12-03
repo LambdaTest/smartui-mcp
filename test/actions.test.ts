@@ -24,6 +24,7 @@ function withBuild() {
       page: null,
       documentId: null,
       totalPages: 0,
+      ignoreTypes: [],
       currentScreenshotId: 'ss-1',
       baselineScreenshotId: 'base-1',
       regions: [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', boxType: 'dosBox', updated: 1 })],
@@ -316,7 +317,7 @@ describe('DesSmartUIApi writes', () => {
     // DES decodes the raw query string, so the padding must not arrive as %3D.
     expect(calls[0]?.url.search).toContain('screenshotName=QWNjb3VudA==');
     expect(mappings).toEqual([
-      { browser: 'chrome', resolution: '1366x768', page: null, documentId: null, totalPages: 0, currentScreenshotId: 's1', baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
+      { browser: 'chrome', resolution: '1366x768', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 's1', baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
     ]);
   });
 

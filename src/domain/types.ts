@@ -76,7 +76,9 @@ export interface DiffBoxes {
 
 // smart_ignore: SmartUI's stored Smart Ignore boxes. strict: changed pixels found by comparing the two images here,
 // for builds whose status comes from strict comparison, which Smart Ignore's shift-tolerant boxes under-report.
-export type DiffSource = 'smart_ignore' | 'strict';
+// layout: the elements SmartUI's layout comparison could not match, for screenshots taken in layout mode; content
+// changes do not count there, so Smart Ignore's boxes would report changes the build ignores.
+export type DiffSource = 'smart_ignore' | 'strict' | 'layout';
 
 // Most areas come from the current screenshot's diff boxes; content that was only removed shows up on the baseline side alone.
 export type AreaSide = 'current' | 'baseline';

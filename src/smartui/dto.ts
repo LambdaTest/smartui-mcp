@@ -86,6 +86,7 @@ export const testinfoDto = z.object({
           z.object({
             screenshotname: str,
             documentId: str,
+            ignoreType: str,
             Images: z
               .array(
                 z.object({
