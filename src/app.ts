@@ -68,5 +68,5 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
   const review = new ReviewService({ api, evidence, files, store: new FileReviewStore(path.join(envHome, 'reviews')) });
   const actions = new ActionsService({ api, evidence, approver: () => requireCredentials(config).username });
   const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, files, log }, config.writes);
-  return { server: createMcpServer(registry, version, config.inlineImages, log, config.writes), registry, log };
+  return { server: createMcpServer(registry, version, config.inlineImages, log, config.writes, { environment: config.environment, apiBaseUrl: config.apiBaseUrl }), registry, log };
 }

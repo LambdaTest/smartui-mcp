@@ -3,7 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import type { WriteMode } from '../src/constants/index.js';
-import { createMcpServer } from '../src/mcp/server.js';
+import { createMcpServer, environmentGuidance } from '../src/mcp/server.js';
 import { CONFIRMATION_TTL_MS } from '../src/mcp/write-gate.js';
 import { allTools } from '../src/tools/index.js';
 import { data, testContext, text } from './helpers/context.js';
@@ -189,3 +189,22 @@ describe('through a real MCP session', () => {
     expect((await session('off')).client.getInstructions()).toContain('This server is read-only (SMARTUI_MCP_WRITES=off)');
   });
 });
+
+describe('which environment the agent is told it reached', () => {
+  it('is production when nothing is set', () => {
+    expect(environmentGuidance('prod', 'https://api.lambdatest.com')).toContain('connected to SmartUI production.');
+  });
+
+  it('names stage or a dev host, and says it is not production', () => {
+    expect(environmentGuidance('stage', 'https://stage-api.lambdatestinternal.com')).toContain('the SmartUI stage environment (SMARTUI_ENV=stage), not production');
+    expect(environmentGuidance('prod', 'https://api-x-dev.lambdatestinternal.com')).toContain('connected to api-x-dev.lambdatestinternal.com (SMARTUI_API_URL), not production');
+  });
+
+  it('says how the user changes it and that a tool cannot', () => {
+    const text = environmentGuidance('prod', 'https://api.lambdatest.com');
+    expect(text).toContain("env block of this server in the user's MCP client config");
+    expect(text).toContain('no tool can switch it');
+    expect(text).toContain('adds this server twice under different names');
+  });
+});
+
