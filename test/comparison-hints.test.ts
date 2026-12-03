@@ -8,7 +8,7 @@ const base = { screenshotName: 'Fares', areas: [area(50, 50)], image: { width: 1
 describe('comparisonHints', () => {
   it('suggests Smart Ignore when a strict build reports knock-on moves', () => {
     const [hint] = comparisonHints({ ...base, source: 'strict', labels: ['needs_verdict', 'knock_on', 'knock_on'] });
-    expect(hint).toMatchObject({ kind: 'use_smart_ignore', how: { setting: 'Project Settings > Smart Ignore' } });
+    expect(hint).toMatchObject({ kind: 'use_smart_ignore', how: { config_file: '.smartui.json', add: { smartIgnore: true }, snippet: '"smartIgnore": true' } });
     expect(hint?.reason).toContain('2 element(s) only moved');
   });
 

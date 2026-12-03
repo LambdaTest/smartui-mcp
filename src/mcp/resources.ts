@@ -49,7 +49,7 @@ By default every change is confirmed by the user first. The \`SMARTUI_MCP_WRITES
 
 ## How a screenshot is compared
 - **Strict:** every changed pixel counts, including content that only moved.
-- **Smart Ignore:** content that only shifted is not counted.
+- **Smart Ignore:** content that only shifted is not counted. Turned on with \`"smartIgnore": true\` at the top level of \`.smartui.json\`.
 - **Layout:** only added, removed or unmatched elements count; text, images and colours are not compared.
 
 A build can mix these: layout is chosen per snapshot.

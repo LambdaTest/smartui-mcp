@@ -30,8 +30,10 @@ export function comparisonHints(input: HintInput): ComparisonHint[] {
       kind: 'use_smart_ignore',
       reason: `This build uses strict comparison, which reports every pixel a layout shift moved: ${why}.`,
       how: {
-        setting: 'Project Settings > Smart Ignore',
-        effect: 'Highlights content changes while ignoring layout shifts and displacement; applies to the project\'s next builds.',
+        config_file: '.smartui.json',
+        add: { smartIgnore: true },
+        snippet: '"smartIgnore": true',
+        effect: 'A top-level key of the SmartUI config the tests run with. Content that only shifted is no longer counted; it applies from the next build run with that config.',
       },
     });
   }
