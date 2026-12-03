@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { REGION_ID_PATTERN, REGION_TYPES, type Region } from '../domain/regions.js';
+import { REGION_ID_PATTERN, REGION_TYPES, type Region, type RegionType } from '../domain/regions.js';
 import { InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
 import type { ActionsService, Decision, ScreenshotAfter, StatusChangeResult } from '../services/actions-service.js';
@@ -61,69 +61,56 @@ const STATUS_ACTION: Record<Decision, { verb: string; effect: string }> = {
   'approve-move': { verb: 'Approve and move to the baseline', effect: 'This replaces their baseline images, and later builds compare against them.' },
 };
 
-function statusTool(name: string, title: string, decision: Decision, verb: string, description: string, hints: ToolHints) {
-  return defineTool({
-    name,
-    title,
-    description,
-    input: z.object({ project_id: projectId, build_id: buildId, screenshot_ids: screenshotIds, document: documentName, whole_build: wholeBuild }).strict(),
-    hints,
-    write: {
-      async describe(input, { actions }) {
-        const { build, screenshots, notFound } = await actions.statusTargets(input.project_id, input.build_id, {
-          screenshotIds: input.screenshot_ids,
-          wholeBuild: input.whole_build,
-          document: input.document,
-        });
-        const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of "${input.document}"` : 'the screenshots named';
-        const unknown = notFound.length ? ` ${notFound.length} id(s) are not in this build and are skipped.` : '';
-        const { verb: action, effect } = STATUS_ACTION[decision];
-        return `${action} ${screenshots.length} screenshot(s) in build "${build.name || build.id}" (${scope}): ${listed(screenshots) || 'none'}. ${effect}${unknown}`;
-      },
-    },
-    async run(input, { actions }) {
-      const result = await actions.changeStatus(input.project_id, input.build_id, decision, {
+const DECISIONS = ['approve', 'reject', 'approve_and_move'] as const;
+const DECISION: Record<(typeof DECISIONS)[number], { decision: Decision; done: string }> = {
+  approve: { decision: 'approve', done: 'Approved' },
+  reject: { decision: 'reject', done: 'Rejected' },
+  approve_and_move: { decision: 'approve-move', done: 'Approved and moved' },
+};
+
+export const setScreenshotStatus = defineTool({
+  name: 'smartui_set_screenshot_status',
+  title: 'Approve, reject or move screenshots to the baseline',
+  description:
+    'Decide screenshots of a build. decision approve accepts their changes; reject marks them as bugs; approve_and_move ' +
+    'approves them and copies them into the baseline build, replacing the baseline images, so later builds compare ' +
+    'against them. Give screenshot_ids, document for every open page of one PDF, or whole_build: true for every ' +
+    'screenshot still waiting for a decision. The new status is read back, and ids that did not change are reported.',
+  input: z
+    .object({
+      project_id: projectId,
+      build_id: buildId,
+      decision: z.enum(DECISIONS).describe('approve, reject, or approve_and_move (approve and replace the baseline images)'),
+      screenshot_ids: screenshotIds,
+      document: documentName,
+      whole_build: wholeBuild,
+    })
+    .strict(),
+  // Labelled by its strongest effect: approve_and_move replaces baseline images.
+  hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
+  write: {
+    async describe(input, { actions }) {
+      const { build, screenshots, notFound } = await actions.statusTargets(input.project_id, input.build_id, {
         screenshotIds: input.screenshot_ids,
         wholeBuild: input.whole_build,
         document: input.document,
       });
-      return { summary: statusSummary(verb, result), data: presentStatusChange(result) };
+      const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of "${input.document}"` : 'the screenshots named';
+      const unknown = notFound.length ? ` ${notFound.length} id(s) are not in this build and are skipped.` : '';
+      const { verb: action, effect } = STATUS_ACTION[DECISION[input.decision].decision];
+      return `${action} ${screenshots.length} screenshot(s) in build "${build.name || build.id}" (${scope}): ${listed(screenshots) || 'none'}. ${effect}${unknown}`;
     },
-  });
-}
-
-export const approveScreenshots = statusTool(
-  'smartui_approve_screenshots',
-  'Approve screenshots',
-  'approve',
-  'Approved',
-  'Approve screenshots of a build, so their changes are accepted. Give screenshot_ids, document for every open page of ' +
-    'one PDF, or whole_build: true for every screenshot still waiting for a decision. The new status is read back, and ' +
-    'ids that did not change are reported.',
-  WRITE,
-);
-
-export const rejectScreenshots = statusTool(
-  'smartui_reject_screenshots',
-  'Reject screenshots',
-  'reject',
-  'Rejected',
-  'Reject screenshots of a build, marking their changes as bugs. Give screenshot_ids, document for every open page of ' +
-    'one PDF, or whole_build: true for every screenshot still waiting for a decision. The new status is read back, and ' +
-    'ids that did not change are reported.',
-  WRITE,
-);
-
-export const moveToBaseline = statusTool(
-  'smartui_move_to_baseline',
-  'Approve screenshots and move them to the baseline',
-  'approve-move',
-  'Approved and moved',
-  'Approve screenshots and copy them into the baseline build, so later builds compare against them. This replaces the ' +
-    'baseline images of those screenshots. Give screenshot_ids, document for every open page of one PDF, or ' +
-    'whole_build: true for every open screenshot.',
-  { readOnly: false, destructive: true, idempotent: true, openWorld: false },
-);
+  },
+  async run(input, { actions }) {
+    const { decision, done } = DECISION[input.decision];
+    const result = await actions.changeStatus(input.project_id, input.build_id, decision, {
+      screenshotIds: input.screenshot_ids,
+      wholeBuild: input.whole_build,
+      document: input.document,
+    });
+    return { summary: statusSummary(done, result), data: presentStatusChange(result) };
+  },
+});
 
 const ref = { project_id: projectId, build_id: buildId, screenshot_id: screenshotId };
 
@@ -136,7 +123,7 @@ export const getScreenshotRegions = defineTool({
   title: 'Get the regions of a screenshot',
   description:
     'List the ignore and select regions saved on a screenshot, with their region ids and rectangles in screenshot ' +
-    'pixels. Use a region_id with smartui_remove_region. Read-only.',
+    'pixels. Use a region_id with smartui_edit_region (action remove). Read-only.',
   input: z.object(ref).strict(),
   hints: READ_ONLY,
   async run(input, { actions }) {
@@ -174,9 +161,9 @@ export const proposeRegions = defineTool({
   title: 'Propose regions for changes in a screenshot',
   description:
     'Propose how to stop the changes in a screenshot from being flagged again, one proposal per changed element, with ' +
-    'unique selectors (id, class, CSS, XPath). method says how to apply it: anchored_region (smartui_add_region with ' +
+    'unique selectors (id, class, CSS, XPath). method says how to apply it: anchored_region (smartui_edit_region with ' +
     'element_id; SmartUI keeps the region on that element in later builds), code_change (add the given ignoreDOM or ' +
-    'selectDOM options to the snapshot call in the test code, using snippet), or pixel_region (smartui_add_region with ' +
+    'selectDOM options to the snapshot call in the test code, using snippet), or pixel_region (smartui_edit_region with ' +
     'x, y, width and height, for screenshots without page structure). Nothing is applied: show the proposals to the ' +
     'user and apply only the ones they approve. Read-only.',
   input: z.object({ ...ref, region_type: regionType.default('ignore'), area_ids: areaIds }).strict(),
@@ -209,58 +196,61 @@ export const proposeRegions = defineTool({
   },
 });
 
-export const addRegion = defineTool({
-  name: 'smartui_add_region',
-  title: 'Add a region to a screenshot',
+export const editRegion = defineTool({
+  name: 'smartui_edit_region',
+  title: 'Add or remove a region on a screenshot',
   description:
-    'Save an ignore region (changes inside it are not compared) or a select region (only changes inside it are ' +
-    'compared) on a screenshot. Give element_id to cover a page element: on omni projects SmartUI anchors the region ' +
-    'to that element in every browser, resolution and later build. Or give x, y, width and height in current-screenshot ' +
-    'pixels. On a PDF page, all_pages: true saves the region on every page of the document (headers, footers). A ' +
-    'screenshot holds either ignore or select regions, not both. Waits for SmartUI to compare the screenshot again and ' +
-    'returns its new status in screenshot_after.',
+    'action add saves an ignore region (changes inside it are not compared) or a select region (only changes inside it ' +
+    'are compared): give region_type and either element_id to cover a page element (on omni projects SmartUI anchors ' +
+    'the region to that element in every browser, resolution and later build) or x, y, width and height in ' +
+    'current-screenshot pixels. On a PDF page, all_pages: true saves it on every page of the document. A screenshot ' +
+    'holds either ignore or select regions, not both. action remove deletes one saved region by its region_id, from ' +
+    'smartui_get_screenshot_regions; the other regions are kept. Either way it waits for SmartUI to compare the ' +
+    'screenshot again and returns its new status in screenshot_after.',
   input: z
     .object({
       ...ref,
-      region_type: regionType,
+      action: z.enum(['add', 'remove']).describe('add a region, or remove one by region_id'),
+      region_type: regionType.optional().describe('For add: ignore to skip changes inside the region, select to compare only inside it'),
       element_id: elementId.optional(),
-      x: pixels('Left edge in pixels, with y, width and height instead of element_id'),
+      x: pixels('For add: left edge in pixels, with y, width and height instead of element_id'),
       y: pixels('Top edge in pixels'),
       width: pixels('Width in pixels', 1),
       height: pixels('Height in pixels', 1),
-      all_pages: z.boolean().optional().describe('PDF pages only: true to save the region on every page of the document'),
+      all_pages: z.boolean().optional().describe('For add on PDF pages only: true to save the region on every page of the document'),
+      region_id: z.string().regex(REGION_ID_PATTERN).optional().describe('For remove: region id, from smartui_get_screenshot_regions'),
     })
     .strict(),
-  hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
+  // Labelled by its strongest effect: remove deletes a saved region.
+  hints: { readOnly: false, destructive: true, idempotent: false, openWorld: false },
   write: {
     async describe(input, context) {
-      const where = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
-      const reach = input.all_pages
-        ? ' It is saved on every page of the document.'
-        : input.element_id
-          ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.'
-          : '';
-      const effect = input.region_type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
-      return `Add ${input.region_type === 'ignore' ? 'an ignore' : 'a select'} region to ${await screenshotOf(input, context)}, ${where}. ${effect}${reach}`;
+      const where = await screenshotOf(input, context);
+      if (input.action === 'remove') return `Remove region ${requireRegionId(input)} from ${where}. What it covered is compared again.`;
+      const { type } = requireAddInput(input);
+      const target = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
+      const reach = input.all_pages ? ' It is saved on every page of the document.' : input.element_id ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.' : '';
+      const effect = type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
+      return `Add ${type === 'ignore' ? 'an ignore' : 'a select'} region to ${where}, ${target}. ${effect}${reach}`;
     },
   },
   async run(input, { actions }) {
-    const rect = [input.x, input.y, input.width, input.height];
-    const hasRect = rect.every((v) => v !== undefined);
-    if (hasRect === Boolean(input.element_id) || (!hasRect && rect.some((v) => v !== undefined))) {
-      throw new InvalidInputError('Give either element_id, or all of x, y, width and height.');
+    const at = { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id };
+    if (input.action === 'remove') {
+      const regionId = requireRegionId(input);
+      const result = await actions.removeRegion(at, regionId);
+      return {
+        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left. ${afterSentence(result.after)}`,
+        data: { regions: result.regions.map(presentRegion), screenshot_after: presentAfter(result.after) },
+      };
     }
-    const target = input.element_id
-      ? { elementId: input.element_id }
-      : { rect: { x: input.x!, y: input.y!, width: input.width!, height: input.height! } };
-    const result = await actions.addRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, target, input.region_type, {
-      allPages: input.all_pages,
-    });
+    const { type, target } = requireAddInput(input);
+    const result = await actions.addRegion(at, target, type, { allPages: input.all_pages });
     const how = result.anchored ? ' anchored to the element' : '';
     // An anchored region lands only where SmartUI finds the element again, so "every page" may mean fewer.
     const reach = result.appliedTo ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).` : '';
     return {
-      summary: `${result.screenshot.name}: added ${input.region_type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${afterSentence(result.after)}`,
+      summary: `${result.screenshot.name}: added ${type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${afterSentence(result.after)}`,
       data: {
         added: presentRegion(result.added),
         anchored: result.anchored,
@@ -272,27 +262,32 @@ export const addRegion = defineTool({
   },
 });
 
-export const removeRegion = defineTool({
-  name: 'smartui_remove_region',
-  title: 'Remove a region from a screenshot',
-  description:
-    'Delete one saved region from a screenshot by its region_id, from smartui_get_screenshot_regions. The other regions ' +
-    'are kept. Waits for SmartUI to compare the screenshot again and returns its new status in screenshot_after.',
-  input: z.object({ ...ref, region_id: z.string().regex(REGION_ID_PATTERN).describe('Region id, from smartui_get_screenshot_regions') }).strict(),
-  hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
-  write: {
-    async describe(input, context) {
-      return `Remove region ${input.region_id} from ${await screenshotOf(input, context)}. What it covered is compared again.`;
-    },
-  },
-  async run(input, { actions }) {
-    const result = await actions.removeRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, input.region_id);
-    return {
-      summary: `${result.screenshot.name}: removed ${input.region_id}; ${result.regions.length} region(s) left. ${afterSentence(result.after)}`,
-      data: { regions: result.regions.map(presentRegion), screenshot_after: presentAfter(result.after) },
-    };
-  },
-});
+interface RegionInput {
+  region_type?: RegionType | undefined;
+  element_id?: string | undefined;
+  x?: number | undefined;
+  y?: number | undefined;
+  width?: number | undefined;
+  height?: number | undefined;
+  region_id?: string | undefined;
+}
+
+function requireRegionId(input: RegionInput): string {
+  if (!input.region_id) throw new InvalidInputError('action remove needs region_id.', 'Take it from smartui_get_screenshot_regions.');
+  return input.region_id;
+}
+
+function requireAddInput(input: RegionInput): { type: RegionType; target: { elementId: string } | { rect: { x: number; y: number; width: number; height: number } } } {
+  if (!input.region_type) throw new InvalidInputError('action add needs region_type: ignore or select.');
+  if (input.region_id) throw new InvalidInputError('region_id is for action remove; leave it out when adding.');
+  const rect = [input.x, input.y, input.width, input.height];
+  const hasRect = rect.every((v) => v !== undefined);
+  if (hasRect === Boolean(input.element_id) || (!hasRect && rect.some((v) => v !== undefined))) {
+    throw new InvalidInputError('Give either element_id, or all of x, y, width and height.');
+  }
+  const target = input.element_id ? { elementId: input.element_id } : { rect: { x: input.x!, y: input.y!, width: input.width!, height: input.height! } };
+  return { type: input.region_type, target };
+}
 
 function aiDiffOutput(result: Awaited<ReturnType<ActionsService['aiDiff']>>) {
   const name = result.screenshot.name;

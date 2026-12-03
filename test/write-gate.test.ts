@@ -10,7 +10,7 @@ import { data, testContext, text } from './helpers/context.js';
 import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 
 const BUILD_ID = '6472f03f-0275-4376-abec-2f163e8e23d1';
-const WRITE_TOOLS = ['smartui_add_region', 'smartui_approve_screenshots', 'smartui_create_project', 'smartui_move_to_baseline', 'smartui_reject_screenshots', 'smartui_remove_region', 'smartui_run_ai_diff'];
+const WRITE_TOOLS = ['smartui_create_project', 'smartui_edit_region', 'smartui_run_ai_diff', 'smartui_set_screenshot_status'];
 const ref = { project_id: 'p', build_id: BUILD_ID, screenshot_id: 'ss-1' };
 const region = { ...ref, region_type: 'ignore', x: 100, y: 100, width: 400, height: 30 };
 const approve = { project_id: 'p', build_id: BUILD_ID, screenshot_ids: ['ss-1'] };
@@ -35,21 +35,21 @@ describe('confirm mode, with a client that can ask the user', () => {
   it('asks in words a person can agree to, and changes nothing until they accept', async () => {
     const ctx = setup('confirm');
     const asked: string[] = [];
-    const declined = await ctx.registry.call('smartui_approve_screenshots', approve, { confirm: async (action) => (asked.push(action), 'declined') });
+    const declined = await ctx.registry.call('smartui_set_screenshot_status', { decision: 'approve', ...approve }, { confirm: async (action) => (asked.push(action), 'declined') });
     expect(asked[0]).toBe('Approve 1 screenshot(s) in build "release-42" (the screenshots named): "Account" (chrome 1366). Their changes are accepted.');
     expect(declined.isError).toBe(true);
     expect(data(declined).error).toMatchObject({ code: 'not_confirmed', hint: expect.stringContaining('SMARTUI_MCP_WRITES') });
     expect(ctx.api.updates).toEqual([]);
 
-    const accepted = await ctx.registry.call('smartui_approve_screenshots', approve, { confirm: async () => 'accepted' });
+    const accepted = await ctx.registry.call('smartui_set_screenshot_status', { decision: 'approve', ...approve }, { confirm: async () => 'accepted' });
     expect(accepted.isError).toBeUndefined();
     expect(ctx.api.updates).toHaveLength(1);
   });
 
   it('cannot be passed with a confirmation_id instead of the user', async () => {
     const ctx = setup('confirm');
-    const first = await ctx.registry.call('smartui_add_region', region);
-    const result = await ctx.registry.call('smartui_add_region', { ...region, confirmation_id: data(first).confirmation_id }, { confirm: async () => 'declined' });
+    const first = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
+    const result = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region, confirmation_id: data(first).confirmation_id }, { confirm: async () => 'declined' });
     expect(data(result).error.code).toBe('not_confirmed');
     expect(ctx.api.savedRegions).toEqual([]);
   });
@@ -57,7 +57,7 @@ describe('confirm mode, with a client that can ask the user', () => {
   it('says what a region does before saving it', async () => {
     const ctx = setup('confirm');
     const asked: string[] = [];
-    await ctx.registry.call('smartui_add_region', region, { confirm: async (action) => (asked.push(action), 'accepted') });
+    await ctx.registry.call('smartui_edit_region', { action: 'add', ...region }, { confirm: async (action) => (asked.push(action), 'accepted') });
     expect(asked[0]).toBe('Add an ignore region to "Account" (chrome 1366), at x 100, y 100, 400x30 pixels. Changes inside it are no longer compared, in this build and later ones.');
     expect(ctx.api.savedRegions).toHaveLength(1);
   });
@@ -65,7 +65,7 @@ describe('confirm mode, with a client that can ask the user', () => {
   it('reports a wrong input instead of asking about it', async () => {
     const ctx = setup('confirm');
     let asked = 0;
-    const result = await ctx.registry.call('smartui_approve_screenshots', { ...approve, build_id: '00000000-0000-4000-8000-000000000000' }, { confirm: async () => (asked++, 'accepted') });
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { decision: 'approve', ...approve, build_id: '00000000-0000-4000-8000-000000000000' }, { confirm: async () => (asked++, 'accepted') });
     expect(data(result).error.code).toBe('not_found');
     expect(asked).toBe(0);
   });
@@ -74,13 +74,13 @@ describe('confirm mode, with a client that can ask the user', () => {
 describe('confirm mode, with a client that cannot ask', () => {
   it('changes nothing on the first call and runs on a second call with the id', async () => {
     const ctx = setup('confirm');
-    const first = await ctx.registry.call('smartui_add_region', region);
+    const first = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(first.isError).toBeUndefined();
     expect(data(first)).toMatchObject({ status: 'confirmation_required', action: expect.stringContaining('"Account" (chrome 1366)'), expires_in_seconds: 600 });
     expect(text(first)).toContain("Nothing was changed yet: this needs the user's confirmation.");
     expect(ctx.api.savedRegions).toEqual([]);
 
-    const second = await ctx.registry.call('smartui_add_region', { ...region, confirmation_id: data(first).confirmation_id });
+    const second = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region, confirmation_id: data(first).confirmation_id });
     expect(second.isError).toBeUndefined();
     expect(ctx.api.savedRegions).toHaveLength(1);
   });
@@ -88,8 +88,8 @@ describe('confirm mode, with a client that cannot ask', () => {
   it('accepts an id once, only for the input it was issued for, and only for ten minutes', async () => {
     let clock = 0;
     const ctx = setup('confirm', () => clock);
-    const issue = async () => data(await ctx.registry.call('smartui_add_region', region)).confirmation_id as string;
-    const refused = async (input: Record<string, unknown>) => data(await ctx.registry.call('smartui_add_region', input)).error?.code;
+    const issue = async () => data(await ctx.registry.call('smartui_edit_region', { action: 'add', ...region })).confirmation_id as string;
+    const refused = async (input: Record<string, unknown>) => data(await ctx.registry.call('smartui_edit_region', { action: 'add', ...input })).error?.code;
 
     expect(await refused({ ...region, width: 4000, confirmation_id: await issue() })).toBe('not_confirmed');
     expect(await refused({ ...region, confirmation_id: 'confirm-000000000000' })).toBe('not_confirmed');
@@ -115,11 +115,11 @@ describe('confirm mode, with a client that cannot ask', () => {
 describe('the other modes', () => {
   it('auto runs a change on the call and offers no confirmation_id', async () => {
     const ctx = setup('auto');
-    await ctx.registry.call('smartui_add_region', region);
+    await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(ctx.api.savedRegions).toHaveLength(1);
-    const schema = ctx.registry.list().find((tool) => tool.name === 'smartui_add_region')?.inputSchema as { properties: Record<string, unknown> };
+    const schema = ctx.registry.list().find((tool) => tool.name === 'smartui_edit_region')?.inputSchema as { properties: Record<string, unknown> };
     expect(schema.properties['confirmation_id']).toBeUndefined();
-    expect((await ctx.registry.call('smartui_add_region', { ...region, confirmation_id: 'x' })).isError).toBe(true);
+    expect((await ctx.registry.call('smartui_edit_region', { action: 'add', ...region, confirmation_id: 'x' })).isError).toBe(true);
   });
 
   it('confirm offers confirmation_id on the tools that change the account, and nowhere else', () => {
@@ -132,7 +132,7 @@ describe('the other modes', () => {
     const names = ctx.registry.list().map((tool) => tool.name);
     expect(names.filter((name) => WRITE_TOOLS.includes(name))).toEqual([]);
     expect(names).toHaveLength(allTools.length - WRITE_TOOLS.length);
-    const result = await ctx.registry.call('smartui_approve_screenshots', approve);
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { decision: 'approve', ...approve });
     expect(data(result).error).toMatchObject({ code: 'writes_off', hint: expect.stringContaining('SMARTUI_MCP_WRITES') });
     expect(ctx.api.updates).toEqual([]);
   });
@@ -157,14 +157,14 @@ describe('through a real MCP session', () => {
 
   it('puts the question to the user and saves only when they accept', async () => {
     const yes = await session('confirm', 'accept');
-    const saved = await yes.client.callTool({ name: 'smartui_add_region', arguments: region });
+    const saved = await yes.client.callTool({ name: 'smartui_edit_region', arguments: { action: 'add', ...region } });
     expect(yes.questions).toEqual([expect.stringMatching(/^SmartUI: Add an ignore region to "Account" \(chrome 1366\).* Allow this\?$/)]);
     expect(saved.isError).toBeFalsy();
     expect(yes.ctx.api.savedRegions).toHaveLength(1);
 
     for (const answer of ['decline', 'cancel'] as const) {
       const no = await session('confirm', answer);
-      const refused = await no.client.callTool({ name: 'smartui_add_region', arguments: region });
+      const refused = await no.client.callTool({ name: 'smartui_edit_region', arguments: { action: 'add', ...region } });
       expect(refused.isError).toBe(true);
       expect(no.ctx.api.savedRegions).toEqual([]);
     }
@@ -172,10 +172,10 @@ describe('through a real MCP session', () => {
 
   it('falls back to a second call for a client that cannot be asked', async () => {
     const { ctx, client } = await session('confirm');
-    const first = await client.callTool({ name: 'smartui_add_region', arguments: region });
+    const first = await client.callTool({ name: 'smartui_edit_region', arguments: { action: 'add', ...region } });
     const id = (first.structuredContent as { confirmation_id: string }).confirmation_id;
     expect(ctx.api.savedRegions).toEqual([]);
-    await client.callTool({ name: 'smartui_add_region', arguments: { ...region, confirmation_id: id } });
+    await client.callTool({ name: 'smartui_edit_region', arguments: { action: 'add', ...region, confirmation_id: id } });
     expect(ctx.api.savedRegions).toHaveLength(1);
   });
 

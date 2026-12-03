@@ -42,15 +42,15 @@ Settings come only from the `env` block of the client config. The server reads n
 
 ## Changes to your account
 
-Seven tools change something in SmartUI: approving, rejecting and moving screenshots to the baseline, adding and removing regions, running an AI diff (it can spend AI credits) and creating a project. Everything else only reads, or keeps review progress on your machine.
+Four tools change something in SmartUI: `smartui_set_screenshot_status` (approve, reject, or approve and move to the baseline), `smartui_edit_region` (add or remove a region), `smartui_run_ai_diff` (it can spend AI credits) and `smartui_create_project`. Everything else only reads, or keeps review progress on your machine.
 
-`SMARTUI_MCP_WRITES` decides how those seven behave:
+`SMARTUI_MCP_WRITES` decides how those four behave:
 
 | Value | What happens |
 | --- | --- |
 | `confirm` (default) | You are asked before every change, with the action spelled out: which screenshots, which build, what it does. Nothing changes unless you accept. |
 | `auto` | Changes run as soon as the agent calls the tool. For people who accept that risk, and for runs with nobody to answer (CI, headless sessions). |
-| `off` | The seven tools are not offered at all. The agent can review and report, never change. |
+| `off` | The four tools are not offered at all. The agent can review and report, never change. |
 
 How you are asked depends on your client. Where the client can show a question from the server (Claude Code does), you get a prompt to accept or decline, and the agent cannot answer it for you. Where it cannot, the tool changes nothing and returns `confirmation_required`; the agent shows you the action and repeats the call with a one-time id only after you agree. That second form relies on the agent asking you, so use `off` if you need a hard guarantee on such a client.
 
@@ -77,21 +77,32 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | Tool | What it does |
 | --- | --- |
 | `smartui_list_projects` | Projects in the account, optionally filtered by name |
-| `smartui_get_build` | One build with screenshot counts per status; the latest build when `build_id` is left out |
+| `smartui_get_build` | One build with screenshot counts per status (the latest when `build_id` is left out), or the most recent builds with `last` |
 | `smartui_list_screenshots` | Screenshots of a build, filtered by status, name, browser or viewport |
 | `smartui_get_diff_areas` | Where one screenshot differs from its baseline, as numbered areas |
-| `smartui_get_dom_changes` | Page elements that changed inside each area (missing, new, text, moved, resized, restyled), each labelled bug_candidate, dynamic_candidate, minor_drift or needs_verdict. Text only |
-| `smartui_get_change_evidence` | Page changes per area, plus baseline, current and diff crops for areas the page changes do not explain. Paged by size |
+| `smartui_get_dom_changes` | Page elements that changed inside each area (missing, new, text, moved, resized, restyled), each with a label |
+| `smartui_get_change_evidence` | Page changes per area, plus baseline, current and diff crops for areas the page changes do not explain |
 | `smartui_get_crops` | Baseline, current and diff crops of an area or any rectangle, at full resolution |
-| `smartui_get_screenshot_history` | How a screenshot and its elements looked in the 3 (at most 5) builds before this one: status and mismatch per build, each element's text per build, and whether it differs every build, only in this one, or sometimes |
-| `smartui_get_review_next` | Starts or resumes a guided build review: the next change group, grouped across browsers, viewports and pages, worst first |
-| `smartui_submit_review_finding` | Records bug, expected (with a cited reason) or dynamic for a group; refused until its evidence was fetched |
-| `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the proposed approvals, rejections and regions |
-| `smartui_reset_review` | Deletes the saved review of a build |
+| `smartui_get_dom` | The page elements of a screenshot, listed or searched by text, tag, id, class or rectangle |
+| `smartui_get_screenshot_history` | How a screenshot and its elements looked in the 3 (at most 5) builds before this one, and whether each element differs every build, only in this one, or sometimes |
+| `smartui_get_review_next` | Starts or resumes a guided build review: the next group of the same change across browsers, viewports and pages |
+| `smartui_submit_review_finding` | Records bug, expected (with a cited reason) or dynamic for a group |
+| `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the actions it proposes |
+| `smartui_get_screenshot_regions` | The ignore and select regions saved on a screenshot |
+| `smartui_propose_regions` | Regions that would stop a change from being flagged again, with selectors and how to apply each |
+| `smartui_get_ai_diff` | The stored Visual AI description of a screenshot's changes; spends nothing |
+| `smartui_get_setup_guide` | Steps to add SmartUI to a project, for Playwright, Selenium, Cypress, Puppeteer, WebdriverIO or a plain list of URLs |
+| `smartui_clean_local_files` | Deletes local crops, finished reviews and the download cache, or the saved review of one build |
+| `smartui_set_screenshot_status` | Approve, reject, or approve and move screenshots to the baseline |
+| `smartui_edit_region` | Add or remove an ignore or select region on a screenshot |
+| `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes; can spend AI credits |
+| `smartui_create_project` | Creates a SmartUI project |
+
+The server also offers two resources, `smartui://guide` and `smartui://dom-fields`, for clients that attach reference text.
 
 Every tool sets all four MCP hints (read-only, destructive, idempotent, open-world). The review tools write a local review file (`SMARTUI_MCP_HOME/<env>/reviews`), so they are not marked read-only; none of them changes anything in SmartUI.
 
-Crops come back as image blocks and are also saved under `SMARTUI_MCP_HOME/<env>/crops`, for clients that do not show images. Downloaded files are cached under `SMARTUI_MCP_HOME/<env>/cache` (owner-only permissions, at most 1 GB, files older than 7 days removed).
+Crops come back as image blocks and are also saved under `SMARTUI_MCP_HOME`, for clients that do not show images. Downloaded files are cached under `SMARTUI_MCP_HOME/<env>/cache` (owner-only permissions, at most 1 GB, files older than 7 days removed).
 
 ## Development
 

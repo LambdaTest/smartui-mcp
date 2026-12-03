@@ -77,7 +77,7 @@ describe('smartui_get_dom_changes', () => {
     await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
     await ctx.registry.call('smartui_get_change_evidence', REF);
     expect(fs.existsSync(`${ctx.cropDir}/ss-1`)).toBe(true);
-    await ctx.registry.call('smartui_reset_review', { project_id: 'p', build_id: 'b' });
+    await ctx.registry.call('smartui_clean_local_files', { project_id: 'p', build_id: 'b' });
     expect(fs.existsSync(`${ctx.cropDir}/ss-1`)).toBe(false);
   });
 

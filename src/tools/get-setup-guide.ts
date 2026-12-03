@@ -1,0 +1,133 @@
+import { z } from 'zod/v4';
+import { ENV_VAR } from '../constants/index.js';
+import { defineTool, READ_ONLY } from '../mcp/tool.js';
+
+const CLI = '@lambdatest/smartui-cli';
+const CONFIG_FILE = '.smartui.json';
+
+interface Framework {
+  label: string;
+  // The SDK package that adds the snapshot call; none for a list of URLs, which the CLI opens itself.
+  driver: string | null;
+  snapshot: string;
+  run: string;
+}
+
+// Package names and call signatures as published; each call takes an optional options object last.
+const FRAMEWORKS = {
+  playwright: {
+    label: 'Playwright',
+    driver: '@lambdatest/playwright-driver',
+    snapshot: "const { smartuiSnapshot } = require('@lambdatest/playwright-driver');\n\nawait page.goto('https://example.com/pricing');\nawait smartuiSnapshot(page, 'Pricing');",
+    run: 'npx playwright test',
+  },
+  selenium: {
+    label: 'Selenium (JavaScript)',
+    driver: '@lambdatest/selenium-driver',
+    snapshot: "const { smartuiSnapshot } = require('@lambdatest/selenium-driver');\n\nawait driver.get('https://example.com/pricing');\nawait smartuiSnapshot(driver, 'Pricing');",
+    run: 'node test.js',
+  },
+  cypress: {
+    label: 'Cypress',
+    driver: '@lambdatest/cypress-driver',
+    snapshot: "// cypress/support/e2e.js\nimport '@lambdatest/cypress-driver';\n\n// in a test\ncy.visit('https://example.com/pricing');\ncy.smartuiSnapshot('Pricing');",
+    run: 'npx cypress run',
+  },
+  puppeteer: {
+    label: 'Puppeteer',
+    driver: '@lambdatest/puppeteer-driver',
+    snapshot: "const { smartuiSnapshot } = require('@lambdatest/puppeteer-driver');\n\nawait page.goto('https://example.com/pricing');\nawait smartuiSnapshot(page, 'Pricing');",
+    run: 'node test.js',
+  },
+  webdriverio: {
+    label: 'WebdriverIO',
+    driver: '@lambdatest/wdio-driver',
+    snapshot: "const { smartuiSnapshot } = require('@lambdatest/wdio-driver');\n\nawait browser.url('https://example.com/pricing');\nawait smartuiSnapshot(browser, 'Pricing');",
+    run: 'npx wdio run wdio.conf.js',
+  },
+  static_urls: {
+    label: 'A list of URLs, no test code',
+    driver: null,
+    snapshot: '[\n  { "name": "Pricing", "url": "https://example.com/pricing" },\n  { "name": "Login", "url": "https://example.com/login", "waitForTimeout": 1000 }\n]',
+    run: '',
+  },
+} as const satisfies Record<string, Framework>;
+
+type FrameworkName = keyof typeof FRAMEWORKS;
+
+interface Step {
+  step: number;
+  title: string;
+  detail: string;
+  command?: string;
+  file?: string;
+  content?: string;
+}
+
+function steps(name: FrameworkName, projectName: string): Step[] {
+  const framework: Framework = FRAMEWORKS[name];
+  const credentials = `PROJECT_NAME="${projectName}" ${ENV_VAR.USERNAME}=<username> ${ENV_VAR.ACCESS_KEY}=<access key>`;
+  const list: Omit<Step, 'step'>[] = [
+    {
+      title: 'Install',
+      detail: framework.driver ? `The SmartUI CLI runs the tests and uploads the snapshots; the driver adds the snapshot call to ${framework.label}.` : 'The SmartUI CLI opens each URL itself and uploads the screenshots.',
+      command: `npm install --save-dev ${CLI}${framework.driver ? ` ${framework.driver}` : ''}`,
+    },
+    {
+      title: 'Choose browsers and viewports',
+      detail: `Creates ${CONFIG_FILE}. Under "web", browsers can be chrome, firefox, safari and edge, and viewports is a list of up to 5 widths, each as [width] or [width, height].`,
+      command: `npx smartui config:create ${CONFIG_FILE}`,
+      file: CONFIG_FILE,
+      content: '{\n  "web": {\n    "browsers": ["chrome", "firefox"],\n    "viewports": [[1920], [1366], [375]]\n  }\n}',
+    },
+  ];
+  if (framework.driver) {
+    list.push(
+      { title: 'Add a snapshot where the page is ready', detail: 'One call per page state to compare. The name identifies the screenshot across builds, so keep it stable.', content: framework.snapshot },
+      {
+        title: 'Run the tests through SmartUI',
+        detail: `PROJECT_NAME names the project; a new name creates it, and no project token is needed. The user sets the credentials in their own shell or CI secrets: never ask for them in chat or write them into a file.`,
+        command: `${credentials} npx smartui --config ${CONFIG_FILE} exec -- ${framework.run}`,
+      },
+    );
+  } else {
+    list.push(
+      { title: 'List the URLs', detail: 'Creates urls.json with examples; replace them with the pages to capture. waitForTimeout is optional, in milliseconds.', command: 'npx smartui config:create-web-static urls.json', file: 'urls.json', content: framework.snapshot },
+      {
+        title: 'Capture them',
+        detail: `PROJECT_NAME names the project; a new name creates it, and no project token is needed. The user sets the credentials in their own shell or CI secrets: never ask for them in chat or write them into a file.`,
+        command: `${credentials} npx smartui --config ${CONFIG_FILE} capture urls.json`,
+      },
+    );
+  }
+  list.push({
+    title: 'Read the result',
+    detail:
+      'The first build of a project becomes its baseline, so it shows no changes. Run again after a change, then call smartui_list_projects to find the project and smartui_get_build for its latest build.',
+  });
+  return list.map((entry, index) => ({ step: index + 1, ...entry }));
+}
+
+export const getSetupGuide = defineTool({
+  name: 'smartui_get_setup_guide',
+  title: 'Get the steps to add SmartUI to a project',
+  description:
+    'Step-by-step setup for taking SmartUI screenshots from a test framework, or from a plain list of URLs with no ' +
+    'test code: what to install, the browser and viewport config, where the snapshot call goes, and the command that ' +
+    'runs it. Returns instructions only; it changes nothing and calls no service. Follow the steps in the user\'s ' +
+    'project. Read-only.',
+  input: z
+    .object({
+      framework: z.enum(Object.keys(FRAMEWORKS) as [FrameworkName, ...FrameworkName[]]).describe('The test framework in use, or static_urls for a list of URLs with no test code'),
+      project_name: z.string().trim().min(1).max(100).optional().describe('SmartUI project name to use in the commands; a placeholder when left out'),
+    })
+    .strict(),
+  hints: READ_ONLY,
+  async run(input) {
+    const guide = steps(input.framework, input.project_name ?? '<project name>');
+    return {
+      summary: `${FRAMEWORKS[input.framework].label}: ${guide.length} steps to the first SmartUI build.`,
+      data: { framework: input.framework, steps: guide, other_frameworks: Object.keys(FRAMEWORKS).filter((name) => name !== input.framework) },
+    };
+  },
+});

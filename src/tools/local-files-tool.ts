@@ -1,16 +1,29 @@
 import { z } from 'zod/v4';
+import { InvalidInputError } from '../errors.js';
 import { defineTool } from '../mcp/tool.js';
+import { buildId, projectId } from './inputs.js';
 
 export const cleanLocalFiles = defineTool({
   name: 'smartui_clean_local_files',
   title: 'Clean up local SmartUI files',
   description:
-    'Delete the files this server keeps on this machine that no open review needs: image crops, finished review ' +
-    'files and the download cache (downloaded again when needed). Crops and files of a review that still has ' +
-    'unjudged groups are kept; finish or reset that review first. Nothing in SmartUI is changed.',
-  input: z.object({}).strict(),
+    'Delete files this server keeps on this machine. With no input: everything no open review needs (image crops, ' +
+    'finished review files and the download cache, which is downloaded again when needed); reviews that still have ' +
+    'unjudged groups are kept. With project_id and build_id: the saved review of that build with its findings and ' +
+    'crops, so the next smartui_get_review_next plans it from scratch. Nothing in SmartUI is changed.',
+  input: z
+    .object({
+      project_id: projectId.optional().describe('With build_id: delete the saved review of that build instead of cleaning up'),
+      build_id: buildId.optional().describe('With project_id: the build whose saved review is deleted'),
+    })
+    .strict(),
   hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
-  async run(_input, { files }) {
+  async run(input, { files, review }) {
+    if (input.project_id || input.build_id) {
+      if (!input.project_id || !input.build_id) throw new InvalidInputError('Give project_id and build_id together, or neither.');
+      const removed = await review.reset(input.project_id, input.build_id);
+      return { summary: removed ? `Deleted the saved review of build ${input.build_id}.` : `There was no saved review of build ${input.build_id}.`, data: { deleted: removed } };
+    }
     const report = await files.clean();
     const kept = report.keptReviews.length > 0 ? ` Kept ${report.keptReviews.length} open review(s) and their crops.` : '';
     return {

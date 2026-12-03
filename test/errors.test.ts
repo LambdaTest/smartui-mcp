@@ -5,7 +5,7 @@ import { data, testContext, text } from './helpers/context.js';
 describe('input errors', () => {
   it('names every problem, required fields and unknown ones', async () => {
     const { registry } = testContext();
-    const result = await registry.call('smartui_add_region', { project_id: 'p', region_type: 'blur', colour: 'red' });
+    const result = await registry.call('smartui_edit_region', { action: 'add', project_id: 'p', region_type: 'blur', colour: 'red' });
     expect(result.isError).toBe(true);
     const message = text(result);
     expect(message).toContain('build_id is required');

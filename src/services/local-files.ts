@@ -106,7 +106,7 @@ export class LocalFilesService {
         const file = path.join(folder, name);
         const [text, stat] = await Promise.all([fs.readFile(file, 'utf8').catch(() => null), fs.stat(file).catch(() => null)]);
         const parsed = text ? reviewFileSchema.safeParse(safeJson(text)) : null;
-        // An unreadable review file is left alone; smartui_reset_review is how it gets removed.
+        // An unreadable review file is left alone; smartui_clean_local_files with that build is how it gets removed.
         if (!parsed?.success || !stat) continue;
         entries.push({ file, review: parsed.data, mtimeMs: stat.mtimeMs, open: parsed.data.groups.some((g) => g.finding === null) });
       }

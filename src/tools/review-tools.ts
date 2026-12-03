@@ -133,19 +133,6 @@ export const finishReview = defineTool({
   },
 });
 
-export const resetReview = defineTool({
-  name: 'smartui_reset_review',
-  title: 'Delete a saved SmartUI build review',
-  description:
-    'Delete the local review file of a build, with all its findings and the image crops saved for it, so the next ' +
-    'smartui_get_review_next plans the review from scratch. Nothing in SmartUI is changed.',
-  input: z.object({ project_id: projectId, build_id: buildId }).strict(),
-  hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
-  async run(input, context) {
-    const removed = await context.review.reset(input.project_id, input.build_id);
-    return { summary: removed ? `Deleted the saved review of build ${input.build_id}.` : `There was no saved review of build ${input.build_id}.`, data: { deleted: removed } };
-  },
-});
 
 async function latestBuildId(context: ToolContext, project: string): Promise<string> {
   return requireFound(await context.api.getLatestBuild(project), `Project ${project} has no builds.`).id;

@@ -137,7 +137,7 @@ export class ActionsService {
     if (other) {
       throw new InvalidInputError(
         `This screenshot has ${other.type} regions, and SmartUI uses either ignore or select regions on a screenshot, not both.`,
-        `Remove the ${other.type} regions with smartui_remove_region first, or add another ${other.type} region.`,
+        `Remove the ${other.type} regions with smartui_edit_region (action remove) first, or add another ${other.type} region.`,
       );
     }
     const image = await this.requireImageSize(screenshot);

@@ -24,7 +24,7 @@ describe('text that leaves in a tool result', () => {
 });
 
 describe('results that quote the page', () => {
-  const QUOTING = ['smartui_get_dom_changes', 'smartui_get_change_evidence', 'smartui_get_crops', 'smartui_get_screenshot_history', 'smartui_propose_regions', 'smartui_get_review_next', 'smartui_submit_review_finding', 'smartui_finish_review', 'smartui_get_ai_diff', 'smartui_run_ai_diff'];
+  const QUOTING = ['smartui_get_dom_changes', 'smartui_get_change_evidence', 'smartui_get_crops', 'smartui_get_dom', 'smartui_get_screenshot_history', 'smartui_propose_regions', 'smartui_get_review_next', 'smartui_submit_review_finding', 'smartui_finish_review', 'smartui_get_ai_diff', 'smartui_run_ai_diff'];
 
   it('are the tools flagged as carrying page content', () => {
     const flagged = allTools.filter((tool) => tool.pageContent).map((tool) => tool.name).sort();

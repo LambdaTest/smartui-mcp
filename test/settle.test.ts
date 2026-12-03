@@ -20,7 +20,7 @@ describe('after a region is saved', () => {
   it('waits for the Smart Ignore comparison and reports its result, not the list\'s', async () => {
     const ctx = setup('smart-ignore');
     ctx.api.comparisonStates = [{ state: 'in_progress' }, { state: 'in_progress' }, { state: 'ready', status: 'approved', mismatchPercentage: 0 }];
-    const result = await ctx.registry.call('smartui_add_region', region);
+    const result = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(ctx.api.comparisonRequests).toHaveLength(3);
     expect(ctx.api.comparisonRequests[0]).toMatchObject({ orgId: 33244476, baselineScreenshotId: 'base-1', currentScreenshotId: 'ss-1', layout: false });
     expect(data(result).screenshot_after).toEqual({ status: 'approved', mismatch_percentage: 0, comparison_settled: true });
@@ -30,14 +30,14 @@ describe('after a region is saved', () => {
   it('says changes remain when the new comparison still finds some', async () => {
     const ctx = setup('smart-ignore');
     ctx.api.comparisonStates = [{ state: 'ready', status: 'changes_found', mismatchPercentage: 0.46 }];
-    const result = await ctx.registry.call('smartui_add_region', region);
+    const result = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(text(result)).toContain('now changes found at 0.46% mismatch, so changes remain outside the regions.');
   });
 
   it('says the status is not final when the comparison outlasts the wait', async () => {
     const ctx = setup('smart-ignore');
     ctx.api.comparisonStates = Array.from({ length: 40 }, () => ({ state: 'in_progress' as const }));
-    const result = await ctx.registry.call('smartui_add_region', region);
+    const result = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(data(result).screenshot_after.comparison_settled).toBe(false);
     expect(text(result)).toContain('its status is not final');
     expect(ctx.api.comparisonRequests).toHaveLength(30);
@@ -46,13 +46,13 @@ describe('after a region is saved', () => {
   it('asks the layout comparison for a screenshot taken in layout mode', async () => {
     const ctx = setup('smart-ignore');
     ctx.api.mappings[0]!.ignoreTypes = ['layout'];
-    await ctx.registry.call('smartui_add_region', region);
+    await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(ctx.api.comparisonRequests[0]?.layout).toBe(true);
   });
 
   it('reads a strict build straight from the list, which is final when the save returns', async () => {
     const ctx = setup('p2p');
-    const result = await ctx.registry.call('smartui_add_region', region);
+    const result = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(ctx.api.comparisonRequests).toEqual([]);
     expect(data(result).screenshot_after).toMatchObject({ status: 'changes_found', comparison_settled: true });
   });
@@ -63,7 +63,7 @@ describe('saved ignore regions', () => {
     const ctx = setup('smart-ignore');
     ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, { baselineDiffs: [], capturedDiffs: [{ x: 110, y: 105, width: 200, height: 20 }, { x: 600, y: 500, width: 40, height: 20 }] });
     expect(data(await ctx.registry.call('smartui_get_diff_areas', ref)).areas).toHaveLength(2);
-    await ctx.registry.call('smartui_add_region', region);
+    await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     const after = await ctx.registry.call('smartui_get_diff_areas', ref);
     expect(data(after).areas.map((a: { rect: { x: number } }) => a.rect.x)).toEqual([600]);
   });

@@ -64,7 +64,7 @@ describe('PDF pages through the tools', () => {
 
   it('saves a region on every page of the document when asked', async () => {
     const { registry, api } = withPdf();
-    await registry.call('smartui_add_region', { ...target, screenshot_id: 'page-1', region_type: 'ignore', x: 100, y: 100, width: 400, height: 40, all_pages: true });
+    await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'page-1', region_type: 'ignore', x: 100, y: 100, width: 400, height: 40, all_pages: true });
     expect(api.savedRegions[0]).toMatchObject({
       document: { name: 'statement.pdf', id: 'doc-1', page: 1, totalPages: 3, allPages: true, baselineBuildId: 'b-213' },
       regions: [expect.objectContaining({ applyToAll: true })],
@@ -74,27 +74,27 @@ describe('PDF pages through the tools', () => {
   it('says how many pages an anchored region reached', async () => {
     const { registry, api } = withPdf();
     api.anchorReport = { applied: 1, total: 3, message: 'Applied to 1 of 3 pages' };
-    const result = await registry.call('smartui_add_region', { ...target, screenshot_id: 'page-1', region_type: 'ignore', element_id: '/pdf/text[1]', all_pages: true });
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'page-1', region_type: 'ignore', element_id: '/pdf/text[1]', all_pages: true });
     expect(text(result)).toContain('SmartUI applied it to 1 of 3 page(s) or variant(s).');
     expect(data(result)).toMatchObject({ anchored: true, applied_to: { applied: 1, total: 3 } });
   });
 
   it('keeps a region on its own page by default, and refuses all_pages on a web screenshot', async () => {
     const { registry, api } = withPdf();
-    await registry.call('smartui_add_region', { ...target, screenshot_id: 'page-1', region_type: 'ignore', x: 100, y: 100, width: 400, height: 40 });
+    await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'page-1', region_type: 'ignore', x: 100, y: 100, width: 400, height: 40 });
     expect(api.savedRegions[0]).toMatchObject({ document: { allPages: false }, regions: [expect.objectContaining({ applyToAll: false })] });
     api.mappings.push({ browser: 'chrome', resolution: '1366', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 'web-1', baselineScreenshotId: null, regions: [] });
     api.setJson(screenshot().artefacts.current!, {});
-    const web = await registry.call('smartui_add_region', { ...target, screenshot_id: 'web-1', region_type: 'ignore', x: 1, y: 1, width: 5, height: 5, all_pages: true });
+    const web = await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'web-1', region_type: 'ignore', x: 1, y: 1, width: 5, height: 5, all_pages: true });
     expect(text(web)).toContain('all_pages applies to PDF pages only');
   });
 
   it('approves every open page of one document and nothing else', async () => {
     const { registry, api } = withPdf();
-    const result = await registry.call('smartui_approve_screenshots', { ...target, document: 'statement.pdf' });
+    const result = await registry.call('smartui_set_screenshot_status', { decision: 'approve', ...target, document: 'statement.pdf' });
     expect(api.updates[0]?.screenshotIds).toEqual(['page-1', 'page-2']);
     expect(data(result).changed).toHaveLength(2);
-    expect((await registry.call('smartui_approve_screenshots', { ...target, document: 'other.pdf' })).isError).toBe(true);
+    expect((await registry.call('smartui_set_screenshot_status', { decision: 'approve', ...target, document: 'other.pdf' })).isError).toBe(true);
   });
 });
 
