@@ -1,5 +1,5 @@
 import { API_PATH } from '../constants/index.js';
-import { ApiError, ErrorCode, NotFoundError } from '../errors.js';
+import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
 import type { Build, BuildScreenshots, Project, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
@@ -104,13 +104,13 @@ export class DesSmartUIApi implements SmartUIApi {
 
   // DES's latestBuild=true means most recently updated and drops the number and date; the list is newest-created first.
   async getLatestBuild(projectId: string): Promise<Build | null> {
-    const raw = await this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } });
+    const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } }));
     const first = parse(buildListDto, raw, API_PATH.BUILDS).data?.[0];
     return first ? toBuild(first) : null;
   }
 
   async getBuild(projectId: string, buildId: string): Promise<Build | null> {
-    const raw = await this.http.json('GET', API_PATH.BUILDS, { query: { projectId, buildId } });
+    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, buildId } }));
     const builds = parse(buildListDto, raw, API_PATH.BUILDS).data ?? [];
     // DES finds a build by id alone, so the project is checked here.
     const match = builds.find((b) => b.buildId === buildId && (!b.projectId || b.projectId === projectId));
@@ -118,12 +118,42 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   async getBuildScreenshots(projectId: string, buildId: string): Promise<BuildScreenshots> {
-    const raw = await this.http.json('GET', API_PATH.SCREENSHOTS, { query: { project_id: projectId, build_id: buildId } });
+    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.SCREENSHOTS, { query: { project_id: projectId, build_id: buildId } }));
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
     return {
       build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '' },
       screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null)),
     };
+  }
+
+  // SmartUI answers a wrong project or build id with a bare 400 or 404. The caller is an agent that has to fix its
+  // own call, so the answer says which id is wrong and, when a project name was sent as the id, what the id is.
+  private async explained<T>(projectId: string, buildId: string | null, call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      const unknownId = error instanceof ApiError && (error.status === 404 || (error.status === 400 && /not found|unable to find/i.test(error.message)));
+      if (!unknownId) throw error;
+      throw (await this.whichIdIsWrong(projectId, buildId)) ?? error;
+    }
+  }
+
+  private async whichIdIsWrong(projectId: string, buildId: string | null): Promise<AppError | null> {
+    try {
+      const named = (await this.listProjects(projectId)).find((project) => project.name === projectId);
+      if (named) return new InvalidInputError(`"${projectId}" is a project name, not a project_id.`, `Call again with project_id "${named.id}".`);
+      await this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } });
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
+        return new NotFoundError(`Project "${projectId}" was not found.`, 'Find the project_id with smartui_list_projects.');
+      }
+      return null;
+    }
+    if (buildId === null) return null;
+    return new NotFoundError(
+      `Build "${buildId}" was not found in this project.`,
+      'Call smartui_get_build without build_id for the latest build and use the build_id it returns. Ids are read from tool results, never guessed.',
+    );
   }
 
   async getArtefact(key: string): Promise<Buffer | null> {

@@ -80,4 +80,42 @@ describe('DesSmartUIApi', () => {
     );
     await expect(api.getArtefact('org-1/p/b/diffs/x.json')).resolves.toBeNull();
   });
+
+  describe('a wrong project or build id', () => {
+    const notFound = (message: string, status: number) => new Response(JSON.stringify({ message }), { status });
+    const projects = (...names: string[]) => (url: URL) =>
+      url.pathname === '/des-smartui/3.0/project' ? json({ data: names.map((name) => ({ projectId: `id-of-${name}`, name })) }) : undefined;
+
+    it('says a project name was sent as the id, and gives the id', async () => {
+      const { api } = apiWith(projects('shop-web', 'shop-web-old'), () => notFound('Unable to find project info', 404));
+      await expect(api.getLatestBuild('shop-web')).rejects.toMatchObject({
+        code: 'invalid_input',
+        message: '"shop-web" is a project name, not a project_id.',
+        hint: 'Call again with project_id "id-of-shop-web".',
+      });
+    });
+
+    it('says the build is unknown when the project exists', async () => {
+      const { api } = apiWith(
+        projects(),
+        (url) => (url.pathname === '/smartui/2.0/build/screenshots' ? notFound('Unable to find smartui build associated with project :shop-web', 400) : undefined),
+        (url) => (url.pathname === '/des-smartui/3.0/build' ? json({ data: [{ buildId: 'b1' }] }) : undefined),
+      );
+      await expect(api.getBuildScreenshots('p1', 'placeholder')).rejects.toMatchObject({
+        code: 'not_found',
+        message: 'Build "placeholder" was not found in this project.',
+        hint: expect.stringContaining('smartui_get_build without build_id'),
+      });
+    });
+
+    it('says the project is unknown when it is neither an id nor a name', async () => {
+      const { api } = apiWith(projects('other'), () => notFound('smartui project not found for specified input', 400));
+      await expect(api.getBuildScreenshots('nope', 'b1')).rejects.toMatchObject({ code: 'not_found', message: 'Project "nope" was not found.' });
+    });
+
+    it('leaves other failures as they are', async () => {
+      const { api } = apiWith(() => notFound('offset must be a number', 400));
+      await expect(api.getBuildScreenshots('p1', 'b1')).rejects.toMatchObject({ code: 'upstream', message: expect.stringContaining('offset must be a number') });
+    });
+  });
 });
