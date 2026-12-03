@@ -184,6 +184,20 @@ describe('ignore regions', () => {
     expect(text(second)).toContain('more than half of the screenshot would stop being compared');
   });
 
+  it('tells the person how little of the screenshot a select region leaves compared', async () => {
+    const ctx = testContext({ writes: 'confirm' });
+    const source = withShot();
+    ctx.api.builds.set(BUILD_ID, source.api.builds.get(BUILD_ID)!);
+    ctx.api.screenshots = source.api.screenshots;
+    ctx.api.mappings = source.api.mappings;
+    ctx.api.setJson(source.api.screenshots.screenshots[0]!.artefacts.current!, {});
+    const asked: string[] = [];
+    await ctx.registry.call('smartui_edit_region', add({ region_type: 'select', x: 5, y: 5, width: 5, height: 5 }), { confirm: async (action) => (asked.push(action), 'declined') });
+    expect(asked[0]).toContain('That leaves under 1% of the screenshot compared; changes anywhere else are no longer flagged.');
+    await ctx.registry.call('smartui_edit_region', add({ region_type: 'ignore', x: 5, y: 5, width: 50, height: 50 }), { confirm: async (action) => (asked.push(action), 'declined') });
+    expect(asked[1]).not.toContain('That leaves');
+  });
+
   it('cannot be a speck', async () => {
     const result = await withShot().registry.call('smartui_edit_region', add({ region_type: 'select', x: 5, y: 5, width: 1, height: 1 }));
     expect(text(result)).toContain('smaller than 16 square pixels');

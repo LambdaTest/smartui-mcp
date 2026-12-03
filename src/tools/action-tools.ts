@@ -231,7 +231,8 @@ export const editRegion = defineTool({
       const target = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
       const reach = input.all_pages ? ' It is saved on every page of the document.' : input.element_id ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.' : '';
       const effect = type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
-      return `Add ${type === 'ignore' ? 'an ignore' : 'a select'} region to ${where}, ${target}. ${effect}${reach}`;
+      const share = type === 'select' ? await comparedShare(input, context) : '';
+      return `Add ${type === 'ignore' ? 'an ignore' : 'a select'} region to ${where}, ${target}. ${effect}${share}${reach}`;
     },
   },
   async run(input, { actions }) {
@@ -261,6 +262,19 @@ export const editRegion = defineTool({
     };
   },
 });
+
+// A select region turns off comparison everywhere else, so the person agreeing to it is told how much that is.
+async function comparedShare(input: RegionInput & { project_id: string; build_id: string; screenshot_id: string }, { evidence, actions }: ToolContext): Promise<string> {
+  const at = { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id };
+  const { screenshot, mapping } = await actions.regions(at);
+  const image = await evidence.imageSize(screenshot);
+  const box = input.element_id ? (await evidence.currentElements(screenshot))?.find((e) => e.elementId === input.element_id)?.box : { width: input.width ?? 0, height: input.height ?? 0 };
+  if (!image || !box) return '';
+  const selected = mapping.regions.filter((r) => r.type === 'select').reduce((sum, r) => sum + r.rect.width * r.rect.height, box.width * box.height);
+  const percent = Math.min(100, (100 * selected) / (image.width * image.height));
+  if (percent < 1) return ' That leaves under 1% of the screenshot compared; changes anywhere else are no longer flagged.';
+  return ` That leaves about ${Math.round(percent)}% of the screenshot compared; changes in the other ${100 - Math.round(percent)}% are no longer flagged.`;
+}
 
 interface RegionInput {
   region_type?: RegionType | undefined;
