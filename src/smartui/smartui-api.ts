@@ -1,9 +1,9 @@
 import { API_PATH, REUSE } from '../constants/index.js';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
-import type { Build, BuildScreenshots, Project, ScreenshotStatus } from '../domain/types.js';
+import type { Box, Build, BuildScreenshots, Project, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
-import { aiDiffDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
+import { aiDiffDto, aiSummaryDto, aiSummaryStatusDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
@@ -23,6 +23,10 @@ export interface SmartUIApi {
   saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport>;
   updateScreenshots(request: ScreenshotUpdate): Promise<string>;
   getAIDiff(request: AIDiffRequest): Promise<AIDiffResult>;
+  // Whether a build has an AI summary and what its making is doing. Starts nothing and spends nothing.
+  getAISummaryStatus(projectId: string, buildId: string): Promise<AISummaryStatus>;
+  // The AI summary of a build. With generate, SmartUI starts making one when none is stored, which spends credits.
+  getAISummary(projectId: string, buildId: string, generate: boolean): Promise<AISummaryResult>;
   createProject(request: CreateProjectRequest): Promise<CreatedProject>;
   // The result of the comparison that decides a screenshot's status, or that it is still running.
   getComparison(request: ComparisonRequest): Promise<ComparisonState>;
@@ -86,6 +90,47 @@ export interface AIDiffRequest {
 }
 
 export type AIDiffResult = { state: 'ready'; diff: AIDiff } | { state: 'processing' } | { state: 'none' };
+
+export interface AISummaryStatus {
+  // SmartUI's own word: generated, regenerated, partial-generated, inprogress, not-generated, failed,
+  // insufficient-credits, credit-limit-reached, or empty when the build was never analysed.
+  status: string;
+  reason: string | null;
+  stored: boolean;
+  pendingScreenshots: number;
+  screenshots: number | null;
+  changes: number | null;
+  likelyBugs: number | null;
+  changesByCategory: Record<string, number>;
+}
+
+export interface AISummaryChange {
+  groupId: string;
+  title: string;
+  description: string;
+  changeType: string;
+  elementType: string;
+  likelyBug: boolean;
+  bugSignals: string[];
+  // approved or rejected as a group in the dashboard; empty when undecided
+  action: string;
+  screenshotCount: number;
+  screenshots: { id: string; name: string; browser: string | null; viewport: string | null; boxes: Box[] }[];
+}
+
+export interface AISummary {
+  text: string;
+  riskScore: number | null;
+  riskBand: string | null;
+  classifiedScreenshots: number | null;
+  likelyBugScreenshots: number | null;
+  totalScreenshots: number | null;
+  hiddenChanges: number | null;
+  creditsUsed: number | null;
+  categories: Record<string, AISummaryChange[]>;
+}
+
+export type AISummaryResult = { state: 'ready'; summary: AISummary } | { state: 'processing' };
 
 export interface CreateProjectRequest {
   name: string;
@@ -389,6 +434,76 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   // The response echoes the creator's access key and the project token; neither is mapped.
+  async getAISummaryStatus(projectId: string, buildId: string): Promise<AISummaryStatus> {
+    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.AI_SUMMARY, { query: { projectId, buildId, metadata: true } }));
+    const dto = parse(aiSummaryStatusDto, raw, API_PATH.AI_SUMMARY);
+    return {
+      status: dto.currentStatus ?? '',
+      reason: dto.reason || null,
+      stored: dto.isSummaryPresent === true,
+      pendingScreenshots: dto.pendingScreenshots ?? 0,
+      screenshots: dto.screenshotCount ?? null,
+      changes: dto.totalChanges ?? null,
+      likelyBugs: dto.totalBugs ?? null,
+      changesByCategory: dto.classificationCount ?? {},
+    };
+  }
+
+  async getAISummary(projectId: string, buildId: string, generate: boolean): Promise<AISummaryResult> {
+    let raw: unknown;
+    try {
+      raw = await this.explained(projectId, buildId, () =>
+        this.http.json('GET', API_PATH.AI_SUMMARY, { write: generate, query: { projectId, buildId, summary: true, ...(generate ? { generate: true } : {}) } }),
+      );
+    } catch (error) {
+      // SmartUI words these for the person: out of credits, at the credit limit, or Visual AI not enabled.
+      if (error instanceof ApiError && error.status === 400) {
+        const said = /failed with status 400: (.*)$/s.exec(error.message)?.[1]?.trim();
+        throw new AppError(ErrorCode.InvalidInput, said ? `SmartUI could not make the AI summary: ${said}` : error.message, { cause: error });
+      }
+      throw error;
+    }
+    const dto = parse(aiSummaryDto, raw, API_PATH.AI_SUMMARY);
+    if (dto.status === 'processing' || dto.status === 'queued') return { state: 'processing' };
+    const categories: AISummary['categories'] = {};
+    for (const [category, group] of Object.entries(dto.categories ?? {})) {
+      const items = group.items ?? [];
+      if (items.length === 0) continue;
+      categories[category] = items.map((item) => ({
+        groupId: item.groupId ?? '',
+        title: item.title ?? '',
+        description: item.description ?? '',
+        changeType: item.changeType ?? '',
+        elementType: item.elementType ?? '',
+        likelyBug: item.likelyBug === true,
+        bugSignals: [...new Set([...(item.bugSignals ?? []), ...(item.likelyBugs ?? []).flatMap((bug) => bug.bugSignals ?? [])])],
+        action: item.action ?? '',
+        screenshotCount: item.screenshotCount ?? item.screenshots?.length ?? 0,
+        screenshots: (item.screenshots ?? []).map((shot) => ({
+          id: shot.screenshotId ?? '',
+          name: shot.screenshotName ?? '',
+          browser: shot.browser || shot.deviceName || null,
+          viewport: shot.resolution || null,
+          boxes: shot.boxes ?? [],
+        })),
+      }));
+    }
+    return {
+      state: 'ready',
+      summary: {
+        text: dto.summary ?? '',
+        riskScore: dto.riskScore ?? null,
+        riskBand: dto.riskBand || null,
+        classifiedScreenshots: dto.classifiedScreenshots ?? null,
+        likelyBugScreenshots: dto.likelyBugScreenshots ?? null,
+        totalScreenshots: dto.totalScreenshots ?? null,
+        hiddenChanges: dto.hiddenChanges ?? null,
+        creditsUsed: dto.totalCreditsUsed ?? null,
+        categories,
+      },
+    };
+  }
+
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {
     this.projectLists.clear();
     const raw = await this.http.json('POST', API_PATH.CREATE_PROJECT, {

@@ -112,7 +112,7 @@ export class HttpClient {
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     };
     // Only reads are retried; a repeated write could apply twice.
-    const attempts = method === 'GET' ? this.attempts : 1;
+    const attempts = method === 'GET' && options.write !== true ? this.attempts : 1;
 
     for (let attempt = 1; ; attempt++) {
       stopIfCancelled();

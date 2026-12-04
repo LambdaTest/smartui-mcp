@@ -43,7 +43,7 @@ Each page change carries a label.
 ## Change something
 - \`smartui_set_screenshot_status\`: approve, reject, or approve and move to the baseline.
 - \`smartui_propose_regions\` then \`smartui_edit_region\`: stop a change from being flagged again.
-- \`smartui_run_ai_diff\` can spend AI credits; \`smartui_get_ai_diff\` reads a stored result for free.
+- \`smartui_run_ai_diff\` can spend AI credits; \`smartui_get_ai_diff\` reads a stored result for free. Both work on one screenshot, or on the whole build when \`screenshot_id\` is left out: the AI summary of the build, with a risk score and the changes grouped by category. It is a first look written by a model, not a verdict.
 
 By default every change is confirmed by the user first. The \`SMARTUI_MCP_WRITES\` setting in the MCP client config chooses \`confirm\`, \`auto\` or \`off\`.
 

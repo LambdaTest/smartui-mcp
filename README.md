@@ -103,12 +103,12 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the actions it proposes |
 | `smartui_get_screenshot_regions` | The ignore and select regions saved on a screenshot |
 | `smartui_propose_regions` | Regions that would stop a change from being flagged again, with selectors and how to apply each |
-| `smartui_get_ai_diff` | The stored Visual AI description of a screenshot's changes; spends nothing |
+| `smartui_get_ai_diff` | The stored Visual AI description of a screenshot's changes, or without `screenshot_id` the AI summary of the whole build (overview, risk score, changes grouped by category); spends nothing |
 | `smartui_get_setup_guide` | Steps to add SmartUI to a project, for Playwright, Selenium, Cypress, Puppeteer, WebdriverIO or a plain list of URLs |
 | `smartui_clean_local_files` | Deletes local crops, finished reviews and the download cache, or the saved review of one build |
 | `smartui_set_screenshot_status` | Approve, reject, or approve and move screenshots to the baseline |
 | `smartui_edit_region` | Add or remove an ignore or select region on a screenshot |
-| `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes; can spend AI credits |
+| `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes, or without `screenshot_id` to generate the AI summary of the build; can spend AI credits |
 | `smartui_create_project` | Creates a SmartUI project |
 
 The server also offers two resources, `smartui://guide` and `smartui://dom-fields`, for clients that attach reference text.

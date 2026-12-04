@@ -115,6 +115,62 @@ export const aiDiffDto = z.object({
     .nullish(),
 });
 
+// What the summary of a build is doing, read without starting or spending anything.
+export const aiSummaryStatusDto = z.object({
+  currentStatus: str,
+  reason: str,
+  isSummaryPresent: bool,
+  screenshotCount: num,
+  totalChanges: num,
+  totalBugs: num,
+  pendingScreenshots: num,
+  classificationCount: z.record(z.string(), z.number()).nullish(),
+});
+
+const summaryBox = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
+
+// One shape for a finished summary and for "still being made" (status and message only).
+export const aiSummaryDto = z.object({
+  status: str,
+  message: str,
+  summary: str,
+  riskScore: num,
+  riskBand: str,
+  classifiedScreenshots: num,
+  likelyBugScreenshots: num,
+  totalScreenshots: num,
+  groupedScreenshots: num,
+  hiddenChanges: num,
+  totalCreditsUsed: num,
+  categories: z
+    .record(
+      z.string(),
+      z.object({
+        count: num,
+        items: z
+          .array(
+            z.object({
+              groupId: str,
+              title: str,
+              description: str,
+              changeType: str,
+              elementType: str,
+              screenshotCount: num,
+              likelyBug: bool,
+              bugSignals: z.array(z.string()).nullish(),
+              likelyBugs: z.array(z.object({ title: str, bugSignals: z.array(z.string()).nullish() })).nullish(),
+              action: str,
+              screenshots: z
+                .array(z.object({ screenshotId: str, screenshotName: str, browser: str, resolution: str, deviceName: str, boxes: z.array(summaryBox).nullish() }))
+                .nullish(),
+            }),
+          )
+          .nullish(),
+      }),
+    )
+    .nullish(),
+});
+
 export const savedRegionsDto = z
   .object({ anchorSummary: z.object({ applied: z.number(), total: z.number(), message: str }).nullish() })
   .nullish();

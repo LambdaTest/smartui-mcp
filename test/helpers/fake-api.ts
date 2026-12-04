@@ -4,6 +4,8 @@ import type { Build, BuildScreenshots, Project, Screenshot } from '../../src/dom
 import type {
   AIDiffRequest,
   AIDiffResult,
+  AISummaryResult,
+  AISummaryStatus,
   ComparisonRequest,
   ComparisonState,
   CreatedProject,
@@ -90,6 +92,23 @@ export class FakeSmartUIApi implements SmartUIApi {
   async getAIDiff(request: AIDiffRequest): Promise<AIDiffResult> {
     this.aiDiffRequests.push(request);
     return this.aiDiffResults.shift() ?? { state: 'none' };
+  }
+
+  // Answers for getAISummaryStatus, oldest first; the last one repeats.
+  aiSummaryStatuses: AISummaryStatus[] = [];
+  aiSummary: AISummaryResult = { state: 'processing' };
+  readonly aiSummaryRequests: { generate: boolean }[] = [];
+  aiSummaryStatusReads = 0;
+
+  async getAISummaryStatus(): Promise<AISummaryStatus> {
+    this.aiSummaryStatusReads += 1;
+    const next = this.aiSummaryStatuses.length > 1 ? this.aiSummaryStatuses.shift()! : this.aiSummaryStatuses[0];
+    return next ?? { status: '', reason: null, stored: false, pendingScreenshots: 0, screenshots: null, changes: null, likelyBugs: null, changesByCategory: {} };
+  }
+
+  async getAISummary(_projectId: string, _buildId: string, generate: boolean): Promise<AISummaryResult> {
+    this.aiSummaryRequests.push({ generate });
+    return generate ? { state: 'processing' } : this.aiSummary;
   }
 
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {

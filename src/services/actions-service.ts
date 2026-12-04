@@ -4,7 +4,7 @@ import { newRegionRecord, toRegion, type AIDiff, type Region, type RegionType, t
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
-import { requireFound, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
+import { requireFound, type AISummary, type AISummaryStatus, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
 import type { EvidenceService, ScreenshotRef } from './evidence-service.js';
 
 export interface StatusTargets {
@@ -39,6 +39,15 @@ export interface StatusChangeResult {
 // Many MCP clients give up on a call after 60 seconds, and a call that is given up on is lost even if it finishes.
 // So nothing waits longer than this for SmartUI to finish something; it reports "still running" instead.
 const WAIT = { AI_DIFF_MS: 40_000, COMPARISON_MS: 40_000 } as const;
+
+const AI_SUMMARY_RUNNING = 'inprogress';
+
+export interface AIBuildSummaryResult {
+  build: Build;
+  state: 'ready' | 'processing' | 'none';
+  status: AISummaryStatus;
+  summary: AISummary | null;
+}
 
 // A build is changed in requests of this many screenshots, up to this many in one call.
 const STATUS_BATCH = 100;
@@ -349,15 +358,48 @@ export class ActionsService {
       currentScreenshotUrl: screenshot.currentUrl,
     };
     let result = await this.deps.api.getAIDiff({ ...request, compute });
-    const deadline = Date.now() + (this.deps.aiDiffWaitMs ?? WAIT.AI_DIFF_MS);
+    // Counted in time slept and never past the budget: a client gives up on a call after about a minute.
+    const budget = this.deps.aiDiffWaitMs ?? WAIT.AI_DIFF_MS;
     let pause = this.deps.aiDiffPollMs ?? 5_000;
-    while (compute && result.state === 'processing' && Date.now() < deadline) {
-      await this.sleep(pause);
+    for (let waited = 0; compute && result.state === 'processing' && waited < budget; ) {
+      const nap = Math.min(pause, budget - waited);
+      await this.sleep(nap);
+      waited += nap;
       stopIfCancelled();
       pause = Math.min(Math.round(pause * 1.5), 15_000);
       result = await this.deps.api.getAIDiff({ ...request, compute: false });
     }
     return { screenshot, state: result.state, diff: result.state === 'ready' ? result.diff : null };
+  }
+
+  // The AI summary of a whole build. Reading never starts one: SmartUI makes a missing summary when simply asked
+  // for it, which spends credits, so it is only asked once the status says one is stored.
+  async aiBuildSummary(projectId: string, buildId: string, generate: boolean): Promise<AIBuildSummaryResult> {
+    const build = requireFound(await this.deps.api.getBuild(projectId, buildId), `Build ${buildId} was not found in project ${projectId}.`);
+    let status = await this.deps.api.getAISummaryStatus(projectId, buildId);
+    const usable = (s: AISummaryStatus) => s.stored && s.status !== AI_SUMMARY_RUNNING;
+    if (generate && !usable(status) && status.status !== AI_SUMMARY_RUNNING) {
+      const started = await this.deps.api.getAISummary(projectId, buildId, true);
+      // SmartUI answers with the summary at once when there was nothing to analyse.
+      if (started.state === 'ready') return { build, state: 'ready', status: await this.deps.api.getAISummaryStatus(projectId, buildId), summary: started.summary };
+      status = { ...status, status: AI_SUMMARY_RUNNING };
+    }
+    if (generate) {
+      const budget = this.deps.aiDiffWaitMs ?? WAIT.AI_DIFF_MS;
+      let pause = this.deps.aiDiffPollMs ?? 5_000;
+      for (let waited = 0; status.status === AI_SUMMARY_RUNNING && waited < budget; ) {
+        const nap = Math.min(pause, budget - waited);
+        await this.sleep(nap);
+        waited += nap;
+        stopIfCancelled();
+        pause = Math.min(Math.round(pause * 1.5), 15_000);
+        status = await this.deps.api.getAISummaryStatus(projectId, buildId);
+      }
+    }
+    if (status.status === AI_SUMMARY_RUNNING) return { build, state: 'processing', status, summary: null };
+    if (!usable(status)) return { build, state: 'none', status, summary: null };
+    const result = await this.deps.api.getAISummary(projectId, buildId, false);
+    return result.state === 'ready' ? { build, state: 'ready', status, summary: result.summary } : { build, state: 'processing', status, summary: null };
   }
 
   private async mappingFor(ref: ScreenshotRef, screenshot: Screenshot): Promise<ScreenshotMapping> {
