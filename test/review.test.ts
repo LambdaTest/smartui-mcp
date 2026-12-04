@@ -85,7 +85,7 @@ describe('planGroups', () => {
 function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}): ReviewFile {
   return {
     version: 1, projectId: 'p', buildId: 'b', buildName: 'B', scope: { screenshotName: null, variant: null },
-    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0, truncatedScreenshotIds: [],
+    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0,
   };
 }
 

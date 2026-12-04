@@ -37,7 +37,7 @@ describe('confirm mode, with a client that can ask the user', () => {
     const ctx = setup('confirm');
     const asked: string[] = [];
     const declined = await ctx.registry.call('smartui_set_screenshot_status', { decision: 'approve', ...approve }, { confirm: async (action) => (asked.push(action), 'declined') });
-    expect(asked[0]).toBe('Approve 1 screenshot(s) in build "release-42" (the screenshots named): "Account" (chrome 1366). Their changes are accepted.');
+    expect(asked[0]).toBe('Approve 1 screenshot(s) (the screenshots named). Their changes are accepted. Build: "release-42". Screenshots: "Account" (chrome 1366).');
     expect(declined.isError).toBe(true);
     expect(data(declined).error).toMatchObject({ code: 'not_confirmed', hint: expect.stringContaining('SMARTUI_MCP_WRITES') });
     expect(ctx.api.updates).toEqual([]);

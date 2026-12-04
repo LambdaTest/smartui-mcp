@@ -1,6 +1,7 @@
 import { z } from 'zod/v4';
 import { REGION_ID_PATTERN, REGION_TYPES, type Region, type RegionType } from '../domain/regions.js';
 import { InvalidInputError } from '../errors.js';
+import { cleanString } from '../mcp/results.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
 import type { ActionsService, Decision, ScreenshotAfter, StatusChangeResult } from '../services/actions-service.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
@@ -33,6 +34,9 @@ function presentStatusChange(result: StatusChangeResult) {
     changed: result.changed.map(presentScreenshot),
     unchanged: result.unchanged.map(presentScreenshot),
     not_found: result.notFound,
+    ...(result.alreadyDone.length ? { already_in_that_status: result.alreadyDone.map(presentScreenshot) } : {}),
+    ...(result.decidedOtherwise.length ? { left_as_decided: result.decidedOtherwise.map(presentScreenshot) } : {}),
+    ...(result.incomplete ? { incomplete: result.incomplete } : {}),
   };
 }
 
@@ -40,11 +44,23 @@ function statusSummary(verb: string, result: StatusChangeResult): string {
   const parts = [`${verb} ${result.changed.length} screenshot(s).`];
   if (result.unchanged.length) parts.push(`${result.unchanged.length} did not change; check their status.`);
   if (result.notFound.length) parts.push(`${result.notFound.length} id(s) are not in this build.`);
+  if (result.alreadyDone.length) parts.push(`${result.alreadyDone.length} were already in that status.`);
+  if (result.decidedOtherwise.length) parts.push(`${result.decidedOtherwise.length} already had another decision and were left as they are; pass include_decided: true to change them.`);
+  if (result.incomplete) parts.push(`Do not repeat this call as it is. ${result.incomplete}`);
   return parts.join(' ');
 }
 
 const MAX_NAMED = 6;
-const named = (screenshot: Screenshot) => `"${screenshot.name}" (${variantLabel(screenshot)})`;
+const MAX_NAME_CHARS = 60;
+
+// A name inside a question the user reads. Names come from whoever ran the build, so one cannot be allowed to
+// look like part of the question: it is kept on one line, cut short, and cannot close its own quotes.
+function quoted(name: string): string {
+  const flat = cleanString(name).replace(/\s+/g, ' ').replace(/"/g, "'").trim();
+  return `"${flat.length > MAX_NAME_CHARS ? `${flat.slice(0, MAX_NAME_CHARS)}…` : flat}"`;
+}
+
+const named = (screenshot: Screenshot) => `${quoted(screenshot.name)} (${variantLabel(screenshot)})`;
 
 function listed(screenshots: readonly Screenshot[]): string {
   const more = screenshots.length > MAX_NAMED ? ` and ${screenshots.length - MAX_NAMED} more` : '';
@@ -75,7 +91,9 @@ export const setScreenshotStatus = defineTool({
     'Decide screenshots of a build. decision approve accepts their changes; reject marks them as bugs; approve_and_move ' +
     'approves them and copies them into the baseline build, replacing the baseline images, so later builds compare ' +
     'against them. Give screenshot_ids, document for every open page of one PDF, or whole_build: true for every ' +
-    'screenshot still waiting for a decision. The new status is read back, and ids that did not change are reported.',
+    'screenshot still waiting for a decision. A named screenshot that already has another decision is left alone ' +
+    'unless include_decided is true. Refused while the build is still running. The new status is read back, and ' +
+    'ids that did not change are reported.',
   input: z
     .object({
       project_id: projectId,
@@ -84,33 +102,47 @@ export const setScreenshotStatus = defineTool({
       screenshot_ids: screenshotIds,
       document: documentName,
       whole_build: wholeBuild,
+      include_decided: z
+        .boolean()
+        .optional()
+        .describe('With screenshot_ids: true to also change screenshots that already have another decision, such as rejected to approved. They are left alone otherwise'),
     })
     .strict(),
   // Labelled by its strongest effect: approve_and_move replaces baseline images.
   hints: { readOnly: false, destructive: true, idempotent: true, openWorld: false },
   write: {
+    // The question leads with what will happen and how many, in this package's words; names follow, quoted.
     async describe(input, { actions }) {
-      const { build, screenshots, notFound } = await actions.statusTargets(input.project_id, input.build_id, {
-        screenshotIds: input.screenshot_ids,
-        wholeBuild: input.whole_build,
-        document: input.document,
-      });
-      const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of "${input.document}"` : 'the screenshots named';
-      const unknown = notFound.length ? ` ${notFound.length} id(s) are not in this build and are skipped.` : '';
-      const { verb: action, effect } = STATUS_ACTION[DECISION[input.decision].decision];
-      return `${action} ${screenshots.length} screenshot(s) in build "${build.name || build.id}" (${scope}): ${listed(screenshots) || 'none'}. ${effect}${unknown}`;
+      const { decision } = DECISION[input.decision];
+      const plan = await actions.statusTargets(input.project_id, input.build_id, decision, targetsOf(input));
+      const { verb: action, effect } = STATUS_ACTION[decision];
+      const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of ${quoted(input.document)}` : 'the screenshots named';
+      const flipped = plan.screenshots.filter((s) => s.status === 'approved' || s.status === 'rejected' || s.status === 'moved');
+      const notes = [
+        flipped.length ? `${flipped.length} of them already had another decision, which this changes.` : '',
+        plan.decidedOtherwise.length ? `${plan.decidedOtherwise.length} named screenshot(s) already have another decision and are left as they are.` : '',
+        plan.alreadyDone.length ? `${plan.alreadyDone.length} are already in that status.` : '',
+        plan.notFound.length ? `${plan.notFound.length} id(s) are not in this build and are skipped.` : '',
+      ].filter(Boolean);
+      return {
+        action: `${action} ${plan.screenshots.length} screenshot(s) (${scope}). ${effect} ${notes.join(' ')}${notes.length ? ' ' : ''}Build: ${quoted(plan.build.name || plan.build.id)}. Screenshots: ${listed(plan.screenshots) || 'none'}.`,
+        plan: { screenshotIds: plan.screenshots.map((s) => s.id) },
+        bulk: Boolean(input.whole_build || input.document),
+      };
     },
   },
-  async run(input, { actions }) {
+  async run(input, { actions }, plan) {
     const { decision, done } = DECISION[input.decision];
-    const result = await actions.changeStatus(input.project_id, input.build_id, decision, {
-      screenshotIds: input.screenshot_ids,
-      wholeBuild: input.whole_build,
-      document: input.document,
-    });
+    const confirmed = (plan as { screenshotIds?: string[] } | undefined)?.screenshotIds;
+    const result = await actions.changeStatus(input.project_id, input.build_id, decision, targetsOf(input), confirmed);
     return { summary: statusSummary(done, result), data: presentStatusChange(result) };
   },
 });
+
+function targetsOf(input: { screenshot_ids?: string[] | undefined; whole_build?: boolean | undefined; document?: string | undefined; include_decided?: boolean | undefined }) {
+  return { screenshotIds: input.screenshot_ids, wholeBuild: input.whole_build, document: input.document, includeDecided: input.include_decided };
+}
+
 
 const ref = { project_id: projectId, build_id: buildId, screenshot_id: screenshotId };
 
@@ -134,6 +166,9 @@ export const getScreenshotRegions = defineTool({
     };
   },
 });
+
+// A save that went through but whose result could not be read is not a failure to retry.
+const UNVERIFIED_SAVE = 'SmartUI accepted the change, but the result could not be read back. Do not repeat this call; read smartui_get_screenshot_regions to see what is saved.';
 
 function presentAfter(after: ScreenshotAfter) {
   return { status: after.status, mismatch_percentage: after.mismatchPercentage, comparison_settled: after.settled };
@@ -225,7 +260,12 @@ export const editRegion = defineTool({
   write: {
     async describe(input, context) {
       const where = await screenshotOf(input, context);
-      if (input.action === 'remove') return `Remove region ${requireRegionId(input)} from ${where}. What it covered is compared again.`;
+      if (input.action === 'remove') {
+        const regionId = requireRegionId(input);
+        const { everywhere } = await context.actions.reachOfRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, regionId);
+        const reach = everywhere ? ' It was saved for every browser, viewport or page of this screenshot, and is removed from all of them.' : '';
+        return `Remove region ${regionId} from ${where}.${reach} What it covered is compared again.`;
+      }
       const { type } = requireAddInput(input);
       const target = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
       const reach = input.all_pages ? ' It is saved on every page of the document.' : input.element_id ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.' : '';
@@ -240,8 +280,8 @@ export const editRegion = defineTool({
       const regionId = requireRegionId(input);
       const result = await actions.removeRegion(at, regionId);
       return {
-        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left. ${afterSentence(result.after)}`,
-        data: { regions: result.regions.map(presentRegion), screenshot_after: presentAfter(result.after) },
+        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left. ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
+        data: { regions: result.regions.map(presentRegion), screenshot_after: presentAfter(result.after), ...(result.verified ? {} : { saved_but_not_confirmed: true }) },
       };
     }
     const { type, target } = requireAddInput(input);
@@ -250,8 +290,9 @@ export const editRegion = defineTool({
     // An anchored region lands only where SmartUI finds the element again, so "every page" may mean fewer.
     const reach = result.appliedTo ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).` : '';
     return {
-      summary: `${result.screenshot.name}: added ${type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${afterSentence(result.after)}`,
+      summary: `${result.screenshot.name}: added ${type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
       data: {
+        ...(result.verified ? {} : { saved_but_not_confirmed: true }),
         added: presentRegion(result.added),
         anchored: result.anchored,
         ...(result.appliedTo ? { applied_to: result.appliedTo } : {}),
@@ -341,7 +382,8 @@ export const runAIDiff = defineTool({
   title: 'Run the AI diff of a screenshot',
   description:
     'Ask SmartUI Visual AI to describe a screenshot\'s changes. A stored result is returned as is; otherwise this spends ' +
-    'AI credits from the organisation, so try smartui_get_ai_diff first. Waits up to 90 seconds for the result.',
+    'AI credits from the organisation, so try smartui_get_ai_diff first. Waits up to 40 seconds for the result; if it is ' +
+    'still running then, it says so and smartui_get_ai_diff reads it later.',
   input: z.object(ref).strict(),
   hints: { readOnly: false, destructive: true, idempotent: false, openWorld: true },
   write: {

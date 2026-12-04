@@ -59,6 +59,16 @@ How you are asked depends on your client. Where the client can show a question f
 
 In a run with nobody to answer, `confirm` declines every change. Use `auto` there.
 
+What a change does and does not do, in every mode:
+
+- Only the screenshots named in the question are changed. Ones that arrive in the build afterwards are left alone.
+- A screenshot someone has already approved or rejected is left as it is, and the result says so. Pass `include_decided` to change it anyway; the question then says how many decisions it overturns.
+- A build that is still running cannot be approved, rejected or moved to the baseline.
+- One call changes at most 1,000 screenshots, sent in requests of 100. If a later request fails, the result says how far it got instead of failing as a whole.
+- In `confirm` mode on a client that cannot show a question, a change to a whole build or a whole document is refused. Name the screenshots instead.
+- A region that covers the same place as one already saved is refused, so a repeated call cannot stack duplicates.
+- A change that was sent but could not be read back is reported as sent and unconfirmed, never as a failure, so it is not sent twice.
+
 To switch, set the variable in the `env` block of the server in your MCP client config and restart the client:
 
 ```bash

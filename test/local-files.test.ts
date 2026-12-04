@@ -30,7 +30,7 @@ function review(buildId: string, screenshotId: string, judged: boolean): ReviewF
       },
     ],
     truncatedGroups: 0,
-    truncatedScreenshotIds: [],
+    truncatedScreenshotIds: [], unplannedScreenshots: 0,
   } as ReviewFile;
 }
 

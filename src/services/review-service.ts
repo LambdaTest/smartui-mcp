@@ -1,5 +1,6 @@
 import { REVIEW } from '../constants/index.js';
 import type { Screenshot } from '../domain/types.js';
+import { stopIfCancelled } from '../mcp/cancellation.js';
 import { NotFoundError } from '../errors.js';
 import type { ReviewFile, ReviewGroup } from '../review/model.js';
 import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
@@ -30,6 +31,7 @@ export interface ReviewServiceDeps {
   files?: Pick<LocalFilesService, 'removeCrops'>;
   now?: () => Date;
   maxGroups?: number;
+  maxScreenshots?: number;
 }
 
 const NEEDS_REVIEW = new Set(['changes_found', 'under_review', 'new']);
@@ -37,10 +39,12 @@ const NEEDS_REVIEW = new Set(['changes_found', 'under_review', 'new']);
 export class ReviewService {
   private readonly now: () => Date;
   private readonly maxGroups: number;
+  private readonly maxScreenshots: number;
 
   constructor(private readonly deps: ReviewServiceDeps) {
     this.now = deps.now ?? (() => new Date());
     this.maxGroups = deps.maxGroups ?? REVIEW.MAX_GROUPS;
+    this.maxScreenshots = deps.maxScreenshots ?? REVIEW.MAX_SCREENSHOTS;
   }
 
   async next(scope: ReviewScope, restart = false): Promise<ReviewProgress> {
@@ -103,11 +107,18 @@ export class ReviewService {
   }
 
   private async plan(scope: ReviewScope): Promise<ReviewFile> {
-    const { build, screenshots } = await this.deps.api.getBuildScreenshots(scope.projectId, scope.buildId);
+    const { build, screenshots } = await this.deps.api.getBuildScreenshots(scope.projectId, scope.buildId, undefined, { fresh: true });
     const inScope = screenshots.filter((s) => NEEDS_REVIEW.has(s.status) && matchesScope(s, scope));
+    // Each screenshot planned costs several requests, so a review takes a bounded number and names the rest.
+    const planned = inScope.slice(0, this.maxScreenshots);
+    const unplanned = inScope.slice(this.maxScreenshots);
     const inputs: ScreenshotPlanInput[] = [];
-    for (const screenshot of inScope) inputs.push(await this.planInput(screenshot));
-    const { groups, truncated, truncatedScreenshotIds } = planGroups(inputs, this.maxGroups);
+    for (const screenshot of planned) {
+      stopIfCancelled();
+      inputs.push(await this.planInput(screenshot));
+    }
+    const { groups, truncated, truncatedScreenshotIds: cut } = planGroups(inputs, this.maxGroups);
+    const truncatedScreenshotIds = [...new Set([...cut, ...unplanned.map((s) => s.id)])];
     const at = this.now().toISOString();
     return {
       version: 1,
@@ -121,6 +132,7 @@ export class ReviewService {
       groups,
       truncatedGroups: truncated,
       truncatedScreenshotIds,
+      unplannedScreenshots: unplanned.length,
     };
   }
 

@@ -16,6 +16,7 @@ export const HOW_TO_CHANGE_WRITES =
 interface Pending {
   fingerprint: string;
   expires: number;
+  plan: unknown;
 }
 
 // For clients that cannot show a question: the first call hands back an id for exactly that tool and input, and the
@@ -25,18 +26,19 @@ export class PendingConfirmations {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  issue(tool: string, input: unknown): string {
+  issue(tool: string, input: unknown, plan?: unknown): string {
     for (const [id, entry] of this.pending) if (entry.expires <= this.now()) this.pending.delete(id);
     const id = `confirm-${randomBytes(6).toString('hex')}`;
-    this.pending.set(id, { fingerprint: fingerprint(tool, input), expires: this.now() + CONFIRMATION_TTL_MS });
+    this.pending.set(id, { fingerprint: fingerprint(tool, input), expires: this.now() + CONFIRMATION_TTL_MS, plan });
     return id;
   }
 
-  redeem(id: string, tool: string, input: unknown): boolean {
+  // The plan that was shown when the id was issued, so the second call changes what the first one described.
+  redeem(id: string, tool: string, input: unknown): { plan: unknown } | null {
     const entry = this.pending.get(id);
-    if (!entry || entry.expires <= this.now() || entry.fingerprint !== fingerprint(tool, input)) return false;
+    if (!entry || entry.expires <= this.now() || entry.fingerprint !== fingerprint(tool, input)) return null;
     this.pending.delete(id);
-    return true;
+    return { plan: entry.plan };
   }
 }
 

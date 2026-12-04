@@ -2,7 +2,8 @@ import { z } from 'zod/v4';
 import type { WriteMode } from '../constants/index.js';
 import { AppError, ErrorCode, InvalidInputError } from '../errors.js';
 import { toInputJsonSchema, type JsonSchema } from './json-schema.js';
-import { errorResult, successResult, type ToolResult } from './results.js';
+import { cleanString, errorResult, successResult, type ToolResult } from './results.js';
+import { duringCall } from './cancellation.js';
 import type { ToolContext, ToolDefinition } from './tool.js';
 import { CONFIRMATION_TTL_MS, type Confirmer, HOW_TO_CHANGE_WRITES, PendingConfirmations } from './write-gate.js';
 
@@ -59,16 +60,70 @@ export class ToolRegistry {
     return this.writes === 'confirm' || (tool.write.local === true && this.writes === 'off');
   }
 
-  private async holdForConfirmation(tool: ToolDefinition, input: Record<string, unknown>, confirmation: string | undefined, confirm: Confirmer | undefined) {
-    const action = await tool.write!.describe(input as never, this.context);
-    return action === null ? null : hold(this.pending, tool, action, input, confirmation, confirm);
+  // Either the answer to give instead of running the tool, or the go-ahead with the plan the user agreed to.
+  private async holdForConfirmation(
+    tool: ToolDefinition,
+    input: Record<string, unknown>,
+    confirmation: string | undefined,
+    confirm: Confirmer | undefined,
+  ): Promise<{ result: ToolResult } | { plan: unknown }> {
+    // The second call of the two-call form runs what the first call described, not a fresh look-up.
+    if (!confirm && confirmation !== undefined) {
+      const redeemed = this.pending.redeem(confirmation, tool.name, input);
+      if (redeemed) return { plan: redeemed.plan };
+      return {
+        result: errorResult(
+          new AppError(ErrorCode.NotConfirmed, 'That confirmation_id is not valid for this exact input, was already used, or has expired. Nothing was changed.', {
+            hint: 'Call the tool without confirmation_id to get a new one.',
+          }),
+        ),
+      };
+    }
+    const described = await tool.write!.describe(input as never, this.context);
+    if (described === null) return { plan: undefined };
+    const { action: worded, plan, bulk } = typeof described === 'string' ? { action: described, plan: undefined, bulk: false } : described;
+    // What the user is asked is theirs to read: names in it come from the account, so they are cleaned like any result.
+    const action = cleanString(worded);
+    if (confirm) {
+      if ((await confirm(action)) === 'accepted') return { plan };
+      return {
+        result: errorResult(
+          new AppError(ErrorCode.NotConfirmed, `Not confirmed by the user, so nothing was changed. The action was: ${action}`, {
+            hint: `Do not call it again unless the user asks. In a run with nobody to answer, the question is declined. ${HOW_TO_CHANGE_WRITES}`,
+          }),
+        ),
+      };
+    }
+    // Without a question the user answers themselves, the agent could confirm its own request; that is accepted for
+    // changes to things it named, not for a change to everything in a build or document.
+    if (bulk) {
+      return {
+        result: errorResult(
+          new AppError(ErrorCode.NotConfirmed, `Nothing was changed. This client cannot show the user a confirmation, and a change to a whole build or document needs one. The action was: ${action}`, {
+            hint: `Name the screenshots with screenshot_ids instead. ${HOW_TO_CHANGE_WRITES}`,
+          }),
+        ),
+      };
+    }
+    return {
+      result: successResult({
+        summary: `Nothing was changed yet: this needs the user's confirmation. ${action}`,
+        data: {
+          status: 'confirmation_required',
+          action,
+          confirmation_id: this.pending.issue(tool.name, input, plan),
+          expires_in_seconds: CONFIRMATION_TTL_MS / 1000,
+          next: 'Show the user the action in your own message and wait for their answer. If they agree, call this tool again with the same input plus confirmation_id. If they do not, stop.',
+        },
+      }),
+    };
   }
 
   list(): ListedTool[] {
     return this.listing;
   }
 
-  async call(name: string, args: unknown, options: { inlineImages?: boolean; confirm?: Confirmer | undefined } = {}): Promise<ToolResult> {
+  async call(name: string, args: unknown, options: { inlineImages?: boolean; confirm?: Confirmer | undefined; signal?: AbortSignal | undefined } = {}): Promise<ToolResult> {
     const tool = this.tools.get(name);
     if (!tool && this.writeNames.has(name)) {
       return errorResult(new AppError(ErrorCode.WritesOff, 'This server is read-only, so nothing was changed.', { hint: HOW_TO_CHANGE_WRITES }));
@@ -82,11 +137,14 @@ export class ToolRegistry {
     this.context.files.tidy();
     try {
       const { confirmation_id: confirmation, ...input } = parsed.data as Record<string, unknown> & { confirmation_id?: string };
+      let plan: unknown;
       if (this.asksFirst(tool)) {
         const held = await this.holdForConfirmation(tool, input, confirmation, options.confirm);
-        if (held) return held;
+        if ('result' in held) return held.result;
+        plan = held.plan;
       }
-      return successResult(await tool.run(input, this.context), options.inlineImages ?? true, tool.ownText === true);
+      const output = await duringCall(options.signal, () => tool.run(input, this.context, plan));
+      return successResult(output, options.inlineImages ?? true, tool.ownText === true);
     } catch (error) {
       if (!(error instanceof AppError) || error.code === ErrorCode.Internal) {
         this.context.log.error('tool failed', { tool: name, error: error instanceof Error ? error.message : String(error) });
@@ -94,43 +152,6 @@ export class ToolRegistry {
       return errorResult(error);
     }
   }
-}
-
-// Returns what to answer instead of running the tool, or null once the user has confirmed.
-async function hold(
-  pending: PendingConfirmations,
-  tool: ToolDefinition,
-  action: string,
-  input: Record<string, unknown>,
-  confirmation: string | undefined,
-  confirm: Confirmer | undefined,
-): Promise<ToolResult | null> {
-  if (confirm) {
-    if ((await confirm(action)) === 'accepted') return null;
-    return errorResult(
-      new AppError(ErrorCode.NotConfirmed, `Not confirmed by the user, so nothing was changed. The action was: ${action}`, {
-        hint: `Do not call it again unless the user asks. In a run with nobody to answer, the question is declined. ${HOW_TO_CHANGE_WRITES}`,
-      }),
-    );
-  }
-  if (confirmation !== undefined) {
-    if (pending.redeem(confirmation, tool.name, input)) return null;
-    return errorResult(
-      new AppError(ErrorCode.NotConfirmed, 'That confirmation_id is not valid for this exact input, was already used, or has expired. Nothing was changed.', {
-        hint: 'Call the tool without confirmation_id to get a new one.',
-      }),
-    );
-  }
-  return successResult({
-    summary: `Nothing was changed yet: this needs the user's confirmation. ${action}`,
-    data: {
-      status: 'confirmation_required',
-      action,
-      confirmation_id: pending.issue(tool.name, input),
-      expires_in_seconds: CONFIRMATION_TTL_MS / 1000,
-      next: 'Show the user the action in your own message and wait for their answer. If they agree, call this tool again with the same input plus confirmation_id. If they do not, stop.',
-    },
-  });
 }
 
 function toListedTool(tool: ToolDefinition): ListedTool {

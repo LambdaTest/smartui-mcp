@@ -107,6 +107,9 @@ export function summarize(file: ReviewFile): ReviewSummary {
     // A screenshot with a change the limit cut has changes nobody judged, whatever its judged groups say.
     else if (verdicts.every((v) => v === 'expected' || v === 'dynamic') && !unjudged.has(screenshotId)) approve.push(screenshotId);
   }
+  if (file.unplannedScreenshots > 0) {
+    needsPerson.push({ groupId: '-', why: `${file.unplannedScreenshots} more open screenshot(s) were not looked at: one review plans a limited number. Review them by screenshot_name.` });
+  }
   const reviewed = file.groups.filter((g) => g.finding).length;
   const outcome: Outcome = reject.length > 0 ? 'fail' : needsPerson.length === 0 ? 'pass' : 'needs_person';
   return { outcome, reviewed, total: file.groups.length, approve, reject, regions, needsPerson };

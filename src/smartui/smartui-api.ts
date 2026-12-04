@@ -1,4 +1,4 @@
-import { API_PATH } from '../constants/index.js';
+import { API_PATH, REUSE } from '../constants/index.js';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
 import type { Build, BuildScreenshots, Project, ScreenshotStatus } from '../domain/types.js';
@@ -12,7 +12,9 @@ export interface SmartUIApi {
   getLatestBuild(projectId: string): Promise<Build | null>;
   getBuild(projectId: string, buildId: string): Promise<Build | null>;
   // screenshotName narrows the answer to that name's variants, which keeps the response small on a large build.
-  getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string): Promise<BuildScreenshots>;
+  // SmartUI reads every screenshot row of the build to answer this, so an answer is reused for a short while.
+  // fresh asks again: for anything that shows or acts on a status, which can change at any moment.
+  getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options?: { fresh?: boolean }): Promise<BuildScreenshots>;
   // Builds of a project, newest created first.
   listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]>;
   // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
@@ -98,11 +100,25 @@ export interface CreatedProject {
 }
 
 export class DesSmartUIApi implements SmartUIApi {
-  constructor(private readonly http: HttpClient) {}
+  constructor(
+    private readonly http: HttpClient,
+    private readonly now: () => number = Date.now,
+  ) {}
 
-  async listProjects(search?: string): Promise<Project[]> {
-    const raw = await this.http.json('POST', API_PATH.PROJECTS, { body: search ? { Keyword: search } : {} });
-    return (parse(projectListDto, raw, API_PATH.PROJECTS).data ?? []).map(toProject);
+  private readonly lists = new Map<string, { at: number; value: Promise<BuildScreenshots> }>();
+  private readonly projectLists = new Map<string, { at: number; value: Promise<Project[]> }>();
+
+  // The project list is slow on a large account, and paging through it asks for the same list each time.
+  listProjects(search?: string): Promise<Project[]> {
+    const key = search ?? '';
+    const known = this.projectLists.get(key);
+    if (known && this.now() - known.at < REUSE.PROJECT_LIST_MS) return known.value;
+    const value = this.http
+      .json('POST', API_PATH.PROJECTS, { body: search ? { Keyword: search } : {} })
+      .then((raw) => (parse(projectListDto, raw, API_PATH.PROJECTS).data ?? []).map(toProject));
+    this.projectLists.set(key, { at: this.now(), value });
+    value.catch(() => this.projectLists.delete(key));
+    return value;
   }
 
   // DES's latestBuild=true means most recently updated and drops the number and date; the list is newest-created first.
@@ -115,8 +131,9 @@ export class DesSmartUIApi implements SmartUIApi {
   async getBuild(projectId: string, buildId: string): Promise<Build | null> {
     const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, buildId } }));
     const builds = parse(buildListDto, raw, API_PATH.BUILDS).data ?? [];
-    // DES finds a build by id alone, so the project is checked here.
-    const match = builds.find((b) => b.buildId === buildId && (!b.projectId || b.projectId === projectId));
+    // DES finds a build by id alone and returns it whatever project was asked for, so the project is checked here.
+    // A build that names no project is refused too: it cannot be shown to belong to this one.
+    const match = builds.find((b) => b.buildId === buildId && b.projectId === projectId);
     return match ? toBuild(match) : null;
   }
 
@@ -125,9 +142,36 @@ export class DesSmartUIApi implements SmartUIApi {
     return (parse(buildListDto, raw, API_PATH.BUILDS).data ?? []).map(toBuild);
   }
 
-  async getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string): Promise<BuildScreenshots> {
+  getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options: { fresh?: boolean } = {}): Promise<BuildScreenshots> {
+    const key = `${projectId}|${buildId}|${screenshotName ?? ''}`;
+    const known = this.lists.get(key);
+    if (!options.fresh && known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return known.value;
+    const value = this.fetchBuildScreenshots(projectId, buildId, screenshotName);
+    this.lists.set(key, { at: this.now(), value });
+    value.catch(() => this.lists.delete(key));
+    return value;
+  }
+
+  // A change to a build makes every list of it out of date.
+  private forgetLists(buildId: string): void {
+    for (const key of this.lists.keys()) if (key.split('|')[1] === buildId) this.lists.delete(key);
+  }
+
+  private async fetchBuildScreenshots(projectId: string, buildId: string, screenshotName?: string): Promise<BuildScreenshots> {
     const query = { project_id: projectId, build_id: buildId, ...(screenshotName ? { screenshot_name: screenshotName } : {}) };
-    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.SCREENSHOTS, { query }));
+    let raw: unknown;
+    try {
+      raw = await this.http.json('GET', API_PATH.SCREENSHOTS, { query });
+    } catch (error) {
+      // SmartUI answers "not found" both for a wrong id and for a build that simply has nothing to list. Asked for
+      // one name, that means the build has no screenshot of that name. Otherwise the ids are checked, and a build
+      // that does exist is an empty list, not a missing build.
+      if (!isUnknownId(error)) throw error;
+      if (screenshotName) return { build: { id: buildId, name: '' }, screenshots: [] };
+      const wrong = await this.whichIdIsWrong(projectId, buildId);
+      if (wrong) throw wrong;
+      return { build: { id: buildId, name: '' }, screenshots: [] };
+    }
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
     return {
       build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '' },
@@ -141,24 +185,25 @@ export class DesSmartUIApi implements SmartUIApi {
     try {
       return await call();
     } catch (error) {
-      const unknownId = error instanceof ApiError && (error.status === 404 || (error.status === 400 && /not found|unable to find/i.test(error.message)));
-      if (!unknownId) throw error;
+      if (!isUnknownId(error)) throw error;
       throw (await this.whichIdIsWrong(projectId, buildId)) ?? error;
     }
   }
 
+  // Which of the two ids is wrong, or null when both exist. The cheap questions come first: the project list is the
+  // slowest call there is, so it is asked only once the project id has turned out not to be one.
   private async whichIdIsWrong(projectId: string, buildId: string | null): Promise<AppError | null> {
+    let builds: { buildId: string; projectId?: string | null | undefined }[];
     try {
-      const named = (await this.listProjects(projectId)).find((project) => project.name === projectId);
-      if (named) return new InvalidInputError(`"${projectId}" is a project name, not a project_id.`, `Call again with project_id "${named.id}".`);
-      await this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } });
+      const raw = await this.http.json('GET', API_PATH.BUILDS, { query: buildId ? { projectId, buildId } : { projectId, limit: 1 } });
+      builds = parse(buildListDto, raw, API_PATH.BUILDS).data ?? [];
     } catch (error) {
-      if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
-        return new NotFoundError(`Project "${projectId}" was not found.`, 'Find the project_id with smartui_list_projects.');
-      }
-      return null;
+      if (!(error instanceof ApiError && (error.status === 404 || error.status === 400))) return null;
+      const named = await this.listProjects(projectId).then((projects) => projects.find((project) => project.name === projectId)).catch(() => undefined);
+      if (named) return new InvalidInputError(`"${projectId}" is a project name, not a project_id.`, `Call again with project_id "${named.id}".`);
+      return new NotFoundError(`Project "${projectId}" was not found.`, 'Find the project_id with smartui_list_projects.');
     }
-    if (buildId === null) return null;
+    if (buildId === null || builds.some((b) => b.buildId === buildId && b.projectId === projectId)) return null;
     return new NotFoundError(
       `Build "${buildId}" was not found in this project.`,
       'Call smartui_get_build without build_id for the latest build and use the build_id it returns. Ids are read from tool results, never guessed.',
@@ -214,6 +259,7 @@ export class DesSmartUIApi implements SmartUIApi {
 
   // The endpoint stores the full list it receives for that screenshot, so callers always send every region to keep.
   async saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport> {
+    this.forgetLists(request.buildId);
     const report = (raw: unknown): RegionSaveReport => {
       const summary = parse(savedRegionsDto, raw, API_PATH.REGIONS)?.anchorSummary;
       return { anchored: summary ? { applied: summary.applied, total: summary.total, message: summary.message ?? '' } : null };
@@ -223,6 +269,7 @@ export class DesSmartUIApi implements SmartUIApi {
       const { document } = request;
       const allPages = document.allPages || request.propagateDeletions;
       const raw = await this.http.json('POST', API_PATH.REGIONS, {
+        write: true,
         body: {
           projectId: request.projectId,
           projectCategory: request.projectCategory,
@@ -241,6 +288,7 @@ export class DesSmartUIApi implements SmartUIApi {
       return report(raw);
     }
     const raw = await this.http.json('POST', API_PATH.REGIONS, {
+      write: true,
       body: {
         projectId: request.projectId,
         projectCategory: request.projectCategory,
@@ -258,8 +306,10 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   async updateScreenshots(request: ScreenshotUpdate): Promise<string> {
+    this.forgetLists(request.buildId);
     const approving = request.activity.startsWith('approve');
     const raw = await this.http.json<{ message?: string } | undefined>('PUT', API_PATH.SCREENSHOT_STATUS, {
+      write: true,
       body: {
         screenshots: request.screenshotIds,
         approveScreenshots: approving ? request.screenshotIds : [],
@@ -280,6 +330,7 @@ export class DesSmartUIApi implements SmartUIApi {
     let raw: unknown;
     try {
       raw = await this.http.json('POST', API_PATH.AI_DIFF, {
+        write: request.compute === true,
         body: {
           orgId: request.orgId,
           projectId: request.projectId,
@@ -339,7 +390,9 @@ export class DesSmartUIApi implements SmartUIApi {
 
   // The response echoes the creator's access key and the project token; neither is mapped.
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {
+    this.projectLists.clear();
     const raw = await this.http.json('POST', API_PATH.CREATE_PROJECT, {
+      write: true,
       body: { name: request.name, projectCategory: request.category, platform: request.category },
     });
     const data = parse(createdProjectDto, raw, API_PATH.CREATE_PROJECT).data;
@@ -361,4 +414,8 @@ function parseIgnoreTypes(raw: string | null | undefined): string[] {
 export function requireFound<T>(value: T | null, message: string, hint?: string): T {
   if (value === null) throw new NotFoundError(message, hint);
   return value;
+}
+
+function isUnknownId(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || (error.status === 400 && /not found|unable to find/i.test(error.message)));
 }

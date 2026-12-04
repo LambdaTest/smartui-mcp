@@ -53,6 +53,8 @@ export const reviewFileSchema = z.object({
   truncatedGroups: z.number(),
   // Screenshots with a change in a group the limit cut: they have changes nobody judged.
   truncatedScreenshotIds: z.array(z.string()).default([]),
+  // Open screenshots past the number one review plans; they were not looked at.
+  unplannedScreenshots: z.number().default(0),
 });
 
 export type ReviewMember = z.infer<typeof memberSchema>;

@@ -40,7 +40,9 @@ describe('after a region is saved', () => {
     const result = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
     expect(data(result).screenshot_after.comparison_settled).toBe(false);
     expect(text(result)).toContain('its status is not final');
-    expect(ctx.api.comparisonRequests).toHaveLength(30);
+    // Checks are spaced further apart as the wait goes on, and the wait stays under a client's own time limit.
+    expect(ctx.api.comparisonRequests.length).toBeLessThanOrEqual(10);
+    expect(ctx.sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(48_000);
   });
 
   it('asks the layout comparison for a screenshot taken in layout mode', async () => {

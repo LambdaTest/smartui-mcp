@@ -31,6 +31,8 @@ export const HTTP = {
   TIMEOUT_MS: 30_000,
   ATTEMPTS: 3,
   BACKOFF_MS: 300,
+  // The longest a retry waits because the server asked it to; a longer wait is reported instead of slept through.
+  MAX_RETRY_WAIT_MS: 10_000,
   MAX_ARTEFACT_BYTES: 25 * 1024 * 1024,
 } as const;
 
@@ -44,6 +46,12 @@ export const CACHE = {
   MAX_AGE_MS: 7 * 24 * 60 * 60 * 1000,
   // The size limit is applied again each time this much has been written.
   PRUNE_EVERY_BYTES: 64 * 1024 * 1024,
+} as const;
+
+// How long an answer from SmartUI is reused instead of asked for again.
+export const REUSE = {
+  SCREENSHOT_LIST_MS: 30_000,
+  PROJECT_LIST_MS: 60_000,
 } as const;
 
 export const LOCAL_FILES = {
@@ -72,6 +80,9 @@ export const EVIDENCE = {
 // Past this many distinct changes a build is too broken to review change by change; the rest goes to a person.
 export const REVIEW = {
   MAX_GROUPS: 60,
+  // Planning a review reads the page data of every open screenshot, several requests each. Past this many the
+  // rest are left for a narrower review, so one call cannot turn into thousands of requests.
+  MAX_SCREENSHOTS: 200,
 } as const;
 
 // Diff boxes closer than this are one change to a reader, so they become one area.

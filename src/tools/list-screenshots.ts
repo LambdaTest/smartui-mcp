@@ -27,7 +27,7 @@ export const listScreenshots = defineTool({
   input,
   hints: READ_ONLY,
   async run(args, { api }) {
-    const { screenshots } = await api.getBuildScreenshots(args.project_id, args.build_id);
+    const { screenshots } = await api.getBuildScreenshots(args.project_id, args.build_id, undefined, { fresh: true });
     const matching = screenshots.filter(matches(args));
     const { items, page: pageInfo } = paginate(matching, args.page, args.limit);
     return {

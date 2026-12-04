@@ -1,4 +1,5 @@
 import { ARTEFACT_HOST_SUFFIXES, ARTEFACT_S3_HOST, HTTP } from '../constants/index.js';
+import { callSignal, stopIfCancelled } from '../mcp/cancellation.js';
 import { ApiError, AppError, ErrorCode } from '../errors.js';
 import { silentLogger, type Logger } from '../logging/logger.js';
 
@@ -15,6 +16,8 @@ export interface HttpClientOptions {
   timeoutMs?: number;
   attempts?: number;
   backoffMs?: number;
+  // A number from 0 to 1 for spreading retries; fixed in tests.
+  random?: () => number;
 }
 
 export interface RequestOptions {
@@ -22,6 +25,8 @@ export interface RequestOptions {
   // Base64 values sent without percent-encoding, for endpoints that decode the raw query string.
   base64Query?: Record<string, string>;
   body?: unknown;
+  // True when the call changes something, so a timeout or server error cannot be taken to mean it did not happen.
+  write?: boolean;
 }
 
 export class HttpClient {
@@ -33,6 +38,7 @@ export class HttpClient {
   private readonly timeoutMs: number;
   private readonly attempts: number;
   private readonly backoffMs: number;
+  private readonly random: () => number;
 
   constructor(options: HttpClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, '');
@@ -43,6 +49,7 @@ export class HttpClient {
     this.timeoutMs = options.timeoutMs ?? HTTP.TIMEOUT_MS;
     this.attempts = Math.max(1, options.attempts ?? HTTP.ATTEMPTS);
     this.backoffMs = options.backoffMs ?? HTTP.BACKOFF_MS;
+    this.random = options.random ?? Math.random;
   }
 
   async json<T = unknown>(method: HttpMethod, path: string, options: RequestOptions = {}): Promise<T> {
@@ -108,7 +115,9 @@ export class HttpClient {
     const attempts = method === 'GET' ? this.attempts : 1;
 
     for (let attempt = 1; ; attempt++) {
+      stopIfCancelled();
       const started = Date.now();
+      let wait = this.backoffMs * 2 ** (attempt - 1);
       try {
         const response = await this.withTimeout((signal) => this.fetchImpl(url, { ...init, signal }));
         this.log.debug('http', { method, path, status: response.status, ms: Date.now() - started, attempt });
@@ -116,16 +125,25 @@ export class HttpClient {
         const error = new ApiError(`${method} ${path} failed with status ${response.status}: ${await bodySnippet(response)}`, {
           status: response.status,
           path,
+          write: options.write === true,
         });
-        if (!error.retryable || attempt >= attempts) throw error;
+        // The server says when to come back. A wait longer than a caller would sit through is not slept through:
+        // the error goes back instead.
+        const asked = retryAfterMs(response.headers.get('retry-after'));
+        if (!error.retryable || attempt >= attempts || (asked !== null && asked > HTTP.MAX_RETRY_WAIT_MS)) throw error;
+        if (asked !== null) wait = Math.max(wait, asked);
       } catch (cause) {
-        if (cause instanceof ApiError && (!cause.retryable || attempt >= attempts)) throw cause;
-        if (!(cause instanceof ApiError) && attempt >= attempts) {
-          throw new ApiError(`${method} ${path} failed: ${describeFailure(cause)}`, { path, cause });
+        if (cause instanceof AppError && !(cause instanceof ApiError)) throw cause;
+        if (cause instanceof ApiError) throw cause;
+        // A request that ran into our own time limit is probably still running on the server; asking again would
+        // only add a second one on top of it.
+        if (isTimeout(cause) || attempt >= attempts) {
+          throw new ApiError(`${method} ${path} failed: ${describeFailure(cause)}`, { path, cause, write: options.write === true });
         }
         this.log.debug('http retry', { method, path, attempt, reason: describeFailure(cause) });
       }
-      await this.sleep(this.backoffMs * 2 ** (attempt - 1));
+      // Spread out, so many agents that failed together do not all come back together.
+      await this.sleep(Math.round(wait * (0.5 + this.random())));
     }
   }
 
@@ -142,8 +160,16 @@ export class HttpClient {
     return `${url.toString()}${url.search ? '&' : '?'}${raw.join('&')}`;
   }
 
+  // The request ends at the time limit or when the client cancels the tool call, whichever comes first.
   private async withTimeout(run: (signal: AbortSignal) => Promise<Response>): Promise<Response> {
-    return run(AbortSignal.timeout(this.timeoutMs));
+    const limit = AbortSignal.timeout(this.timeoutMs);
+    const cancel = callSignal();
+    try {
+      return await run(cancel ? AbortSignal.any([limit, cancel]) : limit);
+    } catch (cause) {
+      stopIfCancelled();
+      throw cause;
+    }
   }
 }
 
@@ -182,4 +208,17 @@ async function bodySnippet(response: Response): Promise<string> {
     if (/^<(!doctype|html)/i.test(text)) return 'an HTML error page from the gateway';
   }
   return text.replace(/\s+/g, ' ').slice(0, 200);
+}
+
+function isTimeout(cause: unknown): boolean {
+  return cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError');
+}
+
+// Retry-After is a number of seconds or a date.
+function retryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? null : Math.max(0, at - Date.now());
 }

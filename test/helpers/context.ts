@@ -51,7 +51,7 @@ export class FakePdfText implements PdfTextReader {
   }
 }
 
-export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; writes?: WriteMode; now?: () => number } = {}) {
+export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; maxScreenshots?: number; writes?: WriteMode; now?: () => number } = {}) {
   const api = new FakeSmartUIApi();
   const cropper = new FakeCropper();
   const differ = new FakeDiffer();
@@ -74,6 +74,7 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     files: { removeCrops: (ids) => new LocalFilesService({ cropDir, reviewDir, cacheDir: '' }).removeCrops(ids) },
     now: () => new Date('2026-12-02T10:00:00Z'),
     ...(options.maxGroups ? { maxGroups: options.maxGroups } : {}),
+    ...(options.maxScreenshots ? { maxScreenshots: options.maxScreenshots } : {}),
   });
   const sleeps: number[] = [];
   const actions = new ActionsService({

@@ -89,10 +89,11 @@ export function createMcpServer(
     if (!resource) throw new InvalidInputError(`Unknown resource: ${request.params.uri}`);
     return { contents: [{ uri: resource.uri, mimeType: resource.mimeType, text: resource.text }] };
   });
-  server.setRequestHandler(CallToolRequestSchema, async (request) =>
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) =>
     registry.call(request.params.name, request.params.arguments, {
       inlineImages: shouldInlineImages(inlineImages, server.getClientVersion()?.name),
       confirm: confirmerFor(server, log),
+      signal: extra.signal,
     }),
   );
   return server;

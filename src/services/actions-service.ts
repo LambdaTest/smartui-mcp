@@ -1,8 +1,9 @@
 import { screenshotLocation } from '../domain/artefact-path.js';
 import { MAX_REGION_FRACTION, MIN_REGION_AREA_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
-import { newRegionRecord, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
+import { newRegionRecord, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
+import { stopIfCancelled } from '../mcp/cancellation.js';
 import { requireFound, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
 import type { EvidenceService, ScreenshotRef } from './evidence-service.js';
 
@@ -11,13 +12,39 @@ export interface StatusTargets {
   wholeBuild?: boolean | undefined;
   // Every page of this PDF that still waits for a decision.
   document?: string | undefined;
+  // Also change named screenshots that already have another decision, such as rejected to approved.
+  includeDecided?: boolean | undefined;
+}
+
+export interface StatusPlan {
+  build: Build;
+  // The screenshots the change will be made to.
+  screenshots: Screenshot[];
+  // Named screenshots left alone: already in the wanted status, or already decided otherwise.
+  alreadyDone: Screenshot[];
+  decidedOtherwise: Screenshot[];
+  notFound: string[];
 }
 
 export interface StatusChangeResult {
   changed: Screenshot[];
   unchanged: Screenshot[];
   notFound: string[];
+  alreadyDone: Screenshot[];
+  decidedOtherwise: Screenshot[];
+  // Set when the change was sent but could not be completed or confirmed; says what is known.
+  incomplete: string | null;
 }
+
+// Many MCP clients give up on a call after 60 seconds, and a call that is given up on is lost even if it finishes.
+// So nothing waits longer than this for SmartUI to finish something; it reports "still running" instead.
+const WAIT = { AI_DIFF_MS: 40_000, COMPARISON_MS: 40_000 } as const;
+
+// A build is changed in requests of this many screenshots, up to this many in one call.
+const STATUS_BATCH = 100;
+export const MAX_STATUS_CHANGE = 1_000;
+// A region that overlaps a saved one this much covers the same place.
+const SAME_REGION_OVERLAP = 0.9;
 
 // Where a screenshot stands once SmartUI has compared it again after a region change. settled is false when the
 // comparison was still running at the end of the wait, and the status is then the last one read.
@@ -56,47 +83,82 @@ export class ActionsService {
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
-  // A whole build is sent as its open ids, because the build-level activities also flip screenshots already decided.
-  // Every id is checked against the build before the write, and statuses are read back after it, because the
-  // endpoint answers 200 even for ids it ignored.
-  // The screenshots a status change would touch, without changing anything.
-  async statusTargets(projectId: string, buildId: string, targets: StatusTargets): Promise<{ build: Build; screenshots: Screenshot[]; notFound: string[] }> {
+  // What a status change would do, without doing it. A whole build is resolved to its open ids, because the
+  // build-level activities also flip screenshots already decided; a named screenshot that already has another
+  // decision is left alone unless that was asked for, so a rejection is never turned into an approval in passing.
+  async statusTargets(projectId: string, buildId: string, decision: Decision, targets: StatusTargets): Promise<StatusPlan> {
     if ([targets.screenshotIds?.length, targets.wholeBuild, targets.document].filter(Boolean).length !== 1) {
       throw new InvalidInputError('Give exactly one of screenshot_ids, document, or whole_build: true.');
     }
     const build = requireFound(await this.deps.api.getBuild(projectId, buildId), `Build ${buildId} was not found in project ${projectId}.`);
-    const before = (await this.deps.api.getBuildScreenshots(projectId, buildId)).screenshots;
+    if (build.status === 'running') {
+      throw new InvalidInputError(`Build ${build.name || buildId} is still running, so its screenshots are not all compared yet.`, 'Wait until smartui_get_build shows it finished, then decide.');
+    }
+    const before = (await this.deps.api.getBuildScreenshots(projectId, buildId, undefined, { fresh: true })).screenshots;
     if (targets.document && !before.some((s) => s.document?.name === targets.document)) {
       throw new NotFoundError(`Build ${buildId} has no PDF named "${targets.document}".`, 'Use smartui_list_screenshots to see the document names.');
     }
-    const open = before.filter((s) => OPEN_STATUSES.has(s.status) && (!targets.document || s.document?.name === targets.document));
-    const ids = targets.screenshotIds?.length ? [...new Set(targets.screenshotIds)] : open.map((s) => s.id);
-    const notFound = ids.filter((id) => !before.some((s) => s.id === id));
-    return { build, screenshots: before.filter((s) => ids.includes(s.id)), notFound };
+    const wanted = EXPECTED_STATUS[decision];
+    const named = targets.screenshotIds?.length ? [...new Set(targets.screenshotIds)] : null;
+    const notFound = (named ?? []).filter((id) => !before.some((s) => s.id === id));
+    const candidates = named ? before.filter((s) => named.includes(s.id)) : before.filter((s) => OPEN_STATUSES.has(s.status) && (!targets.document || s.document?.name === targets.document));
+    const alreadyDone = candidates.filter((s) => wanted.includes(s.status));
+    const decided = candidates.filter((s) => !OPEN_STATUSES.has(s.status) && !wanted.includes(s.status));
+    const open = candidates.filter((s) => OPEN_STATUSES.has(s.status));
+    const screenshots = targets.includeDecided ? [...open, ...decided] : open;
+    if (screenshots.length > MAX_STATUS_CHANGE) {
+      throw new InvalidInputError(`This would change ${screenshots.length} screenshots; one call changes at most ${MAX_STATUS_CHANGE}.`, 'Narrow it with document or screenshot_ids and repeat.');
+    }
+    return { build, screenshots, alreadyDone, decidedOtherwise: targets.includeDecided ? [] : decided, notFound };
   }
 
-  async changeStatus(projectId: string, buildId: string, decision: Decision, targets: StatusTargets): Promise<StatusChangeResult> {
-    const { build, screenshots, notFound } = await this.statusTargets(projectId, buildId, targets);
+  // With confirmedIds, the change is made to exactly the screenshots the user was shown, minus any that have been
+  // decided since; nothing that appeared in the build after the question is swept in.
+  async changeStatus(projectId: string, buildId: string, decision: Decision, targets: StatusTargets, confirmedIds?: readonly string[]): Promise<StatusChangeResult> {
+    const plan = await this.statusTargets(projectId, buildId, decision, targets);
+    const { build, notFound, alreadyDone, decidedOtherwise } = plan;
+    const screenshots = confirmedIds ? plan.screenshots.filter((s) => confirmedIds.includes(s.id)) : plan.screenshots;
     const known = screenshots.map((s) => s.id);
-    if (known.length === 0) {
-      return { changed: [], unchanged: [], notFound };
-    }
+    const nothing = { changed: [], unchanged: [], notFound, alreadyDone, decidedOtherwise, incomplete: null };
+    if (known.length === 0) return nothing;
     if (decision === 'approve-move' && !build.baselineBuildId) {
       throw new AppError(ErrorCode.InvalidInput, `Build ${buildId} has no baseline build to move screenshots into.`);
     }
-    await this.deps.api.updateScreenshots({
-      activity: decision,
-      projectId,
-      buildId,
-      baselineBuildId: build.baselineBuildId,
-      screenshotIds: known,
-      approver: this.deps.approver(),
-    });
-    const after = await this.readBack(projectId, buildId, known, EXPECTED_STATUS[decision]);
+    let incomplete: string | null = null;
+    let sent = 0;
+    for (let start = 0; start < known.length; start += STATUS_BATCH) {
+      try {
+        await this.deps.api.updateScreenshots({
+          activity: decision,
+          projectId,
+          buildId,
+          baselineBuildId: build.baselineBuildId,
+          screenshotIds: known.slice(start, start + STATUS_BATCH),
+          approver: this.deps.approver(),
+        });
+        sent = Math.min(known.length, start + STATUS_BATCH);
+      } catch (error) {
+        // Nothing sent yet: a plain failure. Otherwise part of the change is made, and saying "failed" would
+        // invite sending all of it again.
+        if (sent === 0 && !(error instanceof AppError && error.hint?.includes('may have been applied'))) throw error;
+        incomplete = `The request for screenshots ${start + 1} to ${Math.min(known.length, start + STATUS_BATCH)} of ${known.length} did not complete (${error instanceof Error ? error.message : String(error)}). The statuses below are what SmartUI shows now.`;
+        break;
+      }
+    }
+    let after: Screenshot[];
+    try {
+      after = await this.readBack(projectId, buildId, known, EXPECTED_STATUS[decision]);
+    } catch (error) {
+      // The change was sent; only the check failed. Reporting an error here would get it sent again.
+      return { ...nothing, unchanged: [], incomplete: `The change was sent for ${sent} screenshot(s), but their new status could not be read back (${error instanceof Error ? error.message : String(error)}). Read it with smartui_list_screenshots before doing anything else.` };
+    }
     return {
       changed: after.filter((s) => EXPECTED_STATUS[decision].includes(s.status)),
       unchanged: after.filter((s) => !EXPECTED_STATUS[decision].includes(s.status)),
       notFound,
+      alreadyDone,
+      decidedOtherwise,
+      incomplete,
     };
   }
 
@@ -130,7 +192,32 @@ export class ActionsService {
     target: RegionTarget,
     type: RegionType,
     options: { allPages?: boolean | undefined } = {},
-  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter }> {
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
+    return this.oneAtATime(ref, () => this.addRegionNow(ref, target, type, options));
+  }
+
+  private readonly edits = new Map<string, Promise<unknown>>();
+
+  // Regions are saved as a whole list, so two edits of one screenshot at once would each save a list without the
+  // other's change. Edits from this server wait for each other; an edit made in the dashboard at the same moment
+  // can still be overwritten, as SmartUI offers no way to save only if nothing changed.
+  private oneAtATime<T>(ref: ScreenshotRef, work: () => Promise<T>): Promise<T> {
+    const key = `${ref.buildId}|${ref.screenshotId}`;
+    const run = (this.edits.get(key) ?? Promise.resolve()).then(work, work);
+    const tail = run.catch(() => undefined);
+    this.edits.set(key, tail);
+    void tail.then(() => {
+      if (this.edits.get(key) === tail) this.edits.delete(key);
+    });
+    return run;
+  }
+
+  private async addRegionNow(
+    ref: ScreenshotRef,
+    target: RegionTarget,
+    type: RegionType,
+    options: { allPages?: boolean | undefined },
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -151,6 +238,12 @@ export class ActionsService {
     if (rect.width * rect.height < MIN_REGION_AREA_PX) {
       throw new InvalidInputError(`The region is smaller than ${MIN_REGION_AREA_PX} square pixels.`, 'Pick the element or area that actually changes.');
     }
+    // The same place is often asked for twice: once per browser, though one save reaches them all, or again after
+    // a save whose answer was lost. A second copy would also share the first one's id.
+    const same = mapping.regions.find((r) => r.type === type && overlapShare(r.rect, rect) >= SAME_REGION_OVERLAP);
+    if (same) {
+      throw new InvalidInputError(`A ${type} region already covers this place on the screenshot (${same.id}).`, 'Nothing needs adding. An element region saved from one browser is applied to the others as well.');
+    }
     // The limit is on what the screenshot stops comparing, so regions already saved count towards it.
     if (type === 'ignore') {
       const already = mapping.regions.filter((r) => r.type === 'ignore').reduce((sum, r) => sum + r.rect.width * r.rect.height, 0);
@@ -167,10 +260,14 @@ export class ActionsService {
     // An anchored web region is saved for every browser and resolution, as the dashboard does; on a PDF the caller picks one page or all.
     const applyToAll = screenshot.document ? options.allPages === true : anchored;
     const record = newRegionRecord(rect, type, image, { anchored, applyToAll });
-    const { regions, report, after } = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
+    const { regions, report, after, verified } = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
     const added = regions.find((r) => r.id === record.id);
-    if (!added) throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the region but did not store it.', { retryable: true });
-    return { screenshot, regions, added, anchored, appliedTo: report.anchored, after };
+    if (!added) {
+      throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the region, but it is not on the screenshot now.', {
+        hint: 'Another edit of this screenshot may have replaced it. Read smartui_get_screenshot_regions before adding it again.',
+      });
+    }
+    return { screenshot, regions, added, anchored, appliedTo: report.anchored, after, verified };
   }
 
   private async resolveTarget(ref: ScreenshotRef, screenshot: Screenshot, target: RegionTarget): Promise<{ rect: Box; anchored: boolean }> {
@@ -201,16 +298,28 @@ export class ActionsService {
     return image;
   }
 
-  async removeRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter }> {
+  async removeRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter; verified: boolean }> {
+    return this.oneAtATime(ref, () => this.removeRegionNow(ref, regionId));
+  }
+
+  private async removeRegionNow(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter; verified: boolean }> {
     const { screenshot, mapping } = await this.regions(ref);
     if (!mapping.regions.some((r) => r.id === regionId)) {
       throw new NotFoundError(`Region ${regionId} is not on this screenshot.`, 'Use smartui_get_screenshot_regions to list region ids.');
     }
     // A region saved for every variant lives as a copy on each; removing it only here would leave the others behind.
     const propagate = mapping.regions.find((r) => r.id === regionId)?.raw['applyToAll'] === true;
-    const { regions, after } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
-    if (regions.some((r) => r.id === regionId)) throw new AppError(ErrorCode.Upstream, 'SmartUI did not remove the region.', { retryable: true });
-    return { screenshot, regions, after };
+    const { regions, after, verified } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
+    if (regions.some((r) => r.id === regionId)) {
+      throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the removal, but the region is still on the screenshot.', { hint: 'Read smartui_get_screenshot_regions before trying again.' });
+    }
+    return { screenshot, regions, after, verified };
+  }
+
+  // Whether removing this region also removes its copies on the other browsers, viewports or pages.
+  async reachOfRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; everywhere: boolean }> {
+    const { screenshot, mapping } = await this.regions(ref);
+    return { screenshot, everywhere: mapping.regions.find((r) => r.id === regionId)?.raw['applyToAll'] === true };
   }
 
   async aiDiff(ref: ScreenshotRef, compute: boolean): Promise<{ screenshot: Screenshot; state: 'ready' | 'processing' | 'none'; diff: AIDiff | null }> {
@@ -230,9 +339,12 @@ export class ActionsService {
       currentScreenshotUrl: screenshot.currentUrl,
     };
     let result = await this.deps.api.getAIDiff({ ...request, compute });
-    const deadline = Date.now() + (this.deps.aiDiffWaitMs ?? 90_000);
+    const deadline = Date.now() + (this.deps.aiDiffWaitMs ?? WAIT.AI_DIFF_MS);
+    let pause = this.deps.aiDiffPollMs ?? 5_000;
     while (compute && result.state === 'processing' && Date.now() < deadline) {
-      await this.sleep(this.deps.aiDiffPollMs ?? 5_000);
+      await this.sleep(pause);
+      stopIfCancelled();
+      pause = Math.min(Math.round(pause * 1.5), 15_000);
       result = await this.deps.api.getAIDiff({ ...request, compute: false });
     }
     return { screenshot, state: result.state, diff: result.state === 'ready' ? result.diff : null };
@@ -251,7 +363,7 @@ export class ActionsService {
     mapping: ScreenshotMapping,
     regions: Record<string, unknown>[],
     propagateDeletions = false,
-  ): Promise<{ regions: Region[]; report: RegionSaveReport; after: ScreenshotAfter }> {
+  ): Promise<{ regions: Region[]; report: RegionSaveReport; after: ScreenshotAfter; verified: boolean }> {
     const build = requireFound(await this.deps.api.getBuild(ref.projectId, ref.buildId), `Build ${ref.buildId} was not found.`);
     if (screenshot.document && (!mapping.documentId || !mapping.page)) {
       throw new AppError(ErrorCode.Upstream, `SmartUI returned no document details for page ${screenshot.document.page} of "${screenshot.document.name}".`);
@@ -282,8 +394,19 @@ export class ActionsService {
         : {}),
     });
     this.deps.evidence.forgetRegions(ref.buildId, screenshot);
-    const after = await this.settle(ref, screenshot, mapping);
-    return { regions: (await this.mappingFor(ref, screenshot)).regions, report, after };
+    // The save went through. If reading the result fails now, that is reported as "saved, not confirmed", never
+    // as a failure: a failure would be answered by saving the same thing again.
+    try {
+      const after = await this.settle(ref, screenshot, mapping);
+      return { regions: (await this.mappingFor(ref, screenshot)).regions, report, after, verified: true };
+    } catch {
+      return {
+        regions: regions.map((raw) => toRegion(raw as never)),
+        report,
+        after: { status: screenshot.status, mismatchPercentage: screenshot.mismatchPercentage, settled: false },
+        verified: false,
+      };
+    }
   }
 
   // Saving regions makes SmartUI compare the screenshot again. A strict comparison is done when the save returns; a
@@ -293,10 +416,16 @@ export class ActionsService {
     const source = await this.deps.evidence.diffSource(screenshot);
     const orgId = Number(screenshotLocation(screenshot.artefacts)?.orgPrefix?.replace('org-', ''));
     if (source !== 'strict' && mapping.baselineScreenshotId && orgId > 0) {
-      const pollMs = this.deps.settlePollMs ?? 2_000;
-      const attempts = Math.ceil((this.deps.settleWaitMs ?? 60_000) / pollMs);
-      for (let attempt = 0; attempt < attempts; attempt++) {
-        if (attempt > 0) await this.sleep(pollMs);
+      // Each check is a request to the comparison endpoint, so they are spaced further apart as the wait goes on.
+      const budget = this.deps.settleWaitMs ?? WAIT.COMPARISON_MS;
+      let pause = this.deps.settlePollMs ?? 2_000;
+      for (let waited = 0, attempt = 0; waited <= budget; attempt++) {
+        if (attempt > 0) {
+          await this.sleep(pause);
+          waited += pause;
+          pause = Math.min(Math.round(pause * 1.5), 8_000);
+        }
+        stopIfCancelled();
         const state = await this.deps.api.getComparison({
           orgId,
           projectId: ref.projectId,
@@ -309,7 +438,7 @@ export class ActionsService {
         if (state.state === 'ready') return { status: state.status, mismatchPercentage: state.mismatchPercentage, settled: true };
       }
     }
-    const latest = (await this.deps.api.getBuildScreenshots(ref.projectId, ref.buildId)).screenshots.find((s) => s.id === screenshot.id) ?? screenshot;
+    const latest = (await this.deps.api.getBuildScreenshots(ref.projectId, ref.buildId, undefined, { fresh: true })).screenshots.find((s) => s.id === screenshot.id) ?? screenshot;
     return { status: latest.status, mismatchPercentage: latest.mismatchPercentage, settled: source === 'strict' };
   }
 
@@ -318,9 +447,17 @@ export class ActionsService {
     let after: Screenshot[] = [];
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0) await this.sleep(1_500);
-      after = (await this.deps.api.getBuildScreenshots(projectId, buildId)).screenshots.filter((s) => ids.includes(s.id));
+      after = (await this.deps.api.getBuildScreenshots(projectId, buildId, undefined, { fresh: true })).screenshots.filter((s) => ids.includes(s.id));
       if (after.every((s) => expected.includes(s.status))) break;
     }
     return after;
   }
+}
+
+function overlapShare(a: Box, b: Box): number {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (width <= 0 || height <= 0) return 0;
+  const shared = width * height;
+  return shared / (a.width * a.height + b.width * b.height - shared);
 }

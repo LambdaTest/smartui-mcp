@@ -29,7 +29,7 @@ export const getBuild = defineTool({
     const build = input.build_id
       ? requireFound(await api.getBuild(input.project_id, input.build_id), `Build ${input.build_id} was not found in project ${input.project_id}.`)
       : requireFound(await api.getLatestBuild(input.project_id), `Project ${input.project_id} has no builds.`);
-    const { screenshots } = await api.getBuildScreenshots(input.project_id, build.id);
+    const { screenshots } = await api.getBuildScreenshots(input.project_id, build.id, undefined, { fresh: true });
     const counts = countByStatus(screenshots);
     const needsReview = counts.changes_found + counts.under_review + counts.new;
     return {
