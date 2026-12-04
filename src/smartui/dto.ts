@@ -30,6 +30,7 @@ export const buildDto = z.object({
   commitId: str,
   createTimestamp: str,
   projectCategory: str,
+  comparisonStrategy: str,
 });
 
 export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num });
@@ -52,7 +53,7 @@ export const screenshotDto = z.object({
 
 export const buildScreenshotsDto = z.object({
   screenshots: z.array(screenshotDto).nullish(),
-  build: z.object({ build_id: str, name: str }).nullish(),
+  build: z.object({ build_id: str, name: str, build_type: str }).nullish(),
 });
 
 const boxDto = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
@@ -84,12 +85,14 @@ export const testinfoDto = z.object({
         .array(
           z.object({
             screenshotname: str,
+            documentId: str,
+            ignoreType: str,
             Images: z
               .array(
                 z.object({
                   browserName: str,
                   screenshotMapping: z
-                    .array(z.object({ resolution: str, deviceName: str, tobeComparedScreenshotData: mappingSide, baselineScreenshotData: mappingSide }))
+                    .array(z.object({ resolution: str, deviceName: str, pageno: z.union([z.string(), z.number()]).nullish(), tobeComparedScreenshotData: mappingSide, baselineScreenshotData: mappingSide }))
                     .nullish(),
                 }),
               )
@@ -111,6 +114,13 @@ export const aiDiffDto = z.object({
     .array(z.object({ boxId: str, element_type: str, title: str, description: str, category: str, likelyBug: bool, hide: bool }))
     .nullish(),
 });
+
+export const savedRegionsDto = z
+  .object({ anchorSummary: z.object({ applied: z.number(), total: z.number(), message: str }).nullish() })
+  .nullish();
+
+// One shape for a finished comparison and for one still running; only a finished one carries screenshotStatus.
+export const comparisonDto = z.object({ message: str, screenshotStatus: str, misMatchPercentage: z.union([z.string(), z.number()]).nullish() });
 
 export const createdProjectDto = z.object({
   data: z.object({ projectId: z.string(), name: str, projectCategory: str, platform: str }).passthrough(),

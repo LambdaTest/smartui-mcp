@@ -1,11 +1,13 @@
 import { REVIEW } from '../constants/index.js';
 import type { Screenshot } from '../domain/types.js';
+import { stopIfCancelled } from '../mcp/cancellation.js';
 import { NotFoundError } from '../errors.js';
 import type { ReviewFile, ReviewGroup } from '../review/model.js';
 import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
 import type { ReviewStore } from '../review/review-store.js';
 import { checkFinding, summarize, toFinding, type FindingInput, type ReviewSummary } from '../review/verdicts.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
+import { screenshotIdsOf, type LocalFilesService } from './local-files.js';
 import type { EvidenceService } from './evidence-service.js';
 
 export interface ReviewScope {
@@ -25,8 +27,11 @@ export interface ReviewServiceDeps {
   api: SmartUIApi;
   evidence: EvidenceService;
   store: ReviewStore;
+  // Removes a reset review's crops with it; left out in tests that do not touch files.
+  files?: Pick<LocalFilesService, 'removeCrops'>;
   now?: () => Date;
   maxGroups?: number;
+  maxScreenshots?: number;
 }
 
 const NEEDS_REVIEW = new Set(['changes_found', 'under_review', 'new']);
@@ -34,10 +39,12 @@ const NEEDS_REVIEW = new Set(['changes_found', 'under_review', 'new']);
 export class ReviewService {
   private readonly now: () => Date;
   private readonly maxGroups: number;
+  private readonly maxScreenshots: number;
 
   constructor(private readonly deps: ReviewServiceDeps) {
     this.now = deps.now ?? (() => new Date());
     this.maxGroups = deps.maxGroups ?? REVIEW.MAX_GROUPS;
+    this.maxScreenshots = deps.maxScreenshots ?? REVIEW.MAX_SCREENSHOTS;
   }
 
   async next(scope: ReviewScope, restart = false): Promise<ReviewProgress> {
@@ -79,8 +86,18 @@ export class ReviewService {
     return { file, summary: summarize(file) };
   }
 
+  // The saved review of a build, if there is one; nothing is changed.
+  async saved(projectId: string, buildId: string): Promise<ReviewFile | null> {
+    return this.deps.store.load(projectId, buildId).catch(() => null);
+  }
+
   async reset(projectId: string, buildId: string): Promise<boolean> {
-    return this.deps.store.withLock(projectId, buildId, () => this.deps.store.remove(projectId, buildId));
+    return this.deps.store.withLock(projectId, buildId, async () => {
+      const file = await this.deps.store.load(projectId, buildId).catch(() => null);
+      const removed = await this.deps.store.remove(projectId, buildId);
+      if (file) await this.deps.files?.removeCrops(screenshotIdsOf(file));
+      return removed;
+    });
   }
 
   private async requireFile(projectId: string, buildId: string): Promise<ReviewFile> {
@@ -90,11 +107,18 @@ export class ReviewService {
   }
 
   private async plan(scope: ReviewScope): Promise<ReviewFile> {
-    const { build, screenshots } = await this.deps.api.getBuildScreenshots(scope.projectId, scope.buildId);
+    const { build, screenshots } = await this.deps.api.getBuildScreenshots(scope.projectId, scope.buildId, undefined, { fresh: true });
     const inScope = screenshots.filter((s) => NEEDS_REVIEW.has(s.status) && matchesScope(s, scope));
+    // Each screenshot planned costs several requests, so a review takes a bounded number and names the rest.
+    const planned = inScope.slice(0, this.maxScreenshots);
+    const unplanned = inScope.slice(this.maxScreenshots);
     const inputs: ScreenshotPlanInput[] = [];
-    for (const screenshot of inScope) inputs.push(await this.planInput(screenshot));
-    const { groups, truncated } = planGroups(inputs, this.maxGroups);
+    for (const screenshot of planned) {
+      stopIfCancelled();
+      inputs.push(await this.planInput(screenshot));
+    }
+    const { groups, truncated, truncatedScreenshotIds: cut } = planGroups(inputs, this.maxGroups);
+    const truncatedScreenshotIds = [...new Set([...cut, ...unplanned.map((s) => s.id)])];
     const at = this.now().toISOString();
     return {
       version: 1,
@@ -107,6 +131,8 @@ export class ReviewService {
       evidence: {},
       groups,
       truncatedGroups: truncated,
+      truncatedScreenshotIds,
+      unplannedScreenshots: unplanned.length,
     };
   }
 
@@ -114,12 +140,16 @@ export class ReviewService {
     const variant = variantOf(screenshot);
     if (screenshot.status === 'new') return { screenshot, variant, areas: [] };
     const { areas } = await this.deps.evidence.areas(screenshot);
-    const dom = await this.deps.evidence.domChanges(screenshot, areas);
-    return { screenshot, variant, areas: areas.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null })) };
+    // Every change is planned: one cut from the list would never be judged, and the review could still pass.
+    const dom = await this.deps.evidence.domChanges(screenshot, areas, { maxChanges: Number.MAX_SAFE_INTEGER });
+    // An area another area's change accounts for is judged through that change, not as a pixel change of its own.
+    const own = areas.filter((area) => (dom.byArea.get(area.id)?.sameAs.length ?? 0) === 0);
+    return { screenshot, variant, areas: own.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null })) };
   }
 }
 
 function variantOf(screenshot: Screenshot): string {
+  if (screenshot.document) return `page ${screenshot.document.page}`;
   return [screenshot.browser, screenshot.viewport].filter(Boolean).join(' ') || 'default';
 }
 

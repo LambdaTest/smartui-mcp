@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { safeSegment } from '../artefacts/file-names.js';
 import { AppError, ErrorCode } from '../errors.js';
 import { reviewFileSchema, type ReviewFile } from './model.js';
 
@@ -13,9 +15,23 @@ export interface ReviewStore {
 
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 5_000;
+const LOCK_BEAT_MS = 5_000;
+
+export interface LockTiming {
+  staleMs: number;
+  waitMs: number;
+  beatMs: number;
+}
 
 export class FileReviewStore implements ReviewStore {
-  constructor(private readonly dir: string) {}
+  private readonly timing: LockTiming;
+
+  constructor(
+    private readonly dir: string,
+    timing: Partial<LockTiming> = {},
+  ) {
+    this.timing = { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, beatMs: LOCK_BEAT_MS, ...timing };
+  }
 
   async load(projectId: string, buildId: string): Promise<ReviewFile | null> {
     const text = await fs.readFile(this.fileFor(projectId, buildId), 'utf8').catch(() => null);
@@ -49,11 +65,18 @@ export class FileReviewStore implements ReviewStore {
   async withLock<T>(projectId: string, buildId: string, work: () => Promise<T>): Promise<T> {
     const lock = `${this.fileFor(projectId, buildId)}.lock`;
     await fs.mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
-    await acquire(lock);
+    const owner = randomUUID();
+    await acquire(lock, owner, this.timing);
+    // Planning a large review outlasts the age at which a lock counts as abandoned, so the lock is touched while
+    // the work goes on; only a holder that really stopped lets it grow old.
+    const beat = setInterval(() => void fs.utimes(lock, new Date(), new Date()).catch(() => undefined), this.timing.beatMs);
     try {
       return await work();
     } finally {
-      await fs.rm(lock, { force: true });
+      clearInterval(beat);
+      // Removed only if it is still ours: if it was taken over, it is someone else's lock now.
+      const holder = await fs.readFile(lock, 'utf8').catch(() => null);
+      if (holder === owner) await fs.rm(lock, { force: true });
     }
   }
 
@@ -62,23 +85,22 @@ export class FileReviewStore implements ReviewStore {
   }
 }
 
-async function acquire(lock: string): Promise<void> {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+async function acquire(lock: string, owner: string, timing: LockTiming): Promise<void> {
+  const deadline = Date.now() + timing.waitMs;
   for (;;) {
     try {
       const handle = await fs.open(lock, 'wx', 0o600);
+      await handle.writeFile(owner);
       await handle.close();
       return;
     } catch {
       const stat = await fs.stat(lock).catch(() => null);
       // A crashed client leaves its lock behind; one older than any real write is taken over.
-      if (stat && Date.now() - stat.mtimeMs > LOCK_STALE_MS) await fs.rm(lock, { force: true });
+      if (stat && Date.now() - stat.mtimeMs > timing.staleMs) await fs.rm(lock, { force: true });
       else if (Date.now() > deadline) throw new AppError(ErrorCode.Upstream, 'Another client is updating this review.', { retryable: true });
       else await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
 }
 
-function safe(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]/g, '_');
-}
+const safe = safeSegment;

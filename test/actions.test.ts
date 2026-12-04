@@ -3,7 +3,7 @@ import { toRegion } from '../src/domain/regions.js';
 import { basicAuthorization, HttpClient } from '../src/http/http-client.js';
 import { DesSmartUIApi } from '../src/smartui/smartui-api.js';
 import { data, testContext, text } from './helpers/context.js';
-import { build, screenshot } from './helpers/fixtures.js';
+import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 
 function withBuild() {
   const ctx = testContext();
@@ -21,6 +21,10 @@ function withBuild() {
     {
       browser: 'chrome',
       resolution: '1366x768',
+      page: null,
+      documentId: null,
+      totalPages: 0,
+      ignoreTypes: [],
       currentScreenshotId: 'ss-1',
       baselineScreenshotId: 'base-1',
       regions: [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', boxType: 'dosBox', updated: 1 })],
@@ -35,7 +39,7 @@ const shot = { ...target, screenshot_id: 'ss-1' };
 describe('status tools', () => {
   it('approves the given screenshots and reads the status back', async () => {
     const { registry, api } = withBuild();
-    const result = await registry.call('smartui_approve_screenshots', { ...target, screenshot_ids: ['ss-1', 'ss-1'] });
+    const result = await registry.call('smartui_set_screenshot_status', { decision: 'approve', ...target, screenshot_ids: ['ss-1', 'ss-1'] });
     expect(api.updates).toEqual([
       { activity: 'approve', projectId: 'p1', buildId: 'b-214', baselineBuildId: 'b-213', screenshotIds: ['ss-1'], approver: 'qa-user' },
     ]);
@@ -45,28 +49,28 @@ describe('status tools', () => {
 
   it('reports ids that are not in the build and skips the write when none are', async () => {
     const { registry, api } = withBuild();
-    const result = await registry.call('smartui_reject_screenshots', { ...target, screenshot_ids: ['other-build-ss'] });
+    const result = await registry.call('smartui_set_screenshot_status', { decision: 'reject', ...target, screenshot_ids: ['other-build-ss'] });
     expect(api.updates).toEqual([]);
     expect(data(result).not_found).toEqual(['other-build-ss']);
   });
 
   it('sends a whole build as its open screenshot ids, leaving decided ones alone', async () => {
     const { registry, api } = withBuild();
-    await registry.call('smartui_reject_screenshots', { ...target, whole_build: true });
+    await registry.call('smartui_set_screenshot_status', { decision: 'reject', ...target, whole_build: true });
     expect(api.updates[0]).toMatchObject({ activity: 'reject', screenshotIds: ['ss-1', 'ss-2'] });
     expect(api.screenshots.screenshots.find((s) => s.id === 'ss-3')?.status).toBe('approved');
   });
 
   it('needs exactly one of screenshot_ids and whole_build', async () => {
     const { registry } = withBuild();
-    expect((await registry.call('smartui_approve_screenshots', target)).isError).toBe(true);
-    expect((await registry.call('smartui_approve_screenshots', { ...target, screenshot_ids: ['ss-1'], whole_build: true })).isError).toBe(true);
+    expect((await registry.call('smartui_set_screenshot_status', { decision: 'approve', ...target })).isError).toBe(true);
+    expect((await registry.call('smartui_set_screenshot_status', { decision: 'approve', ...target, screenshot_ids: ['ss-1'], whole_build: true })).isError).toBe(true);
   });
 
   it('reports a write that did not land after re-reading', async () => {
     const { registry, api, sleeps } = withBuild();
     api.applyUpdates = false;
-    const result = await registry.call('smartui_approve_screenshots', { ...target, screenshot_ids: ['ss-1'] });
+    const result = await registry.call('smartui_set_screenshot_status', { decision: 'approve', ...target, screenshot_ids: ['ss-1'] });
     expect(data(result).changed).toEqual([]);
     expect(data(result).unchanged).toEqual([expect.objectContaining({ ss_id: 'ss-1', status: 'changes_found' })]);
     expect(sleeps).toHaveLength(2);
@@ -75,7 +79,7 @@ describe('status tools', () => {
   it('will not move screenshots of a build that has no baseline build', async () => {
     const { registry, api } = withBuild();
     api.builds.set('b-214', build({ baselineBuildId: null }));
-    const result = await registry.call('smartui_move_to_baseline', { ...target, screenshot_ids: ['ss-1'] });
+    const result = await registry.call('smartui_set_screenshot_status', { decision: 'approve_and_move', ...target, screenshot_ids: ['ss-1'] });
     expect(result.isError).toBe(true);
     expect(api.updates).toEqual([]);
   });
@@ -90,7 +94,7 @@ describe('region tools', () => {
 
   it('will not mix ignore and select regions on one screenshot', async () => {
     const { registry, api } = withBuild();
-    const result = await registry.call('smartui_add_region', { ...shot, region_type: 'select', x: 0, y: 0, width: 50, height: 60 });
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'select', x: 0, y: 0, width: 50, height: 60 });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('either ignore or select');
     expect(api.savedRegions).toEqual([]);
@@ -98,7 +102,7 @@ describe('region tools', () => {
 
   it('adds a region and sends every existing region back unchanged', async () => {
     const { registry, api } = withBuild();
-    const result = await registry.call('smartui_add_region', { ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60 });
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60 });
     const saved = api.savedRegions[0]!;
     expect(saved).toMatchObject({ projectId: 'p1', buildId: 'b-214', screenshotName: 'pricing', resolution: '1366x768', browser: 'chrome', baselineScreenshotId: 'base-1' });
     expect(saved.regions[0]).toEqual({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', boxType: 'dosBox', updated: 1 });
@@ -108,7 +112,7 @@ describe('region tools', () => {
 
   it('refuses a region that falls outside the image', async () => {
     const { registry, api } = withBuild();
-    const result = await registry.call('smartui_add_region', { ...shot, region_type: 'ignore', x: 1200, y: 0, width: 100, height: 10 });
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 1200, y: 0, width: 100, height: 10 });
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('1280x800');
     expect(api.savedRegions).toEqual([]);
@@ -116,16 +120,89 @@ describe('region tools', () => {
 
   it('removes one region and keeps the rest', async () => {
     const { registry, api } = withBuild();
-    await registry.call('smartui_add_region', { ...shot, region_type: 'ignore', x: 1, y: 2, width: 3, height: 4 });
-    const result = await registry.call('smartui_remove_region', { ...shot, region_id: 'r-ignore-10-20-100x40' });
-    expect(api.savedRegions[1]?.regions).toEqual([expect.objectContaining({ x: 1, y: 2, width: 3, height: 4 })]);
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 1, y: 2, width: 30, height: 40 });
+    const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
+    expect(api.savedRegions[1]?.regions).toEqual([expect.objectContaining({ x: 1, y: 2, width: 30, height: 40 })]);
     expect(data(result).regions).toHaveLength(1);
+  });
+
+  it('removes a region saved for every variant from all of them', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', applyToAll: true, anchor: { enabled: true } })];
+    await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
+    expect(api.savedRegions[0]).toMatchObject({ regions: [], propagateDeletions: true });
+  });
+
+  it('keeps the id it gave a region whose copy was re-fitted to another variant', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [toRegion({ x: 273, y: 158, width: 420, height: 36, type: 'ignore', id: 'r-ignore-273-158-420x37' })];
+    expect(data(await registry.call('smartui_get_screenshot_regions', shot)).regions[0].region_id).toBe('r-ignore-273-158-420x37');
+  });
+
+  it('removes a region saved for one screenshot only there', async () => {
+    const { registry, api } = withBuild();
+    await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
+    expect(api.savedRegions[0]?.propagateDeletions).toBe(false);
   });
 
   it('refuses to remove a region that is not there, without saving', async () => {
     const { registry, api } = withBuild();
-    const result = await registry.call('smartui_remove_region', { ...shot, region_id: 'r-ignore-0-0-1x1' });
+    const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-0-0-1x1' });
     expect(result.isError).toBe(true);
+    expect(api.savedRegions).toEqual([]);
+  });
+});
+
+describe('element regions', () => {
+  const withPage = () => {
+    const ctx = withBuild();
+    ctx.api.mappings[0]!.regions = [];
+    ctx.api.setJson(`${BUILD_PREFIX}/elementsData/pricing.json`, {
+      version: 1,
+      capture: { rect: { x: 0, y: 0, width: 1280, height: 800 } },
+      elements: [{ elementId: '/html/body/div[2]', tagName: 'DIV', id: 'balance', classes: ['price'], textContent: '$870', box: { x: 10.4, y: 20, width: 99.2, height: 30 } }],
+    });
+    return ctx;
+  };
+
+  it('anchors a region to an element on an omni project', async () => {
+    const { registry, api } = withPage();
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', element_id: '/html/body/div[2]' });
+    expect(api.savedRegions[0]?.regions[0]).toMatchObject({
+      x: 10, y: 20, width: 100, height: 30, applyToAll: true, anchor: { enabled: true, searchArea: 50 },
+    });
+    expect(data(result).anchored).toBe(true);
+  });
+
+  it('saves a plain rectangle for an element elsewhere', async () => {
+    const { registry, api } = withPage();
+    api.builds.set('b-214', build({ category: 'web' }));
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', element_id: '/html/body/div[2]' });
+    expect(api.savedRegions[0]?.regions[0]).toMatchObject({ x: 10, y: 20, applyToAll: false });
+    expect(api.savedRegions[0]?.regions[0]).not.toHaveProperty('anchor');
+  });
+
+  it('needs either an element or a whole rectangle', async () => {
+    const { registry } = withPage();
+    expect((await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore' })).isError).toBe(true);
+    expect((await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', element_id: '/html/body/div[2]', x: 1, y: 1, width: 5, height: 5 })).isError).toBe(true);
+    const missing = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', element_id: '/html/body/nope' });
+    expect(text(missing)).toContain('is not on this screenshot');
+  });
+
+  it('proposes a code change with the selector when SmartUI cannot anchor', async () => {
+    const { registry, api } = withPage();
+    api.builds.set('b-214', build({ category: 'web' }));
+    api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, { baselineDiffs: [], capturedDiffs: [{ x: 12, y: 22, width: 80, height: 20 }] });
+    api.setJson('org-33244476/01M700VD3XV0JH674JMVBE22MS/base-build/elementsData/pricing.json', {
+      elements: [{ elementId: '/html/body/div[2]', tagName: 'DIV', id: 'balance', classes: ['price'], textContent: '$350', box: { x: 10, y: 20, width: 100, height: 30 } }],
+    });
+    api.screenshots.screenshots[0]!.artefacts.baseline = 'org-33244476/01M700VD3XV0JH674JMVBE22MS/base-build/base-screenshots/pricing.png';
+    const result = await registry.call('smartui_propose_regions', shot);
+    expect(data(result).anchoring_available).toBe(false);
+    expect(data(result).proposals).toEqual([
+      expect.objectContaining({ method: 'code_change', snapshot_options: { ignoreDOM: { id: ['balance'] } }, element: expect.objectContaining({ text: '$870' }) }),
+    ]);
     expect(api.savedRegions).toEqual([]);
   });
 });
@@ -211,6 +288,7 @@ describe('DesSmartUIApi writes', () => {
       currentScreenshotId: 's1',
       baselineScreenshotId: null,
       regions: [{ x: 1 }],
+      propagateDeletions: false,
     });
     expect(bodyOf(calls[0]?.init)).toMatchObject({
       applyToAllPages: false,
@@ -239,7 +317,7 @@ describe('DesSmartUIApi writes', () => {
     // DES decodes the raw query string, so the padding must not arrive as %3D.
     expect(calls[0]?.url.search).toContain('screenshotName=QWNjb3VudA==');
     expect(mappings).toEqual([
-      { browser: 'chrome', resolution: '1366x768', currentScreenshotId: 's1', baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
+      { browser: 'chrome', resolution: '1366x768', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 's1', baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
     ]);
   });
 

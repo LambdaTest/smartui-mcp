@@ -1,4 +1,7 @@
 import type { Area, Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { ChangeLabel } from '../domain/classify.js';
+import type { ComparisonHint } from '../domain/comparison-hints.js';
+import type { MoveCause } from '../domain/move-causes.js';
 import type { AreaDom, CropFile, LabelledChange } from '../services/evidence-service.js';
 
 // Tool output uses snake_case field names, like the hosted SmartUI MCP server.
@@ -27,6 +30,7 @@ export function presentBuild(build: Build) {
     partial: build.partial,
     commit_id: build.commitId,
     created_at: build.createdAt,
+    comparison_strategy: build.comparisonStrategy,
   };
 }
 
@@ -40,6 +44,7 @@ export function presentScreenshot(screenshot: Screenshot) {
     os: screenshot.os,
     status: screenshot.status,
     mismatch_percentage: screenshot.mismatchPercentage,
+    ...(screenshot.document ? { document: screenshot.document.name, page: screenshot.document.page } : {}),
   };
 }
 
@@ -58,14 +63,25 @@ export function presentChange(change: LabelledChange) {
     ...(change.after !== undefined ? { after: change.after } : {}),
     ...(change.dx !== undefined ? { dx: change.dx, dy: change.dy } : {}),
     ...(change.dw !== undefined ? { dw: change.dw, dh: change.dh } : {}),
+    ...(change.causedBy ? { caused_by: change.causedBy.map(presentCause) } : {}),
     ...(change.styles ? { styles: change.styles } : {}),
     ...(change.descendants ? { descendants: change.descendants } : {}),
   };
 }
 
+function presentCause(cause: MoveCause) {
+  return {
+    kind: cause.kind,
+    element: cause.elementId,
+    tag: cause.tag,
+    ...(cause.text ? { text: cause.text } : {}),
+    ...(cause.dw !== undefined ? { dw: cause.dw, dh: cause.dh } : {}),
+  };
+}
+
 export function presentAreaDom(dom: AreaDom | null) {
   if (!dom) return null;
-  return { changes: dom.changes.map(presentChange), more_changes: dom.truncated };
+  return { changes: dom.changes.map(presentChange), more_changes: dom.truncated, ...(dom.sameAs.length > 0 ? { explained_by_areas: dom.sameAs } : {}) };
 }
 
 export function presentCrop(crop: CropFile) {
@@ -78,6 +94,16 @@ export function countByStatus(screenshots: readonly Screenshot[]): Record<Screen
   return counts;
 }
 
+// A PDF page has no browser or viewport; its variant is its page.
 export function variantLabel(screenshot: Screenshot): string {
+  if (screenshot.document) return `page ${screenshot.document.page}`;
   return [screenshot.browser, screenshot.viewport].filter(Boolean).join(' ') || 'default';
+}
+
+export function presentHint(hint: ComparisonHint) {
+  return { kind: hint.kind, reason: hint.reason, how: hint.how };
+}
+
+export function labelsOf(byArea: ReadonlyMap<string, AreaDom | null>): ChangeLabel[] {
+  return [...byArea.values()].flatMap((dom) => dom?.changes.map((c) => c.label) ?? []);
 }

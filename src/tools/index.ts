@@ -1,13 +1,17 @@
-import { addRegion, approveScreenshots, createProject, getAIDiff, getScreenshotRegions, moveToBaseline, rejectScreenshots, removeRegion, runAIDiff } from './action-tools.js';
+import { cleanLocalFiles } from './local-files-tool.js';
+import { createProject, editRegion, getAIDiff, getScreenshotRegions, proposeRegions, runAIDiff, setScreenshotStatus } from './action-tools.js';
 import type { ToolDefinition } from '../mcp/tool.js';
 import { getBuild } from './get-build.js';
 import { getChangeEvidence } from './get-change-evidence.js';
 import { getCrops } from './get-crops.js';
 import { getDiffAreas } from './get-diff-areas.js';
+import { getDom } from './get-dom.js';
 import { getDomChanges } from './get-dom-changes.js';
+import { getSetupGuide } from './get-setup-guide.js';
+import { getScreenshotHistory } from './get-screenshot-history.js';
 import { listProjects } from './list-projects.js';
 import { listScreenshots } from './list-screenshots.js';
-import { finishReview, getReviewNext, resetReview, submitReviewFinding } from './review-tools.js';
+import { finishReview, getReviewNext, submitReviewFinding } from './review-tools.js';
 
 export const allTools: readonly ToolDefinition[] = [
   listProjects,
@@ -15,19 +19,20 @@ export const allTools: readonly ToolDefinition[] = [
   listScreenshots,
   getDiffAreas,
   getDomChanges,
+  getDom,
   getChangeEvidence,
   getCrops,
+  getScreenshotHistory,
   getReviewNext,
   submitReviewFinding,
   finishReview,
-  resetReview,
-  approveScreenshots,
-  rejectScreenshots,
-  moveToBaseline,
+  cleanLocalFiles,
+  setScreenshotStatus,
   getScreenshotRegions,
-  addRegion,
-  removeRegion,
+  proposeRegions,
+  editRegion,
   getAIDiff,
   runAIDiff,
   createProject,
+  getSetupGuide,
 ];

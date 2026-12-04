@@ -28,6 +28,8 @@ export interface Build {
   createdAt: string | null;
   // Project category of the build (web, omni, pdf...), which some write endpoints need.
   category: string | null;
+  // p2p (strict pixel comparison) or smart-ignore; it decides which comparison set each screenshot's status.
+  comparisonStrategy: string | null;
 }
 
 export const SCREENSHOT_STATUSES = ['approved', 'rejected', 'changes_found', 'under_review', 'new', 'moved', 'other'] as const;
@@ -51,8 +53,15 @@ export interface Screenshot {
   mismatchPercentage: number | null;
   status: ScreenshotStatus;
   artefacts: ArtefactPaths;
+  // Set when the screenshot is one page of an uploaded PDF.
+  document: DocumentPage | null;
   // Kept only for endpoints that require it (AI diff); never returned to the agent.
   currentUrl: string | null;
+}
+
+export interface DocumentPage {
+  name: string;
+  page: number;
 }
 
 export interface BuildScreenshots {
@@ -64,6 +73,12 @@ export interface DiffBoxes {
   baseline: Box[];
   current: Box[];
 }
+
+// smart_ignore: SmartUI's stored Smart Ignore boxes. strict: changed pixels found by comparing the two images here,
+// for builds whose status comes from strict comparison, which Smart Ignore's shift-tolerant boxes under-report.
+// layout: the elements SmartUI's layout comparison could not match, for screenshots taken in layout mode; content
+// changes do not count there, so Smart Ignore's boxes would report changes the build ignores.
+export type DiffSource = 'smart_ignore' | 'strict' | 'layout';
 
 // Most areas come from the current screenshot's diff boxes; content that was only removed shows up on the baseline side alone.
 export type AreaSide = 'current' | 'baseline';

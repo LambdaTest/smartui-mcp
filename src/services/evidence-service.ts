@@ -1,16 +1,24 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { EVIDENCE } from '../constants/index.js';
+import { EVIDENCE, PDF_TEXT_TIMEOUT_MS } from '../constants/index.js';
 import { readDiffBoxes, readElements } from '../artefacts/readers.js';
 import type { ArtefactStore } from '../artefacts/artefact-store.js';
+import { safeSegment } from '../artefacts/file-names.js';
 import { toAreas } from '../domain/areas.js';
-import { buildLocation, diffBoxesKey, elementsKeyForImage } from '../domain/artefact-path.js';
+import { buildLocation, diffBoxesKey, elementsKeyForImage, layoutDiffsKey, screenshotLocation, sourcePdfKey } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
-import { diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
+import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
+import { DEFAULT_DOM_DIFF_OPTIONS, diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
+import type { PageElement } from '../domain/elements.js';
+import type { ScreenshotMapping } from '../domain/regions.js';
 import { pad } from '../domain/geometry.js';
-import type { Area, AreaSide, Box, DiffBoxes, Screenshot } from '../domain/types.js';
+import { explainMoves, explainResizes } from '../domain/move-causes.js';
+import type { Area, AreaSide, Box, DiffBoxes, DiffSource, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
 import type { ImageCropper } from '../imaging/cropper.js';
+import type { PixelDiffer } from '../imaging/pixel-diff.js';
+import { pairTextElements } from '../pdf/pair-text.js';
+import type { PdfTextReader } from '../pdf/pdf-text.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
 
 export const CROP_ROLES = ['baseline', 'current', 'diff'] as const;
@@ -29,6 +37,8 @@ export interface LabelledChange extends ElementChange {
 export interface AreaDom {
   changes: LabelledChange[];
   truncated: number;
+  // Areas whose changes also account for this one: what changed or moved there used to be here.
+  sameAs: string[];
 }
 
 export interface CropFile {
@@ -57,6 +67,8 @@ export interface EvidencePage {
   areas: AreaEvidence[];
   images: CropImage[];
   remainingAreaIds: string[];
+  source: DiffSource;
+  allAreas: Area[];
 }
 
 export interface EvidenceRequest extends ScreenshotRef {
@@ -73,12 +85,23 @@ export interface EvidenceServiceDeps {
   api: SmartUIApi;
   artefacts: ArtefactStore;
   cropper: ImageCropper;
+  differ: PixelDiffer;
+  pdfText: PdfTextReader;
   cropDir: string;
   budget?: Partial<EvidenceBudget>;
 }
 
+// The build-level strategy SmartUI stores for strict pixel comparison.
+const STRICT_STRATEGY = 'p2p';
+const LAYOUT_MODE = 'layout';
+// Layout comparison ignores what an element says and how it is styled; only its presence, place and size count.
+const CONTENT_KINDS = new Set(['text', 'style', 'state']);
+
 export class EvidenceService {
   private readonly budget: EvidenceBudget;
+  private readonly strategies = new Map<string, Promise<string | null>>();
+  private readonly strictBoxes = new Map<string, Promise<DiffBoxes | null>>();
+  private readonly mappings = new Map<string, Promise<ScreenshotMapping[]>>();
 
   constructor(private readonly deps: EvidenceServiceDeps) {
     this.budget = { textChars: EVIDENCE.TEXT_BUDGET_CHARS, images: EVIDENCE.IMAGE_BUDGET, ...deps.budget };
@@ -94,39 +117,163 @@ export class EvidenceService {
   }
 
   async diffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
-    const location = screenshot.artefacts.current ? buildLocation(screenshot.artefacts.current) : null;
-    return location ? readDiffBoxes(this.deps.artefacts, diffBoxesKey(location, screenshot.id)) : null;
+    const location = screenshotLocation(screenshot.artefacts);
+    const key = location ? diffBoxesKey(location, screenshot.id) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key) : null;
   }
 
-  async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[] }> {
-    const boxes = await this.diffBoxes(screenshot);
-    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []) };
+  async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
+    const source = await this.diffSource(screenshot);
+    const stored = source === 'layout' ? await this.layoutDiffBoxes(screenshot) : source === 'strict' ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
+    // A saved ignore region takes what is inside it out of the comparison, but not out of boxes found before it
+    // was saved or by the pixel compare done here.
+    const ignored = await this.ignoredRegions(screenshot);
+    const visible = (box: Box) => !ignored.some((region) => contains(region, box));
+    const boxes = stored ? { current: stored.current.filter(visible), baseline: stored.baseline.filter(visible) } : null;
+    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []), source };
   }
 
-  async domChanges(screenshot: Screenshot, areas: readonly Area[]) {
-    const [baseline, current] = await Promise.all([
-      readElements(this.deps.artefacts, elementsKeyForImage(screenshot.artefacts.baseline)),
-      readElements(this.deps.artefacts, elementsKeyForImage(screenshot.artefacts.current)),
-    ]);
+  // Regions change the comparison, so what was read for a screenshot name is dropped when its regions are saved.
+  forgetRegions(buildId: string, screenshot: Screenshot): void {
+    this.mappings.delete(`${buildId}|${screenshot.document?.name ?? screenshot.name}`);
+    this.strictBoxes.delete(screenshot.id);
+  }
+
+  private async ignoredRegions(screenshot: Screenshot): Promise<Box[]> {
+    const location = screenshotLocation(screenshot.artefacts);
+    if (!location) return [];
+    const mappings = await this.mappingsOf(location.projectId, location.buildId, screenshot.document?.name ?? screenshot.name);
+    const own = mappings.find((m) => m.currentScreenshotId === screenshot.id);
+    return (own?.regions ?? []).filter((r) => r.type === 'ignore').map((r) => r.rect);
+  }
+
+  private mappingsOf(projectId: string, buildId: string, name: string): Promise<ScreenshotMapping[]> {
+    const key = `${buildId}|${name}`;
+    let known = this.mappings.get(key);
+    if (!known) {
+      known = this.deps.api.getScreenshotMappings(projectId, buildId, name);
+      this.mappings.set(key, known);
+      known.catch(() => this.mappings.delete(key));
+    }
+    return known;
+  }
+
+  // Layout mode is set per screenshot when it is taken, so it is read from the screenshot, never from the build:
+  // a build reports the layout strategy only when every one of its screenshots is in layout mode.
+  async diffSource(screenshot: Screenshot): Promise<DiffSource> {
+    const location = screenshotLocation(screenshot.artefacts);
+    if (!location) return 'smart_ignore';
+    if (!screenshot.document && (await this.ignoreTypes(location.projectId, location.buildId, screenshot.name)).includes(LAYOUT_MODE)) return 'layout';
+    return (await this.strategyOf(location.projectId, location.buildId)) === STRICT_STRATEGY ? 'strict' : 'smart_ignore';
+  }
+
+  private async ignoreTypes(projectId: string, buildId: string, screenshotName: string): Promise<string[]> {
+    return (await this.mappingsOf(projectId, buildId, screenshotName))[0]?.ignoreTypes ?? [];
+  }
+
+  private async layoutDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
+    const location = screenshotLocation(screenshot.artefacts);
+    const key = location ? layoutDiffsKey(location, screenshot.id) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key) : null;
+  }
+
+  // A build's strategy never changes, so it is looked up once per build.
+  private strategyOf(projectId: string, buildId: string): Promise<string | null> {
+    let known = this.strategies.get(buildId);
+    if (!known) {
+      known = this.deps.api.getBuild(projectId, buildId).then((build) => build?.comparisonStrategy ?? null);
+      this.strategies.set(buildId, known);
+    }
+    return known;
+  }
+
+  // Both sides share pixel coordinates in a strict comparison, so the boxes stand for the current image alone.
+  private strictDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
+    let known = this.strictBoxes.get(screenshot.id);
+    if (!known) {
+      known = (async () => {
+        const { baseline, current } = screenshot.artefacts;
+        if (!baseline || !current) return null;
+        const [a, b] = await Promise.all([this.deps.artefacts.get(baseline), this.deps.artefacts.get(current)]);
+        if (!a || !b) return null;
+        return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
+      })();
+      this.strictBoxes.set(screenshot.id, known);
+      known.catch(() => this.strictBoxes.delete(screenshot.id));
+    }
+    return known;
+  }
+
+  // The current screenshot's page elements, in screenshot pixels; null when none were captured.
+  async currentElements(screenshot: Screenshot): Promise<PageElement[] | null> {
+    return this.elementsOf(screenshot, 'current');
+  }
+
+  // Web screenshots carry the page structure captured with them; a PDF page's elements are its text, read from the PDF.
+  async elementsOf(screenshot: Screenshot, side: 'baseline' | 'current'): Promise<PageElement[] | null> {
+    const imageKey = screenshot.artefacts[side];
+    if (!screenshot.document) return (await readElements(this.deps.artefacts, elementsKeyForImage(imageKey)))?.elements ?? null;
+    const image = imageKey ? buildLocation(imageKey) : null;
+    const orgPrefix = screenshotLocation(screenshot.artefacts)?.orgPrefix;
+    if (!image || !orgPrefix) return null;
+    const documentId = await this.documentId(image.projectId, image.buildId, screenshot.document.name);
+    const pdf = documentId ? await this.deps.artefacts.get(sourcePdfKey(orgPrefix, image.projectId, image.buildId, documentId)) : null;
+    // A PDF that cannot be read in time is treated like one with no text: the areas get image crops instead.
+    return pdf ? withTimeout(this.deps.pdfText.pageElements(pdf, screenshot.document.page), PDF_TEXT_TIMEOUT_MS).catch(() => null) : null;
+  }
+
+  private async documentId(projectId: string, buildId: string, documentName: string): Promise<string | null> {
+    return (await this.mappingsOf(projectId, buildId, documentName))[0]?.documentId ?? null;
+  }
+
+  // maxChanges lifts the per-area cut for callers that must see every change, such as the review plan.
+  async domChanges(screenshot: Screenshot, areas: readonly Area[], limits: { maxChanges?: number } = {}) {
+    const [baseline, current] = await Promise.all([this.elementsOf(screenshot, 'baseline'), this.elementsOf(screenshot, 'current')]);
     const available = { baseline: baseline !== null, current: current !== null };
-    const pairs: ElementPair[] | null = baseline && current ? pairElements(baseline.elements, current.elements) : null;
+    const pair = screenshot.document ? pairTextElements : pairElements;
+    const pairs: ElementPair[] | null = baseline && current ? pair(baseline, current) : null;
     const byArea = new Map<string, AreaDom | null>();
     if (!pairs) {
       for (const area of areas) byArea.set(area.id, null);
       return { available, byArea };
     }
-    const perArea = areas.map((area) => ({ area, diff: diffArea(pairs, area.rect) }));
+    const explanations = { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
+    const layout = (await this.diffSource(screenshot)) === 'layout';
+    const ignored = await this.ignoredRegions(screenshot);
+    const perArea = areas.map((area) => {
+      const found = diffArea(pairs, area.rect, limits.maxChanges ? { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: limits.maxChanges } : undefined, explanations, area.side);
+      const diff = { ...found, changes: found.changes.filter((c) => !ignored.some((region) => contains(region, c.box))) };
+      // Nor does it count an element that was only pushed by another: the rectangles are elements it could not match.
+      return { area, diff: layout ? { ...diff, changes: diff.changes.filter((c) => !CONTENT_KINDS.has(c.kind) && !c.knockOn) } : diff };
+    });
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
+    // An area with nothing in it now may be where an element was before it moved or changed; that change is reported
+    // under the area the element is in, so this one points there instead of standing as an unexplained pixel change.
+    const pairOf = new Map<string, ElementPair>();
+    for (const p of pairs) pairOf.set((p.current ?? p.baseline)!.elementId, p);
+    const vacatedBy = (area: Area): string[] => {
+      const formerSide = area.side === 'current' ? 'baseline' : 'current';
+      const former = diffArea(pairs, area.rect, { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: Number.MAX_SAFE_INTEGER }, explanations, formerSide).changes;
+      const owners = [...new Set(former.map((c) => owner.get(changeKey(c))).filter((id): id is string => id !== undefined && id !== area.id))];
+      if (owners.length === 0) return [];
+      // The content that left explains the pixels it used to cover and no others: something else that changed in
+      // the same spot (an image, a chart) is still an unexplained change.
+      const left = former
+        .map((c) => pairOf.get(c.elementId)?.[formerSide]?.box)
+        .filter((box): box is Box => box !== undefined && box.width * box.height <= DEFAULT_DOM_DIFF_OPTIONS.wrapperRatio * area.rect.width * area.rect.height);
+      const reach = screenshot.document ? VACATED_REACH_PX * DOCUMENT_SCALE : VACATED_REACH_PX;
+      return covers(left, area.boxes.length > 0 ? area.boxes : [area.rect], reach) ? owners : [];
+    };
     for (const { area, diff } of perArea) {
       const changes = diff.changes.filter((c) => owner.get(changeKey(c)) === area.id).map((c) => ({ ...c, label: labelChange(c) }));
-      byArea.set(area.id, { changes, truncated: diff.truncated });
+      byArea.set(area.id, { changes, truncated: diff.truncated, sameAs: changes.length > 0 ? [] : vacatedBy(area) });
     }
     return { available, byArea };
   }
 
   async evidence(request: EvidenceRequest): Promise<EvidencePage> {
     const screenshot = await this.findScreenshot(request);
-    const { areas } = await this.areas(screenshot);
+    const { areas, source } = await this.areas(screenshot);
     const selected = selectAreas(areas, request.areaIds);
     const dom = await this.domChanges(screenshot, selected);
     const imagesFor = this.imagesBySide(screenshot);
@@ -136,7 +283,7 @@ export class EvidenceService {
     let textUsed = 0;
     for (const area of selected) {
       const areaDom = dom.byArea.get(area.id) ?? null;
-      const explained = (areaDom?.changes.length ?? 0) > 0;
+      const explained = isExplained(areaDom);
       const wantsCrops = !explained || request.cropsForExplained === true;
       const images = wantsCrops ? await imagesFor(area.side) : {};
       const cropCount = CROP_ROLES.filter((role) => images[role]).length;
@@ -144,7 +291,8 @@ export class EvidenceService {
       const fits = textUsed + size <= this.budget.textChars && pageImages.length + cropCount <= this.budget.images;
       if (page.length > 0 && !fits) break;
 
-      const crops = wantsCrops ? await this.cropArea(screenshot, area, images, pageImages) : null;
+      const padding = dom.available.baseline && dom.available.current ? EVIDENCE.CROP_PADDING_PX : EVIDENCE.NO_DOM_CROP_PADDING_PX;
+      const crops = wantsCrops ? await this.cropArea(screenshot, area, images, pageImages, padding) : null;
       page.push({ area, dom: areaDom, explained, crops });
       textUsed += size;
     }
@@ -155,7 +303,15 @@ export class EvidenceService {
       areas: page,
       images: pageImages,
       remainingAreaIds: selected.filter((a) => !included.has(a.id)).map((a) => a.id),
+      source,
+      allAreas: areas,
     };
+  }
+
+  // Advice on switching comparison, from the changes and areas of one screenshot.
+  async hints(screenshot: Screenshot, source: DiffSource, areas: readonly Area[], labels: readonly ChangeLabel[]): Promise<ComparisonHint[]> {
+    const image = source === 'strict' ? await this.imageSize(screenshot) : null;
+    return comparisonHints({ source, screenshotName: screenshot.name, labels, areas, image });
   }
 
   async imageSize(screenshot: Screenshot): Promise<{ width: number; height: number } | null> {
@@ -197,6 +353,7 @@ export class EvidenceService {
     area: Area,
     images: Partial<Record<CropRole, Buffer>>,
     collected: CropImage[],
+    padding: number = EVIDENCE.CROP_PADDING_PX,
   ): Promise<CropFile[]> {
     const dir = path.join(this.deps.cropDir, safeSegment(screenshot.id));
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -205,7 +362,7 @@ export class EvidenceService {
       const image = images[role];
       if (!image) continue;
       // Both screenshots are cut at the same place; for a baseline-side area the diff image is the baseline one.
-      const crop = await this.deps.cropper.crop(image, pad(area.rect, EVIDENCE.CROP_PADDING_PX));
+      const crop = await this.deps.cropper.crop(image, pad(area.rect, padding));
       if (!crop) continue;
       const file = path.join(dir, `${safeSegment(area.id)}-${role}.png`);
       await fs.writeFile(file, crop.png, { mode: 0o600 });
@@ -214,6 +371,42 @@ export class EvidenceService {
     }
     return files;
   }
+}
+
+export function isExplained(dom: AreaDom | null | undefined): boolean {
+  return dom !== null && dom !== undefined && (dom.changes.length > 0 || dom.sameAs.length > 0);
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out')), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+// Around an element that left, its border, shadow and the gap to its neighbours change with it.
+const VACATED_REACH_PX = 8;
+const DOCUMENT_SCALE = 300 / 96;
+const VACATED_GRID_PX = 4;
+const VACATED_COVERED_SHARE = 0.9;
+
+// Whether the given boxes, each widened by reach, cover nearly all of the changed pixels' boxes.
+function covers(boxes: readonly Box[], changed: readonly Box[], reach: number): boolean {
+  let points = 0;
+  let inside = 0;
+  for (const box of changed) {
+    for (let y = box.y + VACATED_GRID_PX / 2; y < box.y + box.height; y += VACATED_GRID_PX) {
+      for (let x = box.x + VACATED_GRID_PX / 2; x < box.x + box.width; x += VACATED_GRID_PX) {
+        points += 1;
+        if (boxes.some((b) => x >= b.x - reach && x <= b.x + b.width + reach && y >= b.y - reach && y <= b.y + b.height + reach)) inside += 1;
+      }
+    }
+  }
+  return points > 0 && inside / points >= VACATED_COVERED_SHARE;
+}
+
+function contains(outer: Box, inner: Box): boolean {
+  return inner.x >= outer.x - 1 && inner.y >= outer.y - 1 && inner.x + inner.width <= outer.x + outer.width + 1 && inner.y + inner.height <= outer.y + outer.height + 1;
 }
 
 // A change near two areas is reported once, in the area its element overlaps most.
@@ -247,6 +440,3 @@ function selectAreas(areas: readonly Area[], ids: readonly string[] | undefined)
   return areas.filter((a) => ids.includes(a.id));
 }
 
-function safeSegment(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]/g, '_');
-}

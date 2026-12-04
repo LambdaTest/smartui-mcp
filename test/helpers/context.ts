@@ -3,15 +3,21 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Box } from '../../src/domain/types.js';
 import type { Crop, ImageCropper } from '../../src/imaging/cropper.js';
+import type { PageElement } from '../../src/domain/elements.js';
+import type { PixelDiffer } from '../../src/imaging/pixel-diff.js';
+import type { PdfTextReader } from '../../src/pdf/pdf-text.js';
 import { silentLogger } from '../../src/logging/logger.js';
 import { ToolRegistry } from '../../src/mcp/registry.js';
 import type { ToolResult } from '../../src/mcp/results.js';
 import type { ToolContext } from '../../src/mcp/tool.js';
 import { FileReviewStore } from '../../src/review/review-store.js';
 import { ActionsService } from '../../src/services/actions-service.js';
+import { LocalFilesService } from '../../src/services/local-files.js';
 import { EvidenceService, type EvidenceBudget } from '../../src/services/evidence-service.js';
 import { ReviewService } from '../../src/services/review-service.js';
 import { allTools } from '../../src/tools/index.js';
+import { HistoryService } from '../../src/services/history-service.js';
+import type { WriteMode } from '../../src/constants/index.js';
 import { FakeSmartUIApi } from './fake-api.js';
 
 export class FakeCropper implements ImageCropper {
@@ -28,14 +34,35 @@ export class FakeCropper implements ImageCropper {
   }
 }
 
-export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number } = {}) {
+export class FakeDiffer implements PixelDiffer {
+  boxes: Box[] = [];
+  calls = 0;
+
+  async diffBoxes(): Promise<Box[]> {
+    this.calls += 1;
+    return this.boxes;
+  }
+}
+
+// "PDFs" in tests are JSON: { "<page>": [elements] }.
+export class FakePdfText implements PdfTextReader {
+  async pageElements(pdf: Buffer, pageNumber: number): Promise<PageElement[] | null> {
+    return (JSON.parse(pdf.toString()) as Record<string, PageElement[]>)[String(pageNumber)] ?? null;
+  }
+}
+
+export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; maxScreenshots?: number; writes?: WriteMode; now?: () => number } = {}) {
   const api = new FakeSmartUIApi();
   const cropper = new FakeCropper();
+  const differ = new FakeDiffer();
+  const pdfText = new FakePdfText();
   const cropDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-crops-'));
   const evidence = new EvidenceService({
     api,
     artefacts: { get: (key) => api.getArtefact(key) },
     cropper,
+    differ,
+    pdfText,
     cropDir,
     ...(options.budget ? { budget: options.budget } : {}),
   });
@@ -44,8 +71,10 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     api,
     evidence,
     store: new FileReviewStore(reviewDir),
+    files: { removeCrops: (ids) => new LocalFilesService({ cropDir, reviewDir, cacheDir: '' }).removeCrops(ids) },
     now: () => new Date('2026-12-02T10:00:00Z'),
     ...(options.maxGroups ? { maxGroups: options.maxGroups } : {}),
+    ...(options.maxScreenshots ? { maxScreenshots: options.maxScreenshots } : {}),
   });
   const sleeps: number[] = [];
   const actions = new ActionsService({
@@ -56,8 +85,10 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
       sleeps.push(ms);
     },
   });
-  const context: ToolContext = { api, evidence, review, actions, log: silentLogger };
-  return { api, cropper, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context) };
+  const files = new LocalFilesService({ cropDir, reviewDir, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')) });
+  const history = new HistoryService({ api, evidence });
+  const context: ToolContext = { api, evidence, review, actions, history, files, log: silentLogger };
+  return { api, cropper, differ, pdfText, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context, options.writes ?? 'auto', options.now) };
 }
 
 export function text(result: ToolResult): string {

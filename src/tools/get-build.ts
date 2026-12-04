@@ -1,25 +1,35 @@
 import { z } from 'zod/v4';
+import { InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { requireFound } from '../smartui/smartui-api.js';
 import { buildId, projectId } from './inputs.js';
 import { countByStatus, presentBuild } from './present.js';
+
+const RECENT_BUILDS_MAX = 20;
 
 export const getBuild = defineTool({
   name: 'smartui_get_build',
   title: 'Get a SmartUI build',
   description:
     'Get one build of a SmartUI project with how many screenshots are in each status. Leave out build_id to get the ' +
-    'latest build of the project. Read-only.',
+    'latest build of the project. Set last to list the most recent builds instead, newest first, without the ' +
+    'per-status counts. Read-only.',
   input: z.object({
     project_id: projectId,
     build_id: buildId.optional().describe('Build id; leave out for the latest build'),
+    last: z.number().int().min(2).max(RECENT_BUILDS_MAX).optional().describe(`List this many recent builds, newest first (2 to ${RECENT_BUILDS_MAX}), instead of one build`),
   }).strict(),
   hints: READ_ONLY,
   async run(input, { api }) {
+    if (input.last) {
+      if (input.build_id) throw new InvalidInputError('Give build_id for one build or last for recent builds, not both.');
+      const builds = await api.listBuilds(input.project_id, input.last, 0);
+      return { summary: `${builds.length} most recent build(s), newest first.`, data: { builds: builds.map(presentBuild) } };
+    }
     const build = input.build_id
       ? requireFound(await api.getBuild(input.project_id, input.build_id), `Build ${input.build_id} was not found in project ${input.project_id}.`)
       : requireFound(await api.getLatestBuild(input.project_id), `Project ${input.project_id} has no builds.`);
-    const { screenshots } = await api.getBuildScreenshots(input.project_id, build.id);
+    const { screenshots } = await api.getBuildScreenshots(input.project_id, build.id, undefined, { fresh: true });
     const counts = countByStatus(screenshots);
     const needsReview = counts.changes_found + counts.under_review + counts.new;
     return {

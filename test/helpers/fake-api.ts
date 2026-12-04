@@ -1,11 +1,14 @@
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
-import type { Build, BuildScreenshots, Project } from '../../src/domain/types.js';
+import type { Build, BuildScreenshots, Project, Screenshot } from '../../src/domain/types.js';
 import type {
   AIDiffRequest,
   AIDiffResult,
+  ComparisonRequest,
+  ComparisonState,
   CreatedProject,
   CreateProjectRequest,
+  RegionSaveReport,
   SaveRegionsRequest,
   ScreenshotUpdate,
   SmartUIApi,
@@ -19,7 +22,10 @@ export class FakeSmartUIApi implements SmartUIApi {
   readonly artefacts = new Map<string, Buffer>();
   readonly artefactRequests: string[] = [];
   mappings: ScreenshotMapping[] = [];
+  // Set to answer per screenshot name; otherwise every name gets `mappings`.
+  mappingsFor: ((screenshotName: string) => ScreenshotMapping[]) | null = null;
   readonly savedRegions: SaveRegionsRequest[] = [];
+  anchorReport: RegionSaveReport['anchored'] = null;
   readonly updates: ScreenshotUpdate[] = [];
   // Applies each update to the stored screenshots, like DES does, unless set to false to simulate a write that did not land.
   applyUpdates = true;
@@ -39,8 +45,21 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.builds.get(buildId) ?? null;
   }
 
-  async getBuildScreenshots(): Promise<BuildScreenshots> {
-    return this.screenshots;
+  // Screenshots of builds other than the one in `screenshots`, for tests that look across builds.
+  readonly screenshotsByBuild = new Map<string, Screenshot[]>();
+  // Newest first, as SmartUI lists them.
+  buildList: Build[] = [];
+  readonly screenshotListRequests: { buildId: string; screenshotName: string | undefined }[] = [];
+
+  async getBuildScreenshots(_projectId?: string, buildId?: string, screenshotName?: string): Promise<BuildScreenshots> {
+    if (buildId) this.screenshotListRequests.push({ buildId, screenshotName });
+    const other = buildId ? this.screenshotsByBuild.get(buildId) : undefined;
+    if (!other) return this.screenshots;
+    return { build: { id: buildId!, name: '' }, screenshots: other.filter((s) => !screenshotName || s.name === screenshotName) };
+  }
+
+  async listBuilds(_projectId: string, limit: number, offset: number): Promise<Build[]> {
+    return this.buildList.slice(offset, offset + limit);
   }
 
   async getArtefact(key: string): Promise<Buffer | null> {
@@ -48,14 +67,15 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.artefacts.get(key) ?? null;
   }
 
-  async getScreenshotMappings(): Promise<ScreenshotMapping[]> {
-    return this.mappings;
+  async getScreenshotMappings(_projectId: string, _buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {
+    return this.mappingsFor ? this.mappingsFor(screenshotName) : this.mappings;
   }
 
-  async saveRegions(request: SaveRegionsRequest): Promise<void> {
+  async saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport> {
     this.savedRegions.push(request);
     const mapping = this.mappings.find((m) => m.currentScreenshotId === request.currentScreenshotId);
     if (mapping) mapping.regions = request.regions.map((r) => toRegion(r as never));
+    return { anchored: this.anchorReport };
   }
 
   async updateScreenshots(update: ScreenshotUpdate): Promise<string> {
@@ -75,6 +95,18 @@ export class FakeSmartUIApi implements SmartUIApi {
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {
     this.createdProjects.push(request);
     return { id: 'new-project', name: request.name, category: request.category, platform: request.category };
+  }
+
+  // Answers for getComparison, oldest first; "ready" with the screenshot's own status once the queue is empty.
+  comparisonStates: ComparisonState[] = [];
+  readonly comparisonRequests: ComparisonRequest[] = [];
+
+  async getComparison(request: ComparisonRequest): Promise<ComparisonState> {
+    this.comparisonRequests.push(request);
+    const queued = this.comparisonStates.shift();
+    if (queued) return queued;
+    const shot = this.screenshots.screenshots.find((s) => s.id === request.currentScreenshotId);
+    return { state: 'ready', status: shot?.status ?? 'other', mismatchPercentage: shot?.mismatchPercentage ?? null };
   }
 
   setJson(key: string, value: unknown): void {

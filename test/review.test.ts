@@ -20,6 +20,26 @@ function input(id: string, variant: string, areas: ScreenshotPlanInput['areas'],
 }
 
 describe('planGroups', () => {
+  it('gives each change in a whole-page area its own group, and judges knock-on moves once per cause', () => {
+    const banner = { kind: 'new' as const, elementId: '/html/body/main/div[1]', after: 'Cards expire soon', label: 'needs_verdict' as const };
+    const cause = [{ kind: 'new', elementId: '/html/body/main/div[1]', text: 'Cards expire soon' }];
+    const pushedTable = { kind: 'moved' as const, elementId: '/html/body/main/table', dx: 0, dy: 44, label: 'knock_on' as const, causedBy: cause };
+    const pushedCard = { kind: 'moved' as const, elementId: '/html/body/main/div[2]', dx: 0, dy: 44, label: 'knock_on' as const, causedBy: cause };
+    const page = area('a1', { x: 0, y: 0, width: 1280, height: 600 });
+    const { groups } = planGroups(
+      [
+        input('chrome', 'chrome 1280', [{ area: page, changes: [heading, banner, pushedTable, pushedCard] }]),
+        input('firefox', 'firefox 1280', [{ area: page, changes: [heading, banner, pushedTable, pushedCard] }]),
+      ],
+      60,
+    );
+    expect(groups.map((g) => [g.summary, g.members.map((m) => m.variant), g.labels, g.largestMovePx])).toEqual([
+      ['"Profile settings" became "Account settings"', ['chrome 1280', 'firefox 1280'], ['needs_verdict'], 0],
+      ['new "Cards expire soon"', ['chrome 1280', 'firefox 1280'], ['needs_verdict'], 0],
+      ['2 element(s) moved or resized only because of the new "Cards expire soon"', ['chrome 1280', 'firefox 1280'], ['knock_on'], 0],
+    ]);
+  });
+
   it('groups the same page change across variants and keeps pixel-only changes per place', () => {
     const { groups } = planGroups(
       [
@@ -65,13 +85,13 @@ describe('planGroups', () => {
 function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}): ReviewFile {
   return {
     version: 1, projectId: 'p', buildId: 'b', buildName: 'B', scope: { screenshotName: null, variant: null },
-    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0,
+    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0,
   };
 }
 
 function group(overrides: Partial<ReviewGroup> = {}): ReviewGroup {
   return {
-    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, finding: null,
+    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, largestPushPx: 0, elements: [], causes: [], finding: null,
     members: [{ screenshotId: 'chrome', screenshotName: 'Account', variant: 'chrome', areaIds: ['a1', 'a2'], rects: [rect, rect] }],
     ...overrides,
   };
@@ -199,9 +219,9 @@ describe('review tools, end to end', () => {
 
   it('reviews the latest build when build_id is left out, and resets on request', async () => {
     const { api, registry } = setup();
-    api.latest = { id: 'b', number: 2, name: 'mcp-e2e-changes', status: 'completed', branch: null, isBaseline: false, baselineBuildId: null, partial: false, commitId: null, createdAt: null, category: 'omni' };
+    api.latest = { id: 'b', number: 2, name: 'mcp-e2e-changes', status: 'completed', branch: null, isBaseline: false, baselineBuildId: null, partial: false, commitId: null, createdAt: null, category: 'omni', comparisonStrategy: 'smart-ignore' };
     expect(data(await registry.call('smartui_get_review_next', { project_id: 'p' })).build_id).toBe('b');
-    expect(data(await registry.call('smartui_reset_review', REF)).deleted).toBe(true);
+    expect(data(await registry.call('smartui_clean_local_files', REF)).deleted).toBe(true);
     expect(data(await registry.call('smartui_finish_review', REF)).error.code).toBe('not_found');
   });
 });

@@ -1,5 +1,6 @@
-import { depth, isAncestor, type PageElement } from './elements.js';
+import { depth, isAncestor, TEXT_RUN_TAG, type PageElement } from './elements.js';
 import { areaOf, intersects, pad } from './geometry.js';
+import type { MoveCause, MoveExplanation } from './move-causes.js';
 import type { Box } from './types.js';
 
 export const CHANGE_KINDS = ['missing', 'new', 'text', 'moved', 'resized', 'style', 'state'] as const;
@@ -19,6 +20,9 @@ export interface ElementChange {
   dh?: number;
   styles?: { property: string; before: string; after: string }[];
   descendants?: number;
+  // For moves: the inserted, removed or resized elements that pushed this one, and whether they account for all of it.
+  causedBy?: MoveCause[];
+  knockOn?: boolean;
 }
 
 export interface AreaDomDiff {
@@ -36,78 +40,39 @@ export interface DomDiffOptions {
 
 export const DEFAULT_DOM_DIFF_OPTIONS: DomDiffOptions = { maxChanges: 12, areaPadding: 8, wrapperRatio: 4, maxStyleProperties: 5 };
 
-export interface ElementPair {
-  baseline: PageElement | null;
-  current: PageElement | null;
-}
+export { pairElements, type ElementPair } from './pair-elements.js';
+import type { ElementPair } from './pair-elements.js';
 
-interface Unpaired {
-  pairs: ElementPair[];
-  baseline: PageElement[];
-  current: PageElement[];
-}
 
-// Inserting one node renumbers its later siblings in every XPath, so exact XPath alone reports false removals and additions.
-// Later passes pair what is left by HTML id, by tag and text, by being the parent of already-paired children, and by
-// XPath without sibling numbers.
-export function pairElements(baseline: readonly PageElement[], current: readonly PageElement[]): ElementPair[] {
-  let state = pairByKey([...baseline], [...current], (e) => e.elementId, { pairs: [] });
-  state = pairByKey(state.baseline, state.current, (e) => (e.attrId ? `${e.tag}#${e.attrId}` : null), state);
-  state = pairByKey(state.baseline, state.current, (e) => (e.text ? `${e.tag}|${e.text}` : null), state);
-  state = pairByParent(state);
-  state = pairByKey(state.baseline, state.current, (e) => `${e.tag}|${e.elementId.replace(/\[\d+\]/g, '')}`, state);
-  return [
-    ...state.pairs,
-    ...state.baseline.map((e) => ({ baseline: e, current: null })),
-    ...state.current.map((e) => ({ baseline: null, current: e })),
-  ];
-}
-
-function pairByParent(start: Unpaired): Unpaired {
-  let state = start;
-  for (let changed = true; changed; ) {
-    changed = false;
-    const counterpart = new Map(state.pairs.filter((p) => p.baseline && p.current).map((p) => [p.baseline!.elementId, p.current!.elementId]));
-    const currentById = new Map(state.current.map((e) => [e.elementId, e]));
-    const restBaseline: PageElement[] = [];
-    const paired = new Set<PageElement>();
-    for (const element of state.baseline) {
-      const parents = new Set(
-        [...counterpart].filter(([childId]) => parentOf(childId) === element.elementId).map(([, currentChildId]) => parentOf(currentChildId)),
-      );
-      const [onlyParent] = parents;
-      const match = parents.size === 1 && onlyParent ? currentById.get(onlyParent) : undefined;
-      if (match && match.tag === element.tag && !paired.has(match)) {
-        state.pairs.push({ baseline: element, current: match });
-        paired.add(match);
-        changed = true;
-      } else {
-        restBaseline.push(element);
-      }
-    }
-    state = { pairs: state.pairs, baseline: restBaseline, current: state.current.filter((e) => !paired.has(e)) };
-  }
-  return state;
-}
-
-function parentOf(elementId: string): string {
-  return elementId.slice(0, elementId.lastIndexOf('/'));
-}
-
-export function diffArea(pairs: readonly ElementPair[], area: Box, options: DomDiffOptions = DEFAULT_DOM_DIFF_OPTIONS): AreaDomDiff {
+export function diffArea(
+  pairs: readonly ElementPair[],
+  area: Box,
+  options: DomDiffOptions = DEFAULT_DOM_DIFF_OPTIONS,
+  explanations: ChangeExplanations = {},
+  side: 'current' | 'baseline' = 'current',
+): AreaDomDiff {
   const window = pad(area, options.areaPadding);
   const candidates: ElementChange[] = [];
   for (const pair of pairs) {
-    const inArea = (pair.current && intersects(pair.current.box, window)) || (pair.baseline && intersects(pair.baseline.box, window));
-    if (!inArea) continue;
+    // An area marks pixels on one image, so an element belongs to it by where it is on that image; an element that
+    // only used to be there has moved away, and its own change, if any, shows where it is now.
+    const placed = side === 'current' ? (pair.current ?? pair.baseline) : (pair.baseline ?? pair.current);
+    if (!placed || !intersects(placed.box, window)) continue;
     const isWrapper = [pair.current, pair.baseline].some((e) => e && areaOf(e.box) > options.wrapperRatio * areaOf(area));
-    candidates.push(...changesFor(pair, isWrapper, options));
+    candidates.push(...changesFor(pair, isWrapper, options, explanations));
   }
   const changes = collapse(candidates);
-  return { changes: changes.slice(0, options.maxChanges), truncated: Math.max(0, changes.length - options.maxChanges) };
+  return { changes: keepWhatMatters(changes, options.maxChanges), truncated: Math.max(0, changes.length - options.maxChanges) };
 }
 
-function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptions): ElementChange[] {
+export interface ChangeExplanations {
+  moves?: ReadonlyMap<string, MoveExplanation>;
+  resizes?: ReadonlyMap<string, MoveExplanation>;
+}
+
+const SIZE_PROPERTIES = new Set(['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height']);
+
+function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptions, explanations: ChangeExplanations): ElementChange[] {
   const { baseline, current } = pair;
   if (baseline && !current) return [{ kind: 'missing', elementId: baseline.elementId, tag: baseline.tag, box: baseline.box, ...textIf('before', baseline.text) }];
   if (current && !baseline) return [{ kind: 'new', elementId: current.elementId, tag: current.tag, box: current.box, ...textIf('after', current.text) }];
@@ -118,14 +83,28 @@ function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptio
   if (baseline.text !== current.text) changes.push({ kind: 'text', ...base, before: baseline.text, after: current.text });
   const dx = round(current.box.x - baseline.box.x);
   const dy = round(current.box.y - baseline.box.y);
-  if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) changes.push({ kind: 'moved', ...base, dx, dy });
+  if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
+    const explanation = explanations.moves?.get(current.elementId);
+    const cause = explanation && explanation.causes.length > 0 ? { causedBy: explanation.causes, knockOn: explanation.explained } : {};
+    changes.push({ kind: 'moved', ...base, dx, dy, ...cause });
+  }
   // A large block that moved is a real layout change; its size and styles are what churn on page wrappers.
-  if (isWrapper) return changes;
+  // A PDF text run's size follows from its text, so only its text and position say anything.
+  if (isWrapper || current.tag === TEXT_RUN_TAG) return changes;
 
   const dw = round(current.box.width - baseline.box.width);
   const dh = round(current.box.height - baseline.box.height);
-  if (Math.abs(dw) >= 1 || Math.abs(dh) >= 1) changes.push({ kind: 'resized', ...base, dw, dh });
-  const styles = styleChanges(baseline.styles, current.styles).slice(0, options.maxStyleProperties);
+  const resize = explanations.resizes?.get(current.elementId);
+  const resized = Math.abs(dw) >= 1 || Math.abs(dh) >= 1;
+  if (resized) {
+    const cause = resize && resize.causes.length > 0 ? { causedBy: resize.causes, knockOn: resize.explained } : {};
+    changes.push({ kind: 'resized', ...base, dw, dh, ...cause });
+  }
+  // A size the content explains also shows up as a computed width or height; that restyle is the same change.
+  const sizeExplained = resized && resize?.explained === true;
+  const styles = styleChanges(baseline.styles, current.styles)
+    .filter((s) => !(sizeExplained && SIZE_PROPERTIES.has(s.property)))
+    .slice(0, options.maxStyleProperties);
   if (styles.length > 0) changes.push({ kind: 'style', ...base, styles });
   if (baseline.state !== current.state) changes.push({ kind: 'state', ...base });
   return changes;
@@ -146,44 +125,32 @@ function collapse(changes: readonly ElementChange[]): ElementChange[] {
   return [...kept, ...innermostText].sort((a, b) => CHANGE_KINDS.indexOf(a.kind) - CHANGE_KINDS.indexOf(b.kind));
 }
 
+const LAYOUT_BREAK_PX = 3;
+
+// When a list is cut, neither kind of change may crowd the other out: a dozen changed timestamps must not hide a
+// button that moved, nor a dozen moves a changed price. Unexplained moves and content changes take turns; moves
+// another change accounts for fill what is left. The kept changes stay in their usual order.
+function keepWhatMatters(changes: readonly ElementChange[], limit: number): ElementChange[] {
+  if (changes.length <= limit) return [...changes];
+  const isBreak = (c: ElementChange) => !c.knockOn && (c.kind === 'moved' || c.kind === 'resized') && [c.dx, c.dy, c.dw, c.dh].some((d) => Math.abs(d ?? 0) > LAYOUT_BREAK_PX);
+  const breaks = changes.filter(isBreak);
+  const content = changes.filter((c) => !c.knockOn && !isBreak(c));
+  const pushed = changes.filter((c) => c.knockOn);
+  const kept = new Set<ElementChange>();
+  for (let i = 0; kept.size < limit && (i < breaks.length || i < content.length); i++) {
+    if (i < content.length) kept.add(content[i]!);
+    if (kept.size < limit && i < breaks.length) kept.add(breaks[i]!);
+  }
+  for (const change of pushed) if (kept.size < limit) kept.add(change);
+  return changes.filter((c) => kept.has(c));
+}
+
 function sameEffect(ancestor: ElementChange, change: ElementChange): boolean {
   if (ancestor.kind === 'missing' || ancestor.kind === 'new') return ancestor.kind === change.kind;
   if (ancestor.kind === 'moved' && change.kind === 'moved') return ancestor.dx === change.dx && ancestor.dy === change.dy;
   return false;
 }
 
-function pairByKey(
-  baseline: readonly PageElement[],
-  current: readonly PageElement[],
-  key: (e: PageElement) => string | null,
-  state: { pairs: ElementPair[] },
-): Unpaired {
-  const uniqueCurrent = uniqueBy(current, key);
-  const uniqueBaseline = uniqueBy(baseline, key);
-  const pairs = state.pairs;
-  const pairedCurrent = new Set<PageElement>();
-  const restBaseline: PageElement[] = [];
-  for (const element of baseline) {
-    const k = key(element);
-    const match = k && uniqueBaseline.has(k) ? uniqueCurrent.get(k) : undefined;
-    if (match && !pairedCurrent.has(match)) {
-      pairs.push({ baseline: element, current: match });
-      pairedCurrent.add(match);
-    } else {
-      restBaseline.push(element);
-    }
-  }
-  return { pairs, baseline: restBaseline, current: current.filter((e) => !pairedCurrent.has(e)) };
-}
-
-function uniqueBy(elements: readonly PageElement[], key: (e: PageElement) => string | null): Map<string, PageElement> {
-  const seen = new Map<string, PageElement | null>();
-  for (const element of elements) {
-    const k = key(element);
-    if (k) seen.set(k, seen.has(k) ? null : element);
-  }
-  return new Map([...seen].filter((entry): entry is [string, PageElement] => entry[1] !== null));
-}
 
 function styleChanges(before: Record<string, string>, after: Record<string, string>) {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);

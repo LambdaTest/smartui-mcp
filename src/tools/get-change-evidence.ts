@@ -1,7 +1,7 @@
 import { z } from 'zod/v4';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
-import { presentAreaDom, presentCrop, presentScreenshot, variantLabel } from './present.js';
+import { presentAreaDom, presentCrop, presentHint, presentScreenshot, variantLabel } from './present.js';
 
 export const getChangeEvidence = defineTool({
   name: 'smartui_get_change_evidence',
@@ -45,6 +45,7 @@ export const getChangeEvidence = defineTool({
           crops: a.crops ? a.crops.map(presentCrop) : null,
         })),
         remaining_area_ids: page.remainingAreaIds,
+        hints: (await evidence.hints(page.screenshot, page.source, page.allAreas, page.areas.flatMap((a) => a.dom?.changes.map((c) => c.label) ?? []))).map(presentHint),
       },
       images: page.images,
     };

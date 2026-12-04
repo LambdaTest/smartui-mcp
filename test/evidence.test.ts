@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { data, testContext, text } from './helpers/context.js';
-import { BUILD_PREFIX, screenshot } from './helpers/fixtures.js';
+import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 
 const REF = { project_id: 'p', build_id: 'b', screenshot_id: 'ss-1' };
 const CURRENT = `${BUILD_PREFIX}/base-screenshots/pricing.png`;
@@ -28,6 +28,8 @@ function setup(options: Parameters<typeof testContext>[0] = {}) {
   return ctx;
 }
 
+const seenAreas = (reviewDir: string) => JSON.parse(fs.readFileSync(`${reviewDir}/p/b.json`, 'utf8')).evidence['ss-1'];
+
 describe('smartui_get_dom_changes', () => {
   it('explains an area from the page structure and leaves the other unexplained', async () => {
     const { registry } = setup();
@@ -48,7 +50,63 @@ describe('smartui_get_dom_changes', () => {
     ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
     const result = await ctx.registry.call('smartui_get_dom_changes', REF);
     expect(data(result).dom_available).toEqual({ baseline: true, current: false });
-    expect(text(result)).toContain('no page structure was captured for the current screenshot;');
+    expect(text(result)).toContain('no page structure was captured for the current screenshot; crops of 2 area(s) instead.');
+  });
+
+  it('falls back to crops of every area when there is no page structure, and counts them as seen', async () => {
+    const ctx = setup();
+    ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
+    ctx.api.builds.set('b', build({ id: 'b' }));
+    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
+    const result = await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(data(result).areas.map((a: { crops: unknown[] | null }) => a.crops?.length)).toEqual([3, 3]);
+    expect(result.content.filter((c) => c.type === 'image')).toHaveLength(6);
+    expect(seenAreas(ctx.reviewDir)).toEqual(['a1', 'a2']);
+  });
+
+  it('crops with more room around the change when there is no page structure', async () => {
+    const ctx = setup();
+    ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
+    await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(ctx.cropper.regions[0]).toEqual({ x: 36, y: 36, width: 248, height: 158 });
+  });
+
+  it('removes a review\'s crops when the review is reset', async () => {
+    const ctx = setup();
+    ctx.api.builds.set('b', build({ id: 'b' }));
+    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
+    await ctx.registry.call('smartui_get_change_evidence', REF);
+    expect(fs.existsSync(`${ctx.cropDir}/ss-1`)).toBe(true);
+    await ctx.registry.call('smartui_clean_local_files', { project_id: 'p', build_id: 'b' });
+    expect(fs.existsSync(`${ctx.cropDir}/ss-1`)).toBe(false);
+  });
+
+  it('counts only the areas the page changes explain as seen', async () => {
+    const ctx = setup();
+    ctx.api.builds.set('b', build({ id: 'b' }));
+    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
+    await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(seenAreas(ctx.reviewDir)).toEqual(['a1']);
+  });
+});
+
+describe('strict builds', () => {
+  it('takes areas from the changed pixels instead of the Smart Ignore boxes, looking the strategy up once', async () => {
+    const ctx = setup();
+    ctx.api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'p2p' }));
+    ctx.differ.boxes = [{ x: 0, y: 0, width: 40, height: 40 }];
+    const result = await ctx.registry.call('smartui_get_diff_areas', REF);
+    expect(data(result)).toMatchObject({ diff_source: 'strict', areas: [{ area_id: 'a1', rect: { x: 0, y: 0, width: 40, height: 40 } }] });
+    await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(ctx.differ.calls).toBe(1);
+  });
+
+  it('keeps the Smart Ignore boxes for Smart Ignore builds', async () => {
+    const ctx = setup();
+    const result = await ctx.registry.call('smartui_get_diff_areas', REF);
+    expect(data(result)).toMatchObject({ diff_source: 'smart_ignore' });
+    expect(data(result).areas).toHaveLength(2);
+    expect(ctx.differ.calls).toBe(0);
   });
 });
 

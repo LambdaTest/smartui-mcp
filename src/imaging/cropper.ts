@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { EVIDENCE } from '../constants/index.js';
+import { EVIDENCE, MAX_IMAGE_PIXELS } from '../constants/index.js';
 import { clamp } from '../domain/geometry.js';
 import type { Box } from '../domain/types.js';
 
@@ -23,8 +23,7 @@ export interface ImageCropper {
 
 const DEFAULTS: CropOptions = { maxEdge: EVIDENCE.MAX_CROP_EDGE_PX, maxBytes: EVIDENCE.MAX_IMAGE_BYTES };
 
-// Huge full-page PNGs are legitimate; this only stops a corrupt or hostile file from exhausting memory.
-const MAX_INPUT_PIXELS = 268_402_689;
+const MAX_INPUT_PIXELS = MAX_IMAGE_PIXELS;
 
 export class SharpCropper implements ImageCropper {
   async size(image: Buffer): Promise<{ width: number; height: number } | null> {
