@@ -43,6 +43,11 @@ interface Candidate extends MoveCause {
 const MIN_PX = 1;
 const DRIFT_PX = 3;
 const EDGE_TOLERANCE_PX = 1;
+// An inserted or removed element pushes by its own size plus the empty space around it. Its size is known; its
+// margins are not captured, so this much is allowed for them. On real pages the space was 16 to 21 pixels.
+const SPACING_PX = 48;
+// A PDF page is captured at 300 dots per inch and a web page at 96, so the same space is this many times larger.
+const DOCUMENT_SCALE = 300 / 96;
 
 // An inserted banner pushes down everything after it, so a move is first measured against the parent's own move and
 // then attributed to a sibling before it that was inserted, removed or resized in the same direction. Parent resizes
@@ -66,10 +71,10 @@ export function explainMoves(pairs: readonly ElementPair[]): Map<string, MoveExp
       if (Math.abs(inherited.delta) >= MIN_PX) causes.push(...(fromParent?.causes ?? []));
       const own = delta - inherited.delta;
       if (Math.abs(own) < MIN_PX) return { delta, explained: inherited.explained };
-      const cause = findCause(pair, name, own, candidates.get(parentOf(pair.current.elementId)) ?? []);
-      if (cause) causes.push(cause);
+      const pushers = findCauses(pair, name, own, candidates.get(parentOf(pair.current.elementId)) ?? []);
+      causes.push(...pushers.causes);
       // A leftover within rendering drift does not turn an explained move back into a layout break.
-      return { delta, explained: (cause !== null || Math.abs(own) <= DRIFT_PX) && inherited.explained };
+      return { delta, explained: (pushers.accountsForIt || Math.abs(own) <= DRIFT_PX) && inherited.explained };
     };
     const result = { x: axis('x'), y: axis('y'), causes: [] as MoveCause[] };
     result.causes = dedupe(causes);
@@ -110,17 +115,61 @@ function siblingCandidates(pairs: readonly ElementPair[], byBaselineId: Map<stri
   return byParent;
 }
 
-function findCause(pair: Matched, axis: Axis, own: number, siblings: readonly Candidate[]): MoveCause | null {
+// The changes that could have pushed this element along one axis, and whether they are enough to account for how
+// far it went. A change pushes only what comes after it in the same column (for a push down or up) or the same row
+// (for a push sideways), and only about as far as its own size: a two-pixel line does not move a section 400 pixels.
+function findCauses(pair: Matched, axis: Axis, own: number, siblings: readonly Candidate[]): { causes: MoveCause[]; accountsForIt: boolean } {
+  const direction = Math.sign(own);
+  // A line of PDF text is captured only as wide as its words, though it takes its whole row of the page: it has
+  // no column to compare, and two cells of one inserted table row are one row's worth of push, not two.
+  const document = pair.current.tag === TEXT_RUN_TAG;
+  const scale = document ? DOCUMENT_SCALE : 1;
+  const along: Candidate[] = [];
   for (const sibling of siblings) {
     if (sibling.pair === pair) continue;
     const element = sibling.side === 'current' ? pair.current.box : pair.baseline.box;
-    if (!before(sibling.box, element, axis)) continue;
-    const push = sibling.kind === 'new' ? 1 : sibling.kind === 'missing' ? -1 : Math.sign((axis === 'x' ? sibling.dw : sibling.dh) ?? 0);
-    if (push !== 0 && push === Math.sign(own)) {
-      return strip(sibling);
+    if (!before(sibling.box, element, axis) || !(document || sameLane(sibling.box, element, axis))) continue;
+    if (pushOf(sibling, axis, scale).direction === direction) along.push(sibling);
+  }
+  if (along.length === 0) return { causes: [], accountsForIt: false };
+  // Only an upper limit: a layout can absorb part of a push (a gap that closes, a row that wraps), but nothing is
+  // pushed further than the size of what pushed it.
+  const most = (document ? oneFromEachRow(along, axis) : along).reduce((sum, c) => sum + pushOf(c, axis, scale).most, 0);
+  return { causes: along.map(strip), accountsForIt: Math.abs(own) <= most + DRIFT_PX };
+}
+
+// Candidates that share a line along the axis push together, so only the largest of each line counts.
+function oneFromEachRow(candidates: readonly Candidate[], axis: Axis): Candidate[] {
+  const start = (c: Candidate) => (axis === 'y' ? c.box.y : c.box.x);
+  const size = (c: Candidate) => (axis === 'y' ? c.box.height : c.box.width);
+  const rows: Candidate[] = [];
+  for (const candidate of [...candidates].sort((a, b) => start(a) - start(b))) {
+    const last = rows[rows.length - 1];
+    if (last && start(candidate) < start(last) + size(last) - EDGE_TOLERANCE_PX) {
+      if (size(candidate) > size(last)) rows[rows.length - 1] = candidate;
+    } else {
+      rows.push(candidate);
     }
   }
-  return null;
+  return rows;
+}
+
+// Which way one change pushes what follows it, and the furthest it can: a resize by its change in size, an
+// inserted or removed element by its size plus the allowed space around it.
+function pushOf(candidate: Candidate, axis: Axis, scale: number): { direction: number; most: number } {
+  if (candidate.kind === 'resized') {
+    const change = (axis === 'x' ? candidate.dw : candidate.dh) ?? 0;
+    return { direction: Math.sign(change), most: Math.abs(change) };
+  }
+  const size = axis === 'x' ? candidate.box.width : candidate.box.height;
+  return { direction: candidate.kind === 'new' ? 1 : -1, most: size + SPACING_PX * scale };
+}
+
+// Content pushes what shares its column or row, not what sits beside it in another one.
+function sameLane(sibling: Box, element: Box, axis: Axis): boolean {
+  return axis === 'y'
+    ? sibling.x < element.x + element.width - EDGE_TOLERANCE_PX && element.x < sibling.x + sibling.width - EDGE_TOLERANCE_PX
+    : sibling.y < element.y + element.height - EDGE_TOLERANCE_PX && element.y < sibling.y + sibling.height - EDGE_TOLERANCE_PX;
 }
 
 // Only a sibling that ends before the element starts on that axis can push it in normal flow.
@@ -184,19 +233,27 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
     const kids = (children.get(pair.current.elementId) ?? []).filter((c) => c.pair !== pair);
     const causes: MoveCause[] = [];
     let explained = true;
+    const scale = pair.current.tag === TEXT_RUN_TAG ? DOCUMENT_SCALE : 1;
     if (Math.abs(dh) >= MIN_PX) {
-      const cause = kids.find((c) => pushes(c, 'y') === Math.sign(dh));
-      if (cause) causes.push(strip(cause));
-      else explained = false;
+      const growth = accountFor(dh, kids, 'y', scale);
+      causes.push(...growth.causes);
+      if (!growth.accountsForIt) explained = false;
     }
     if (Math.abs(dw) >= MIN_PX) {
       const parent = nearestMatchedAncestor(pair.current.elementId, byCurrentId);
       const parentDw = parent ? parent.current.box.width - parent.baseline.box.width : 0;
-      const fromParent = parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw);
+      // A child takes its width from its parent, so it changes by no more than the parent did.
+      const fromParent = parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw) && Math.abs(dw) <= Math.abs(parentDw) + DRIFT_PX;
       const union = isUnionOf(pair.current.box, currentChildren.get(pair.current.elementId) ?? []);
-      const fromChild = union ? kids.find((c) => pushes(c, 'x') === Math.sign(dw)) : undefined;
+      const fromChildren = union ? accountFor(dw, kids, 'x', scale) : { causes: [], accountsForIt: false };
+      // Or a neighbour in the same row gave up, or took, exactly this much: a sidebar 40px narrower leaves the
+      // content beside it 40px wider.
+      const neighbour = (children.get(parentOf(pair.current.elementId)) ?? []).find(
+        (c) => c.pair !== pair && c.kind === 'resized' && Math.abs((c.dw ?? 0) + dw) <= DRIFT_PX && sameLane(c.box, pair.baseline.box, 'x'),
+      );
       if (fromParent) causes.push({ kind: 'resized', ...describe(parent.current), dw: round(parentDw), dh: round(parent.current.box.height - parent.baseline.box.height) });
-      else if (fromChild) causes.push(strip(fromChild));
+      else if (fromChildren.accountsForIt) causes.push(...fromChildren.causes);
+      else if (neighbour) causes.push(strip(neighbour));
       else explained = false;
     }
     if (causes.length > 0) explanations.set(pair.current.elementId, { explained, causes: dedupe(causes) });
@@ -204,10 +261,13 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
   return explanations;
 }
 
-function pushes(candidate: Candidate, axis: Axis): number {
-  if (candidate.kind === 'new') return 1;
-  if (candidate.kind === 'missing') return -1;
-  return Math.sign((axis === 'x' ? candidate.dw : candidate.dh) ?? 0);
+// Whether what changed inside a container is enough for how much the container itself changed size: it grows by
+// about the size of what was added to it, not by 500 pixels because a child is one pixel taller.
+function accountFor(change: number, kids: readonly Candidate[], axis: Axis, scale: number): { causes: MoveCause[]; accountsForIt: boolean } {
+  const along = kids.filter((kid) => pushOf(kid, axis, scale).direction === Math.sign(change));
+  if (along.length === 0) return { causes: [], accountsForIt: false };
+  const most = along.reduce((sum, kid) => sum + pushOf(kid, axis, scale).most, 0);
+  return { causes: along.map(strip), accountsForIt: Math.abs(change) <= most + DRIFT_PX };
 }
 
 function strip(candidate: Candidate): MoveCause {

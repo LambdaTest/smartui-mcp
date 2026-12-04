@@ -237,3 +237,107 @@ describe('matching', () => {
     expect(pairs.find((p) => p.baseline?.text.startsWith('ご請求'))?.current?.text).toBe('ご請求金額は合計で二千円です');
   });
 });
+
+describe('what counts as being pushed', () => {
+  const at = (elementId: string, box: [number, number, number, number], extra: Partial<PageElement> = {}): PageElement => ({
+    elementId, tag: elementId.split('/').pop()!.replace(/\[.*/, ''), attrId: null, classes: [], text: '', box: { x: box[0], y: box[1], width: box[2], height: box[3] }, styles: {}, state: '', ...extra,
+  });
+  const body = at('/html/body', [0, 0, 1280, 2000]);
+  const moves = async (baseline: PageElement[], current: PageElement[]) => {
+    const { explainMoves, explainResizes } = await import('../src/domain/move-causes.js');
+    const pairs = pairElements(baseline, current);
+    return { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
+  };
+
+  it('does not let a 2px line excuse a section that moved 402px', async () => {
+    const section = (y: number) => at('/html/body/section', [0, y, 1280, 300], { text: 'Checkout' });
+    const { moves: m } = await moves([body, section(100)], [body, at('/html/body/hr', [0, 90, 1280, 2]), section(502)]);
+    expect(m.get('/html/body/section')?.explained).toBe(false);
+  });
+
+  it('still lets a 28px banner explain a 44px push, margins included', async () => {
+    const section = (y: number) => at('/html/body/section', [0, y, 1280, 300], { text: 'Checkout' });
+    const { moves: m } = await moves([body, section(100)], [body, at('/html/body/div', [0, 100, 1280, 28], { text: 'Sale' }), section(144)]);
+    expect(m.get('/html/body/section')).toMatchObject({ explained: true, causes: [{ kind: 'new', text: 'Sale' }] });
+  });
+
+  it('does not let a sibling 1px taller excuse a footer that dropped 300px', async () => {
+    const { moves: m } = await moves(
+      [body, at('/html/body/p', [0, 100, 1280, 40], { text: 'Intro' }), at('/html/body/footer', [0, 200, 1280, 60], { text: 'Terms' })],
+      [body, at('/html/body/p', [0, 100, 1280, 41], { text: 'Intro' }), at('/html/body/footer', [0, 500, 1280, 60], { text: 'Terms' })],
+    );
+    expect(m.get('/html/body/footer')?.explained).toBe(false);
+  });
+
+  it('does not blame a change in another column', async () => {
+    const left = (extra: PageElement[]) => [at('/html/body/aside', [0, 0, 300, 800]), ...extra];
+    const button = (y: number) => at('/html/body/main/button', [600, y, 120, 40], { text: 'Pay' });
+    const main = at('/html/body/main', [300, 0, 980, 800]);
+    const { moves: m } = await moves(
+      [body, ...left([at('/html/body/aside/p', [0, 200, 300, 20], { text: 'Menu' })]), main, button(100)],
+      [body, ...left([at('/html/body/aside/span', [0, 0, 20, 20], { text: 'New' }), at('/html/body/aside/p', [0, 220, 300, 20], { text: 'Menu' })]), main, button(400)],
+    );
+    expect(m.get('/html/body/main/button')?.explained ?? false).toBe(false);
+    expect(m.get('/html/body/main/button')?.causes ?? []).toEqual([]);
+  });
+
+  it('does not let an icon in the corner excuse a button that moved down and across', async () => {
+    const button = (x: number, y: number) => at('/html/body/button', [x, y, 120, 40], { text: 'Pay' });
+    const { moves: m } = await moves([body, button(100, 100)], [body, at('/html/body/i', [0, 0, 16, 16]), button(400, 600)]);
+    expect(m.get('/html/body/button')?.explained).toBe(false);
+  });
+
+  it('does not let a child 1px taller excuse its container growing 500px', async () => {
+    const card = (h: number, childH: number) => [at('/html/body/div', [0, 0, 400, h]), at('/html/body/div/p', [0, 0, 400, childH], { text: 'Total' })];
+    const { resizes } = await moves([body, ...card(100, 40)], [body, ...card(600, 41)]);
+    expect(resizes.get('/html/body/div')?.explained ?? false).toBe(false);
+  });
+
+  it('lets a container grow by what was put into it', async () => {
+    const { resizes } = await moves(
+      [body, at('/html/body/div', [0, 0, 400, 100]), at('/html/body/div/p', [0, 0, 400, 40], { text: 'Total' })],
+      [body, at('/html/body/div', [0, 0, 400, 150]), at('/html/body/div/p[1]', [0, 0, 400, 40], { text: 'Total' }), at('/html/body/div/p[2]', [0, 50, 400, 40], { text: 'Late fee' })],
+    );
+    expect(resizes.get('/html/body/div')).toMatchObject({ explained: true, causes: [{ kind: 'new', text: 'Late fee' }] });
+  });
+
+  it('in a PDF, does not let one inserted line excuse a line that dropped 300px', async () => {
+    const line = (n: number, textValue: string, x: number, y: number): PageElement => ({ elementId: `/pdf/text[${n}]`, tag: 'text', attrId: null, classes: [], text: textValue, box: { x, y, width: 400, height: 50 }, styles: {}, state: '' });
+    const { explainMoves } = await import('../src/domain/move-causes.js');
+    const far = pairTextElements([line(1, 'Left column', 200, 300), line(2, 'Right column total', 1400, 600)], [line(1, 'Left column', 200, 300), line(2, 'Inserted note', 200, 400), line(3, 'Right column total', 1400, 900)]);
+    expect(explainMoves(far).get('/pdf/text[3]')?.explained).toBe(false);
+    const near = pairTextElements([line(1, 'Left column', 200, 300), line(2, 'Right column total', 1400, 600)], [line(1, 'Left column', 200, 300), line(2, 'Inserted note', 200, 400), line(3, 'Right column total', 1400, 760)]);
+    expect(explainMoves(near).get('/pdf/text[3]')?.explained).toBe(true);
+  });
+});
+
+describe('the spot content moved away from', () => {
+  const BUILD_ID = '6472f03f-0275-4376-abec-2f163e8e23d1';
+  const BASE = 'org-33244476/01M700VD3XV0JH674JMVBE22MS/base-build';
+  async function areasFor(oldSpot: { x: number; y: number; width: number; height: number }) {
+    const ctx = testContext();
+    const shot = screenshot({ id: 'ss-1', name: 'Home', artefacts: { current: `${BUILD_PREFIX}/base-screenshots/home.png`, baseline: `${BASE}/base-screenshots/home.png`, diff: null, baselineDiff: null } });
+    ctx.api.builds.set(BUILD_ID, build({ id: BUILD_ID, comparisonStrategy: 'smart-ignore' }));
+    ctx.api.screenshots = { build: { id: BUILD_ID, name: 'home' }, screenshots: [shot] };
+    ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, { baselineDiffs: [], capturedDiffs: [oldSpot, { x: 100, y: 600, width: 200, height: 30 }] });
+    const page = (y: number) => ({ version: 1, capture: { rect: { x: 0, y: 0, width: 1280, height: 800 } }, elements: [{ elementId: '/html/body/p', tagName: 'P', textContent: 'Free delivery over $50', box: { x: 100, y, width: 200, height: 30 } }] });
+    ctx.api.setJson(`${BASE}/elementsData/home.json`, page(100));
+    ctx.api.setJson(`${BUILD_PREFIX}/elementsData/home.json`, page(600));
+    const result = await ctx.registry.call('smartui_get_dom_changes', { project_id: 'p', build_id: BUILD_ID, screenshot_id: 'ss-1' });
+    return data(result).areas as { rect: { y: number }; dom: { changes: unknown[]; explained_by_areas?: string[] } }[];
+  }
+
+  it('is explained by the move when the departed content covered it', async () => {
+    const areas = await areasFor({ x: 100, y: 100, width: 200, height: 30 });
+    const old = areas.find((a) => a.rect.y === 100)!;
+    expect(old.dom.changes).toEqual([]);
+    expect(old.dom.explained_by_areas).toHaveLength(1);
+  });
+
+  it('is left unexplained when more changed there than the content that left', async () => {
+    const areas = await areasFor({ x: 100, y: 100, width: 600, height: 300 });
+    const old = areas.find((a) => a.rect.y === 100)!;
+    expect(old.dom.changes).toEqual([]);
+    expect(old.dom.explained_by_areas).toBeUndefined();
+  });
+});

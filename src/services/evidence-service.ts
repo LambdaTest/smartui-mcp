@@ -248,10 +248,20 @@ export class EvidenceService {
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
     // An area with nothing in it now may be where an element was before it moved or changed; that change is reported
     // under the area the element is in, so this one points there instead of standing as an unexplained pixel change.
+    const pairOf = new Map<string, ElementPair>();
+    for (const p of pairs) pairOf.set((p.current ?? p.baseline)!.elementId, p);
     const vacatedBy = (area: Area): string[] => {
       const formerSide = area.side === 'current' ? 'baseline' : 'current';
-      const owners = diffArea(pairs, area.rect, { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: Number.MAX_SAFE_INTEGER }, explanations, formerSide).changes.map((c) => owner.get(changeKey(c)));
-      return [...new Set(owners.filter((id): id is string => id !== undefined && id !== area.id))];
+      const former = diffArea(pairs, area.rect, { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: Number.MAX_SAFE_INTEGER }, explanations, formerSide).changes;
+      const owners = [...new Set(former.map((c) => owner.get(changeKey(c))).filter((id): id is string => id !== undefined && id !== area.id))];
+      if (owners.length === 0) return [];
+      // The content that left explains the pixels it used to cover and no others: something else that changed in
+      // the same spot (an image, a chart) is still an unexplained change.
+      const left = former
+        .map((c) => pairOf.get(c.elementId)?.[formerSide]?.box)
+        .filter((box): box is Box => box !== undefined && box.width * box.height <= DEFAULT_DOM_DIFF_OPTIONS.wrapperRatio * area.rect.width * area.rect.height);
+      const reach = screenshot.document ? VACATED_REACH_PX * DOCUMENT_SCALE : VACATED_REACH_PX;
+      return covers(left, area.boxes.length > 0 ? area.boxes : [area.rect], reach) ? owners : [];
     };
     for (const { area, diff } of perArea) {
       const changes = diff.changes.filter((c) => owner.get(changeKey(c)) === area.id).map((c) => ({ ...c, label: labelChange(c) }));
@@ -364,6 +374,27 @@ export class EvidenceService {
 
 export function isExplained(dom: AreaDom | null | undefined): boolean {
   return dom !== null && dom !== undefined && (dom.changes.length > 0 || dom.sameAs.length > 0);
+}
+
+// Around an element that left, its border, shadow and the gap to its neighbours change with it.
+const VACATED_REACH_PX = 8;
+const DOCUMENT_SCALE = 300 / 96;
+const VACATED_GRID_PX = 4;
+const VACATED_COVERED_SHARE = 0.9;
+
+// Whether the given boxes, each widened by reach, cover nearly all of the changed pixels' boxes.
+function covers(boxes: readonly Box[], changed: readonly Box[], reach: number): boolean {
+  let points = 0;
+  let inside = 0;
+  for (const box of changed) {
+    for (let y = box.y + VACATED_GRID_PX / 2; y < box.y + box.height; y += VACATED_GRID_PX) {
+      for (let x = box.x + VACATED_GRID_PX / 2; x < box.x + box.width; x += VACATED_GRID_PX) {
+        points += 1;
+        if (boxes.some((b) => x >= b.x - reach && x <= b.x + b.width + reach && y >= b.y - reach && y <= b.y + b.height + reach)) inside += 1;
+      }
+    }
+  }
+  return points > 0 && inside / points >= VACATED_COVERED_SHARE;
 }
 
 function contains(outer: Box, inner: Box): boolean {
