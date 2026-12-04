@@ -43,7 +43,7 @@ Each page change carries a label.
 ## Change something
 - \`smartui_set_screenshot_status\`: approve, reject, or approve and move to the baseline.
 - \`smartui_propose_regions\` then \`smartui_edit_region\`: stop a change from being flagged again.
-- \`smartui_run_ai_diff\` can spend AI credits; \`smartui_get_ai_diff\` reads a stored result for free. \`smartui_get_ai_summary\` reads the AI summary of a whole build (risk score, changes grouped by category, ignore rules) for free; \`smartui_ai_summary_action\` generates one, approves or rejects a group, or makes and deletes AI ignore rules. An AI ignore rule only hides changes from later summaries: it is not an ignore region.
+- \`smartui_run_ai_diff\` can spend AI credits; \`smartui_get_ai_diff\` reads a stored result for free. \`smartui_get_review_next\` is the one entry for reviewing or summarising a build: it uses the build's AI summary (overview, risk score, grouped changes) when one is stored, and groups the page changes itself otherwise. \`smartui_ai_summary_action\` generates a summary, approves or rejects an AI group, makes and deletes AI ignore rules, and lists them. An AI ignore rule only hides changes from later summaries: it is not an ignore region.
 
 By default every change is confirmed by the user first. The \`SMARTUI_MCP_WRITES\` setting in the MCP client config chooses \`confirm\`, \`auto\` or \`off\`.
 

@@ -70,6 +70,8 @@ export interface AIDiffChange {
   likelyBug: boolean;
   hidden: boolean;
   box: Box | null;
+  // The id an action on this one change takes: the screenshot id and the change's place in the stored result.
+  changeId: string;
 }
 
 export interface AIDiff {

@@ -360,7 +360,7 @@ function aiDiffOutput(result: Awaited<ReturnType<ActionsService['aiDiff']>>) {
       screenshot: presentScreenshot(result.screenshot),
       state: result.state,
       mismatch_percentage: result.diff.mismatchPercentage,
-      changes: shown.map((c) => ({ title: c.title, description: c.description, element_type: c.elementType, likely_bug: c.likelyBug, box: c.box })),
+      changes: shown.map((c) => ({ change_id: c.changeId, title: c.title, description: c.description, element_type: c.elementType, likely_bug: c.likelyBug, box: c.box })),
     },
   };
 }
@@ -370,8 +370,8 @@ export const getAIDiff = defineTool({
   title: 'Get the stored AI diff of a screenshot',
   description:
     'Read the SmartUI Visual AI description of a screenshot\'s changes if one was already made, with a title, ' +
-    'description and box per change. It never starts a new one and spends no credits. For the whole build, use ' +
-    'smartui_get_ai_summary. Read-only.',
+    'description, box and change_id per change. It never starts a new one and spends no credits. For the whole ' +
+    'build, smartui_get_review_next gives the AI summary when one is stored. Read-only.',
   input: z.object(ref).strict(),
   hints: READ_ONLY,
   async run(input, { actions }) {

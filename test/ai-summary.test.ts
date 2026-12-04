@@ -23,57 +23,6 @@ function setup(writes: WriteMode = 'confirm') {
   return ctx;
 }
 
-describe('smartui_get_ai_summary', () => {
-  it('returns the stored summary of the build', async () => {
-    const ctx = setup();
-    ctx.api.aiSummaryStatuses = [status({})];
-    ctx.api.aiSummary = { state: 'ready', summary: summary({ content: [change(1)], layout: [change(2, { likelyBug: true, bugSignals: ['overlap'], description: 'The total overlaps the footer' })] }) };
-    const result = await ctx.registry.call('smartui_get_ai_summary', at);
-    expect(text(result)).toContain('Build "release-42": risk medium (50 of 100). 2 group(s) of changes on 4 screenshot(s), 1 flagged as likely bugs.');
-    expect(data(result)).toMatchObject({ build_id: BUILD_ID, state: 'ready', status: 'generated', summary: 'Mostly layout shifts.', risk_score: 50, credits_used: 73.15 });
-    expect(data(result).groups_by_category.layout[0]).toMatchObject({ group_id: 'g2', likely_bug: true, bug_signals: ['overlap'], description: 'The total overlaps the footer' });
-    expect(data(result).groups_by_category.content[0].description).toBeUndefined();
-    expect(data(result).groups_by_category.content[0].screenshots[0]).toEqual({ screenshot_id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', boxes: [{ x: 1, y: 2, width: 3, height: 4 }] });
-    expect(ctx.api.aiSummaryRequests).toEqual([{ generate: false }]);
-  });
-
-  it('never asks SmartUI for a summary that is not stored, since asking would make one and spend credits', async () => {
-    for (const [state, why] of [['', 'never analysed'], ['not-generated', 'none was made'], ['failed', 'the last attempt failed'], ['insufficient-credits', 'ran out of Visual AI credits']] as const) {
-      const ctx = setup();
-      ctx.api.aiSummaryStatuses = [status({ status: state, stored: false })];
-      const result = await ctx.registry.call('smartui_get_ai_summary', at);
-      expect(data(result).state).toBe('none');
-      expect(text(result)).toContain(why);
-      expect(text(result)).toContain('smartui_ai_summary_action with action generate');
-      expect(ctx.api.aiSummaryRequests).toEqual([]);
-    }
-  });
-
-  it('says a summary is still being made', async () => {
-    const ctx = setup();
-    ctx.api.aiSummaryStatuses = [status({ status: 'inprogress', stored: false, pendingScreenshots: 3 })];
-    const result = await ctx.registry.call('smartui_get_ai_summary', at);
-    expect(data(result)).toMatchObject({ state: 'processing', status: 'inprogress' });
-    expect(text(result)).toContain('3 screenshot(s) to go');
-    expect(ctx.api.aiSummaryRequests).toEqual([]);
-  });
-
-  it('cuts a long summary and says how much is left out', async () => {
-    const ctx = setup();
-    ctx.api.aiSummaryStatuses = [status({})];
-    const many = Array.from({ length: 30 }, (_, i) => change(i, { screenshots: Array.from({ length: 8 }, (_, s) => ({ id: `s${s}`, name: 'A', browser: null, viewport: null, boxes: Array.from({ length: 9 }, () => ({ x: 0, y: 0, width: 1, height: 1 })) })) }));
-    ctx.api.aiSummary = { state: 'ready', summary: summary({ content: many, layout: many }) };
-    const out = data(await ctx.registry.call('smartui_get_ai_summary', at));
-    expect(out.groups_by_category.content).toHaveLength(30);
-    expect(out.groups_by_category.layout).toHaveLength(10);
-    expect(out.more_groups).toBe(20);
-    expect(out.groups_by_category.content[0].screenshots).toHaveLength(5);
-    expect(out.groups_by_category.content[0].screenshots[0]).toMatchObject({ more_boxes: 5 });
-    expect(out.groups_by_category.content[0].screenshots[0].boxes).toHaveLength(4);
-  });
-
-});
-
 describe('smartui_ai_summary_action generate', () => {
   it('asks first, naming the build and the cost', async () => {
     const ctx = setup('confirm');
@@ -173,56 +122,6 @@ function withSummary(writes: WriteMode = 'confirm') {
   return ctx;
 }
 
-describe('smartui_get_ai_summary: what was done and what is hidden', () => {
-  it('shows the action taken on a group, changes ignored one by one, and the ids to undo them', async () => {
-    const ctx = withSummary();
-    ctx.api.aiSummary = { state: 'ready', summary: summary({ content: [change(1, { action: 'approve', actionId: 'act-9', ignoredChanges: [{ changeId: 'ss-1:2', actionId: 'act-3' }], likelyBugs: [{ changeId: 'ss-1:0', title: 'Total overlaps' }] })] }) };
-    const group = data(await ctx.registry.call('smartui_get_ai_summary', at)).groups_by_category.content[0];
-    expect(group.action_taken).toEqual({ action: 'approve', action_id: 'act-9' });
-    expect(group.ignored_changes).toEqual([{ change_id: 'ss-1:2', action_id: 'act-3' }]);
-    expect(group.likely_bug_changes).toEqual([{ change_id: 'ss-1:0', title: 'Total overlaps' }]);
-  });
-
-  it('lists the changes rules hid in this build and the rules of the project, and says a rule is not a region', async () => {
-    const ctx = withSummary();
-    ctx.api.aiSummary = { state: 'ready', summary: { ...summary({ content: [change(1)] }), hiddenChanges: 1 } };
-    ctx.api.aiHidden = [{ ruleId: 'rule-1', scope: 'group', title: 'Updated time changed', changes: [{ changeId: 'ss-1:4', screenshotId: 'ss-1', screenshotName: 'Account', title: 'Updated time changed' }] }];
-    ctx.api.aiRules = [rule()];
-    const result = await ctx.registry.call('smartui_get_ai_summary', at);
-    expect(text(result)).toContain('1 change(s) hidden by ignore rules');
-    expect(data(result).hidden_changes).toEqual([{ change_id: 'ss-1:4', title: 'Updated time changed', screenshot_id: 'ss-1', screenshot: 'Account', hidden_by_rule_id: 'rule-1', rule: 'Updated time changed' }]);
-    expect(data(result).ignore_rules[0]).toMatchObject({ rule_id: 'rule-1', scope: 'group', screenshots: ['Account'], created_by: 'qa-user' });
-    expect(data(result).ignore_rules_note).toContain('The screenshots are still compared and still need review');
-    expect(data(result).ignore_rules_note).toContain('ignore region');
-  });
-
-  it('still returns the summary when the rules cannot be listed', async () => {
-    const ctx = withSummary();
-    ctx.api.listAIIgnoreRules = async () => Promise.reject(new Error('boom'));
-    const result = await ctx.registry.call('smartui_get_ai_summary', at);
-    expect(data(result)).toMatchObject({ state: 'ready', ignore_rules_unavailable: true });
-  });
-
-  it('lists one screenshot\'s changes with their change ids', async () => {
-    const ctx = withSummary();
-    ctx.api.screenshots = { build: { id: BUILD_ID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account' })] };
-    ctx.api.mappings = [{ browser: 'chrome', resolution: '1280', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 'ss-1', baselineScreenshotId: 'base-1', regions: [] }];
-    ctx.api.aiScreenshotChanges = [screenshotChange(0), screenshotChange(1, { action: 'ignored', actionId: 'act-3' }), screenshotChange(2, { hiddenByRule: 'rule-1' })];
-    const result = await ctx.registry.call('smartui_get_ai_summary', { ...at, screenshot_id: 'ss-1' });
-    expect(data(result).changes.map((c: { change_id: string }) => c.change_id)).toEqual(['ss-1:0', 'ss-1:1', 'ss-1:2']);
-    expect(data(result).changes[1].action_taken).toEqual({ action: 'ignored', action_id: 'act-3' });
-    expect(data(result).changes[2].hidden_by_rule).toBe('rule-1');
-  });
-
-  it('does not ask SmartUI for a screenshot the summary does not list, since that would analyse it again', async () => {
-    const ctx = withSummary();
-    ctx.api.screenshots = { build: { id: BUILD_ID, name: '' }, screenshots: [screenshot({ id: 'ss-9', name: 'Login' })] };
-    const result = await ctx.registry.call('smartui_get_ai_summary', { ...at, screenshot_id: 'ss-9' });
-    expect(text(result)).toContain('the AI summary has no changes on this screenshot');
-    expect(ctx.api.aiScreenshotChangeRequests).toEqual([]);
-  });
-});
-
 describe('smartui_ai_summary_action', () => {
   it('approves a group after asking, naming the group, the build and the screenshots', async () => {
     const ctx = withSummary();
@@ -291,6 +190,7 @@ describe('smartui_ai_summary_action', () => {
     const ctx = withSummary('auto');
     for (const [input, message] of [
       [{ action: 'approve_group' }, 'action approve_group needs group_id.'],
+      [{ action: 'list_rules', rule_id: 'rule-1' }, 'action list_rules does not take rule_id.'],
       [{ action: 'undo', group_id: 'g1' }, 'action undo does not take group_id.'],
       [{ action: 'ignore_change', change_id: 'ss-1:0', group_id: 'g1' }, 'action ignore_change does not take group_id.'],
       [{ action: 'generate', rule_id: 'rule-1' }, 'action generate does not take rule_id.'],
@@ -301,7 +201,7 @@ describe('smartui_ai_summary_action', () => {
     }
     expect(ctx.api.aiActions).toEqual([]);
     const unknown = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'approve_group', group_id: 'no-such-group' });
-    expect(data(unknown).error).toMatchObject({ code: 'not_found', hint: 'Read the groups and their group_id with smartui_get_ai_summary.' });
+    expect(data(unknown).error).toMatchObject({ code: 'not_found', hint: 'Read the groups and their ai.group_id with smartui_get_review_next.' });
   });
 
   it('says when SmartUI is still applying a group action', async () => {
@@ -312,10 +212,22 @@ describe('smartui_ai_summary_action', () => {
     expect(text(result)).toContain('still applying it');
   });
 
-  it('is not offered when writes are off, while the read is', async () => {
+  it('is not offered when writes are off, while the review that reads the summary is', async () => {
     const names = setup('off').registry.list().map((tool) => tool.name);
-    expect(names).toContain('smartui_get_ai_summary');
+    expect(names).toContain('smartui_get_review_next');
     expect(names).not.toContain('smartui_ai_summary_action');
+    expect(names).not.toContain('smartui_get_ai_summary');
+  });
+
+  it('lists the project\'s rules without asking, since nothing changes', async () => {
+    const ctx = withSummary('confirm');
+    ctx.api.aiRules = [rule()];
+    let asked = 0;
+    const result = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'list_rules' }, { confirm: async () => (asked++, 'declined') });
+    expect(asked).toBe(0);
+    expect(data(result).ignore_rules[0]).toMatchObject({ rule_id: 'rule-1', scope: 'group', screenshots: ['Account'], created_by: 'qa-user' });
+    expect(data(result).ignore_rules_note).toContain('The screenshots are still compared and still need review');
+    expect(text(await setup('confirm').registry.call('smartui_ai_summary_action', { ...at, action: 'list_rules' }))).toContain('no AI ignore rules');
   });
 });
 

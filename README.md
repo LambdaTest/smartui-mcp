@@ -98,19 +98,18 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_get_crops` | Baseline, current and diff crops of an area or any rectangle, at full resolution |
 | `smartui_get_dom` | The page elements of a screenshot, listed or searched by text, tag, id, class or rectangle |
 | `smartui_get_screenshot_history` | How a screenshot and its elements looked in the 3 (at most 5) builds before this one, and whether each element differs every build, only in this one, or sometimes |
-| `smartui_get_review_next` | Starts or resumes a guided build review: the next group of the same change across browsers, viewports and pages |
+| `smartui_get_review_next` | Starts or resumes a review, and is the way to see what changed in a build or summarise it. Uses the build's AI summary (overview, risk score, groups) when one is stored, and groups the page changes itself otherwise |
 | `smartui_submit_review_finding` | Records bug, expected (with a cited reason) or dynamic for a group |
 | `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the actions it proposes |
 | `smartui_get_screenshot_regions` | The ignore and select regions saved on a screenshot |
 | `smartui_propose_regions` | Regions that would stop a change from being flagged again, with selectors and how to apply each |
 | `smartui_get_ai_diff` | The stored Visual AI description of a screenshot's changes; spends nothing |
-| `smartui_get_ai_summary` | The AI summary of a whole build: overview, risk score, changes grouped by category, changes hidden by AI ignore rules, and the project's rules; spends nothing |
 | `smartui_get_setup_guide` | Steps to add SmartUI to a project, for Playwright, Selenium, Cypress, Puppeteer, WebdriverIO or a plain list of URLs |
 | `smartui_clean_local_files` | Deletes local crops, finished reviews and the download cache, or the saved review of one build |
 | `smartui_set_screenshot_status` | Approve, reject, or approve and move screenshots to the baseline |
 | `smartui_edit_region` | Add or remove an ignore or select region on a screenshot |
 | `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes; can spend AI credits |
-| `smartui_ai_summary_action` | One action on a build's AI summary: generate it (spends AI credits), approve or reject a group, make an AI ignore rule from a group or a change, undo, delete a rule |
+| `smartui_ai_summary_action` | One action on a build's AI summary: generate it (spends AI credits), approve or reject a group, make an AI ignore rule from a group or a change, undo, delete a rule, list the rules |
 | `smartui_create_project` | Creates a SmartUI project |
 
 The server also offers two resources, `smartui://guide` and `smartui://dom-fields`, for clients that attach reference text.

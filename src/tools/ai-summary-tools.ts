@@ -50,7 +50,7 @@ function presentGroup(change: AISummaryChange) {
   };
 }
 
-function presentRule(rule: AIIgnoreRule) {
+export function presentRule(rule: AIIgnoreRule) {
   return {
     rule_id: rule.ruleId,
     title: rule.title,
@@ -66,7 +66,7 @@ function presentRule(rule: AIIgnoreRule) {
   };
 }
 
-function rulesPart(view: AISummaryView) {
+export function rulesPart(view: Pick<AISummaryView, 'rules'>) {
   if (view.rules === null) return { ignore_rules_unavailable: true };
   if (view.rules.length === 0) return {};
   return {
@@ -82,7 +82,7 @@ function buildOutput(view: AISummaryView) {
   if (view.state === 'processing') {
     const left = view.status.pendingScreenshots;
     return {
-      summary: `Build ${name}: the AI summary is still being made${left > 0 ? `, ${left} screenshot(s) to go` : ''}. Read it with smartui_get_ai_summary in a minute.`,
+      summary: `Build ${name}: the AI summary is still being made${left > 0 ? `, ${left} screenshot(s) to go` : ''}. smartui_get_review_next with restart: true reads it in a minute.`,
       data: { ...base, ...rulesPart(view) },
     };
   }
@@ -124,52 +124,7 @@ function buildOutput(view: AISummaryView) {
   };
 }
 
-export const getAISummary = defineTool({
-  name: 'smartui_get_ai_summary',
-  title: 'Get the AI summary of a build',
-  description:
-    'Read what SmartUI Visual AI wrote about a whole build: a written overview, a risk score, and the changes grouped ' +
-    'across screenshots by category (content, elements, layout, colour, typography). Each group has its group_id, ' +
-    'the screenshots it is on, whether it looks like a bug, and any action already taken on it. Also lists the ' +
-    'changes that AI ignore rules hid in this build and the project\'s active rules. With screenshot_id it returns ' +
-    'that one screenshot\'s AI changes instead, each with the change_id that smartui_ai_summary_action takes. It ' +
-    'never starts an analysis and spends no credits. A first look at a build; it does not replace checking the ' +
-    'changes. Read-only.',
-  input: z
-    .object({
-      project_id: projectId,
-      build_id: buildId,
-      screenshot_id: screenshotId.optional().describe('Leave out for the build. Give a screenshot id to list that screenshot\'s AI changes with their change_id'),
-    })
-    .strict(),
-  hints: READ_ONLY,
-  async run(input, { actions }) {
-    if (!input.screenshot_id) return buildOutput(await actions.aiSummaryView(input.project_id, input.build_id));
-    const { screenshot, changes, why } = await actions.aiScreenshotChanges({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id });
-    if (!changes) {
-      return { summary: `${screenshot.name}: no AI changes to list, because ${why}.`, data: { screenshot: presentScreenshot(screenshot), changes: [] } };
-    }
-    return {
-      summary: `${screenshot.name}: ${changes.length} AI change(s), ${changes.filter((c) => c.likelyBug).length} flagged as likely bugs, ${changes.filter((c) => c.hiddenByRule || c.action).length} ignored or hidden.`,
-      data: {
-        screenshot: presentScreenshot(screenshot),
-        changes: changes.map((c) => ({
-          change_id: c.changeId,
-          title: c.title,
-          ...(c.description && c.description !== c.title ? { description: c.description } : {}),
-          category: c.category,
-          element_type: c.elementType,
-          likely_bug: c.likelyBug,
-          box: c.box,
-          ...(c.hiddenByRule ? { hidden_by_rule: c.hiddenByRule } : {}),
-          ...(c.action ? { action_taken: { action: c.action, action_id: c.actionId } } : {}),
-        })),
-      },
-    };
-  },
-});
-
-const ACTIONS = ['generate', 'approve_group', 'reject_group', 'ignore_group', 'ignore_change', 'undo', 'delete_rule'] as const;
+const ACTIONS = ['generate', 'approve_group', 'reject_group', 'ignore_group', 'ignore_change', 'undo', 'delete_rule', 'list_rules'] as const;
 type Action = (typeof ACTIONS)[number];
 
 // The one id each action needs besides the build.
@@ -181,9 +136,10 @@ const NEEDS: Record<Action, 'group_id' | 'change_id' | 'action_id' | 'rule_id' |
   ignore_change: 'change_id',
   undo: 'action_id',
   delete_rule: 'rule_id',
+  list_rules: null,
 };
 
-const anId = (what: string) => z.string().regex(ID_PATTERN, `${what} must be an id returned by smartui_get_ai_summary`).optional();
+const anId = (what: string) => z.string().regex(ID_PATTERN, `${what} must be an id returned by a SmartUI tool`).optional();
 
 const actionInput = z
   .object({
@@ -194,16 +150,23 @@ const actionInput = z
       .describe(
         'generate: make the summary (spends AI credits). approve_group / reject_group: approve or reject every screenshot of a group. ' +
           'ignore_group / ignore_change: make an AI ignore rule from a group or from one change. undo: take back an approve, reject or ignore by its action_id. ' +
-          'delete_rule: delete an AI ignore rule by its rule_id',
+          'delete_rule: delete an AI ignore rule by its rule_id. list_rules: list the project\'s AI ignore rules; it changes nothing and needs no id',
       ),
-    group_id: anId('group_id').describe('For approve_group, reject_group and ignore_group'),
-    change_id: anId('change_id').describe('For ignore_change; from smartui_get_ai_summary with screenshot_id'),
-    action_id: anId('action_id').describe('For undo; from the result of the action, or action_taken in smartui_get_ai_summary'),
-    rule_id: anId('rule_id').describe('For delete_rule; from ignore_rules in smartui_get_ai_summary'),
+    group_id: anId('group_id').describe('For approve_group, reject_group and ignore_group: ai.group_id of a group from smartui_get_review_next'),
+    change_id: anId('change_id').describe('For ignore_change: change_id of one change from smartui_get_ai_diff'),
+    action_id: anId('action_id').describe('For undo: from the result of the action, or action_taken on a group or change'),
+    rule_id: anId('rule_id').describe('For delete_rule: from action list_rules'),
   })
   .strict();
 
 type ActionInput = z.infer<typeof actionInput>;
+
+const WHERE_TO_READ = {
+  group_id: 'It is ai.group_id of a group in smartui_get_review_next, when the review was grouped from the AI summary.',
+  change_id: 'Read change ids from smartui_get_ai_diff for the screenshot.',
+  action_id: 'It is in the result of the action, and in action_taken on the group or change.',
+  rule_id: 'List the rules with action list_rules.',
+} as const;
 
 // Each action takes exactly its own id, so a call cannot mean two things.
 function idFor(input: ActionInput): string {
@@ -215,7 +178,7 @@ function idFor(input: ActionInput): string {
   }
   if (!needed) return '';
   const value = input[needed];
-  if (!value) throw new InvalidInputError(`action ${input.action} needs ${needed}.`, 'Read it from smartui_get_ai_summary.');
+  if (!value) throw new InvalidInputError(`action ${input.action} needs ${needed}.`, WHERE_TO_READ[needed]);
   return value;
 }
 
@@ -249,10 +212,10 @@ async function describeAction(input: ActionInput, context: ToolContext): Promise
     }
     case 'ignore_change': {
       const screenshotOfChange = id.slice(0, id.lastIndexOf(':'));
-      if (!screenshotOfChange) throw new InvalidInputError(`"${id}" is not a change_id.`, 'Read change ids from smartui_get_ai_summary with screenshot_id.');
+      if (!screenshotOfChange) throw new InvalidInputError(`"${id}" is not a change_id.`, WHERE_TO_READ.change_id);
       const { screenshot, changes } = await actions.aiScreenshotChanges({ projectId: input.project_id, buildId: input.build_id, screenshotId: screenshotOfChange });
       const change = changes?.find((c) => c.changeId === id);
-      if (!change) throw new NotFoundError(`The AI summary has no change ${id}.`, 'Read change ids from smartui_get_ai_summary with screenshot_id.');
+      if (!change) throw new NotFoundError(`The AI summary has no change ${id}.`, WHERE_TO_READ.change_id);
       return `Make an AI ignore rule from one change, ${quoted(change.title)}, on ${quoted(screenshot.name)} (${[screenshot.browser, screenshot.viewport].filter(Boolean).join(' ')}). ${RULE_IS_NOT_A_REGION}`;
     }
     case 'undo': {
@@ -260,6 +223,9 @@ async function describeAction(input: ActionInput, context: ToolContext): Promise
       const what = found ? found.what : `AI summary action ${id}`;
       return `Undo ${what}. An approve or reject is taken back for the screenshots still in that state, which return to changes found; an ignore deletes its rule.`;
     }
+    // Reading the rules changes nothing, so there is nothing to agree to.
+    case 'list_rules':
+      return null;
     case 'delete_rule': {
       const rule = requireFound(await api.getAIIgnoreRule(input.project_id, id), `Project ${input.project_id} has no AI ignore rule ${id}.`);
       if (rule.status && rule.status !== 'active') throw new InvalidInputError(`AI ignore rule ${id} is already deleted.`);
@@ -277,8 +243,9 @@ export const aiSummaryAction = defineTool({
     'group, as a whole screenshot each. ignore_group and ignore_change make an AI ignore rule, which leaves matching ' +
     'changes out of the AI summary of later builds; it is not an ignore region and does not change how screenshots ' +
     'are compared or their status. undo takes back an approve, reject or ignore by its action_id. delete_rule ' +
-    'deletes a rule. Each action takes exactly one id: group_id, change_id, action_id or rule_id. Read the ids from ' +
-    'smartui_get_ai_summary first.',
+    'deletes a rule, and list_rules lists the project\'s rules without changing anything. Each action takes exactly ' +
+    'its own id: group_id (ai.group_id of a group in smartui_get_review_next), change_id (from smartui_get_ai_diff), ' +
+    'action_id (from an action\'s result) or rule_id (from list_rules); generate and list_rules take none.',
   input: actionInput,
   hints: { readOnly: false, destructive: true, idempotent: false, openWorld: true },
   write: { describe: describeAction },
@@ -319,6 +286,13 @@ export const aiSummaryAction = defineTool({
         const result = await api.aiUndoAction(input.project_id, id);
         const back = result.reverted.length + result.skipped.length > 0 ? ` ${result.reverted.length} screenshot(s) went back to changes found; ${result.skipped.length} were left because someone changed them since.` : '';
         return { summary: `Undid action ${id}.${back}`, data: { action: input.action, action_id: id, reverted_screenshot_ids: result.reverted, left_as_they_are: result.skipped } };
+      }
+      case 'list_rules': {
+        const rules = await api.listAIIgnoreRules(input.project_id);
+        return {
+          summary: rules.length > 0 ? `${rules.length} AI ignore rule(s) on this project.` : 'This project has no AI ignore rules.',
+          data: { action: input.action, ...rulesPart({ rules }) },
+        };
       }
       case 'delete_rule': {
         const result = await api.deleteAIIgnoreRule(input.project_id, id, input.build_id);

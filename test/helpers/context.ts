@@ -67,15 +67,6 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     ...(options.budget ? { budget: options.budget } : {}),
   });
   const reviewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-reviews-'));
-  const review = new ReviewService({
-    api,
-    evidence,
-    store: new FileReviewStore(reviewDir),
-    files: { removeCrops: (ids) => new LocalFilesService({ cropDir, reviewDir, cacheDir: '' }).removeCrops(ids) },
-    now: () => new Date('2026-12-02T10:00:00Z'),
-    ...(options.maxGroups ? { maxGroups: options.maxGroups } : {}),
-    ...(options.maxScreenshots ? { maxScreenshots: options.maxScreenshots } : {}),
-  });
   const sleeps: number[] = [];
   const actions = new ActionsService({
     api,
@@ -84,6 +75,16 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
     sleep: async (ms) => {
       sleeps.push(ms);
     },
+  });
+  const review = new ReviewService({
+    api,
+    evidence,
+    store: new FileReviewStore(reviewDir),
+    aiSummary: (projectId, buildId) => actions.aiSummaryView(projectId, buildId),
+    files: { removeCrops: (ids) => new LocalFilesService({ cropDir, reviewDir, cacheDir: '' }).removeCrops(ids) },
+    now: () => new Date('2026-12-02T10:00:00Z'),
+    ...(options.maxGroups ? { maxGroups: options.maxGroups } : {}),
+    ...(options.maxScreenshots ? { maxScreenshots: options.maxScreenshots } : {}),
   });
   const files = new LocalFilesService({ cropDir, reviewDir, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')) });
   const history = new HistoryService({ api, evidence });

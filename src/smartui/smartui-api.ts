@@ -464,9 +464,10 @@ export class DesSmartUIApi implements SmartUIApi {
       state: 'ready',
       diff: {
         mismatchPercentage: dto.misMatchPercentage ?? null,
-        changes: (dto.elements ?? []).map((e) => {
+        changes: (dto.elements ?? []).map((e, index) => {
           const box = boxes.get(e.boxId ?? '');
           return {
+            changeId: `${request.currentScreenshotId}:${index}`,
             title: e.title ?? '',
             description: e.description ?? '',
             elementType: e.element_type ?? null,

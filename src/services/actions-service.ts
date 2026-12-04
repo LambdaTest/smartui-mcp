@@ -444,7 +444,7 @@ export class ActionsService {
     }
     throw new NotFoundError(
       view.state === 'ready' ? `The AI summary of build ${buildId} has no group ${groupId}.` : `Build ${buildId} has no stored AI summary, so it has no groups.`,
-      'Read the groups and their group_id with smartui_get_ai_summary.',
+      'Read the groups and their ai.group_id with smartui_get_review_next.',
     );
   }
 
