@@ -168,7 +168,6 @@ export const proposeRegions = defineTool({
     'user and apply only the ones they approve. Read-only.',
   input: z.object({ ...ref, region_type: regionType.default('ignore'), area_ids: areaIds }).strict(),
   hints: READ_ONLY,
-  pageContent: true,
   async run(input, { actions }) {
     const result = await actions.proposeRegions(
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
@@ -332,7 +331,6 @@ export const getAIDiff = defineTool({
     'description and box per change. It never starts a new one and spends no credits. Read-only.',
   input: z.object(ref).strict(),
   hints: READ_ONLY,
-  pageContent: true,
   async run(input, { actions }) {
     return aiDiffOutput(await actions.aiDiff({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, false));
   },
@@ -346,7 +344,6 @@ export const runAIDiff = defineTool({
     'AI credits from the organisation, so try smartui_get_ai_diff first. Waits up to 90 seconds for the result.',
   input: z.object(ref).strict(),
   hints: { readOnly: false, destructive: true, idempotent: false, openWorld: true },
-  pageContent: true,
   write: {
     async describe(input, context) {
       return `Run SmartUI Visual AI on ${await screenshotOf(input, context)}. This spends AI credits from the organisation unless a result is already stored.`;

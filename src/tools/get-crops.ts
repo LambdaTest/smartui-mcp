@@ -32,7 +32,6 @@ export const getCrops = defineTool({
     })
     .strict(),
   hints: READ_ONLY,
-  pageContent: true,
   async run(input, { evidence }) {
     const ref = { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id };
     const rect = [input.x, input.y, input.width, input.height];

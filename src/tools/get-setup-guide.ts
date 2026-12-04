@@ -70,7 +70,7 @@ interface Step {
 
 function steps(name: FrameworkName, projectName: string): Step[] {
   const framework: Framework = FRAMEWORKS[name];
-  const credentials = `PROJECT_NAME="${projectName}" ${ENV_VAR.USERNAME}=<username> ${ENV_VAR.ACCESS_KEY}=<access key>`;
+  const credentials = `PROJECT_NAME='${projectName}' ${ENV_VAR.USERNAME}=<username> ${ENV_VAR.ACCESS_KEY}=<access key>`;
   const list: Omit<Step, 'step'>[] = [
     {
       title: 'Install',
@@ -123,10 +123,17 @@ export const getSetupGuide = defineTool({
   input: z
     .object({
       framework: z.enum(Object.keys(FRAMEWORKS) as [FrameworkName, ...FrameworkName[]]).describe('The test framework in use, or static_urls for a list of URLs with no test code'),
-      project_name: z.string().trim().min(1).max(100).optional().describe('SmartUI project name to use in the commands; a placeholder when left out'),
+      // The name is written into a shell command the agent may run, so it cannot hold anything a shell would act on.
+      project_name: z
+        .string()
+        .trim()
+        .regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$/, 'project_name can use letters, digits, spaces, dots, dashes and underscores; leave it out to get a placeholder')
+        .optional()
+        .describe('SmartUI project name to put in the commands: letters, digits, spaces, dots, dashes and underscores. A placeholder when left out'),
     })
     .strict(),
   hints: READ_ONLY,
+  ownText: true,
   async run(input) {
     const guide = steps(input.framework, input.project_name ?? '<project name>');
     const note = (FRAMEWORKS[input.framework] as Framework).note;

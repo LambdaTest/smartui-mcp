@@ -62,7 +62,6 @@ export const getScreenshotHistory = defineTool({
     })
     .strict(),
   hints: READ_ONLY,
-  pageContent: true,
   async run(input, { history }) {
     const result = await history.history(
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },

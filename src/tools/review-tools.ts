@@ -28,7 +28,6 @@ export const getReviewNext = defineTool({
     })
     .strict(),
   hints: WRITES_LOCAL_FILE,
-  pageContent: true,
   async run(input, context) {
     const buildIdToReview = input.build_id ?? (await latestBuildId(context, input.project_id));
     const progress = await context.review.next(
@@ -73,7 +72,6 @@ export const submitReviewFinding = defineTool({
     })
     .strict(),
   hints: WRITES_LOCAL_FILE,
-  pageContent: true,
   async run(input, context) {
     const parts = [input.region_x, input.region_y, input.region_width, input.region_height];
     if (parts.some((p) => p !== undefined) && !parts.every((p) => p !== undefined)) {
@@ -106,7 +104,6 @@ export const finishReview = defineTool({
     'to approve or reject, regions to add) for the user to confirm before they are carried out. Read-only.',
   input: z.object({ project_id: projectId, build_id: buildId }).strict(),
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
-  pageContent: true,
   async run(input, context) {
     const { file, summary } = await context.review.finish(input.project_id, input.build_id);
     return {

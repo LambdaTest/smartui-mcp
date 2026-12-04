@@ -86,7 +86,7 @@ export class ToolRegistry {
         const held = await this.holdForConfirmation(tool, input, confirmation, options.confirm);
         if (held) return held;
       }
-      return successResult(await tool.run(input, this.context), options.inlineImages ?? true, tool.pageContent === true);
+      return successResult(await tool.run(input, this.context), options.inlineImages ?? true, tool.ownText === true);
     } catch (error) {
       if (!(error instanceof AppError) || error.code === ErrorCode.Internal) {
         this.context.log.error('tool failed', { tool: name, error: error instanceof Error ? error.message : String(error) });

@@ -16,7 +16,6 @@ export const getDomChanges = defineTool({
     'area instead, paged like smartui_get_change_evidence. Read-only.',
   input: z.object({ project_id: projectId, build_id: buildId, screenshot_id: screenshotId, area_ids: areaIds }).strict(),
   hints: READ_ONLY,
-  pageContent: true,
   async run(input, { evidence, review }) {
     const ref = { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id };
     const screenshot = await evidence.findScreenshot(ref);

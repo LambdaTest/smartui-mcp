@@ -50,7 +50,6 @@ export const getDom = defineTool({
     })
     .strict(),
   hints: READ_ONLY,
-  pageContent: true,
   async run(input, { evidence }) {
     const screenshot = await evidence.findScreenshot({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id });
     const label = `${screenshot.name} (${variantLabel(screenshot)})`;
