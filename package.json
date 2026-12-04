@@ -6,6 +6,8 @@
   "bin": {
     "smartui-mcp": "dist/index.js"
   },
+  "license": "MIT",
+  "author": "LambdaTest <keys@lambdatest.com>",
   "files": [
     "dist"
   ],

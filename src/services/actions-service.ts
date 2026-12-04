@@ -212,12 +212,12 @@ export class ActionsService {
     return run;
   }
 
-  private async addRegionNow(
-    ref: ScreenshotRef,
-    target: RegionTarget,
-    type: RegionType,
-    options: { allPages?: boolean | undefined },
-  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
+  // Asked before the user is, so that nobody confirms a change that is then refused.
+  async checkAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: { allPages?: boolean | undefined } = {}): Promise<void> {
+    await this.checkedAdd(ref, target, type, options);
+  }
+
+  private async checkedAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: { allPages?: boolean | undefined }) {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -257,6 +257,16 @@ export class ActionsService {
     if (options.allPages && !screenshot.document) {
       throw new InvalidInputError('all_pages applies to PDF pages only.', 'Leave it out for a web or app screenshot.');
     }
+    return { screenshot, mapping, image, rect, anchored };
+  }
+
+  private async addRegionNow(
+    ref: ScreenshotRef,
+    target: RegionTarget,
+    type: RegionType,
+    options: { allPages?: boolean | undefined },
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
+    const { screenshot, mapping, image, rect, anchored } = await this.checkedAdd(ref, target, type, options);
     // An anchored web region is saved for every browser and resolution, as the dashboard does; on a PDF the caller picks one page or all.
     const applyToAll = screenshot.document ? options.allPages === true : anchored;
     const record = newRegionRecord(rect, type, image, { anchored, applyToAll });

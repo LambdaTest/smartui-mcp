@@ -76,7 +76,7 @@ export const getScreenshotHistory = defineTool({
           ...presentBuild(entry.build),
           this_build: index === 0,
           in_build: entry.screenshot !== null,
-          ...(entry.screenshot ? { ss_id: entry.screenshot.id, status: entry.screenshot.status, mismatch_percentage: entry.screenshot.mismatchPercentage } : {}),
+          ...(entry.screenshot ? { screenshot_id: entry.screenshot.id, status: entry.screenshot.status, mismatch_percentage: entry.screenshot.mismatchPercentage } : {}),
         })),
         elements_from: result.elementsFrom,
         elements: result.elements.map(presentElement),

@@ -11,7 +11,7 @@ export const getDomChanges = defineTool({
     'Compare the page structure captured with the baseline and current screenshot inside each changed area: elements ' +
     'missing, new, with changed text, moved (dx, dy in pixels), resized or restyled. Each change has a label: ' +
     'bug_candidate (moved or resized more than 3px), knock_on (pushed by an inserted, removed or resized element named ' +
-    'in caused_by), dynamic_candidate (same text pattern, different numbers or dates), minor_drift, or needs_verdict. ' +
+    'in caused_by), dynamic_candidate (same text pattern, different numbers or dates; a guess from this one build, which smartui_get_screenshot_history confirms), minor_drift, or needs_verdict. ' +
     'Screenshots captured without page structure (uploaded images, Figma) get baseline, current and diff crops of each ' +
     'area instead, paged like smartui_get_change_evidence. Read-only.',
   input: z.object({ project_id: projectId, build_id: buildId, screenshot_id: screenshotId, area_ids: areaIds }).strict(),

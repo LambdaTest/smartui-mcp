@@ -36,7 +36,7 @@ export function presentBuild(build: Build) {
 
 export function presentScreenshot(screenshot: Screenshot) {
   return {
-    ss_id: screenshot.id,
+    screenshot_id: screenshot.id,
     comparison_id: screenshot.comparisonId,
     name: screenshot.name,
     browser: screenshot.browser,

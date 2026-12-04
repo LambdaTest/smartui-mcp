@@ -55,7 +55,7 @@ describe('smartui_list_screenshots', () => {
       ],
     };
     const result = await registry.call('smartui_list_screenshots', { project_id: 'p', build_id: 'b', name: 'pric', viewport: '1366' });
-    expect(data(result).screenshots.map((s: { ss_id: string }) => s.ss_id)).toEqual(['a']);
+    expect(data(result).screenshots.map((s: { screenshot_id: string }) => s.screenshot_id)).toEqual(['a']);
   });
 });
 

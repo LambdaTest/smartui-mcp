@@ -159,3 +159,7 @@ Rules the code follows:
 - Input schemas stay flat (no unions or references) so OpenAI strict mode and Gemini accept them; `test/conformance.test.ts` enforces this along with names and hints.
 - stdout carries the MCP protocol, so logs only ever go to stderr, with the access key redacted.
 - Credentials are sent only to the SmartUI API. Artefacts are fetched through signed links without them.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). The licences of the bundled dependencies are in `dist/THIRD_PARTY_LICENSES.txt`.

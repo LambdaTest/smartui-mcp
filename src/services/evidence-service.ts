@@ -111,7 +111,7 @@ export class EvidenceService {
     const { screenshots } = await this.deps.api.getBuildScreenshots(ref.projectId, ref.buildId);
     const screenshot = screenshots.find((s) => s.id === ref.screenshotId);
     if (!screenshot) {
-      throw new NotFoundError(`Screenshot ${ref.screenshotId} is not in build ${ref.buildId}.`, 'Use smartui_list_screenshots to find the ss_id.');
+      throw new NotFoundError(`Screenshot ${ref.screenshotId} is not in build ${ref.buildId}.`, 'Use smartui_list_screenshots to find the screenshot_id.');
     }
     return screenshot;
   }

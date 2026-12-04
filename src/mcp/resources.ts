@@ -15,7 +15,7 @@ const GUIDE = `# SmartUI MCP: how the tools fit together
 ## Find what to look at
 1. \`smartui_list_projects\` finds the project by name.
 2. \`smartui_get_build\` returns the latest build with screenshot counts per status. \`last\` lists recent builds instead.
-3. \`smartui_list_screenshots\` lists screenshots with their \`ss_id\`, status and mismatch.
+3. \`smartui_list_screenshots\` lists screenshots with their \`screenshot_id\`, status and mismatch.
 
 ## See what changed in one screenshot
 - \`smartui_get_diff_areas\`: where it changed, as rectangles.

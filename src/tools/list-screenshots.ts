@@ -2,12 +2,13 @@ import { z } from 'zod/v4';
 import { paginate } from '../domain/paging.js';
 import { SCREENSHOT_STATUSES, type Screenshot } from '../domain/types.js';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
+import { requireFound } from '../smartui/smartui-api.js';
 import { buildId, limit, page, projectId } from './inputs.js';
 import { presentScreenshot } from './present.js';
 
 const input = z.object({
   project_id: projectId,
-  build_id: buildId,
+  build_id: buildId.optional().describe('Build id, from smartui_get_build; leave out for the latest build of the project'),
   status: z.enum(SCREENSHOT_STATUSES).optional().describe('Only screenshots with this status'),
   name: z.string().trim().min(1).max(300).optional().describe('Part of the screenshot name to match, case-insensitive'),
   browser: z.string().trim().min(1).max(100).optional().describe('Browser or device to match, case-insensitive'),
@@ -23,16 +24,20 @@ export const listScreenshots = defineTool({
   description:
     'List the screenshots of a build with their status, mismatch percentage and variant (browser and viewport). ' +
     'Filter by status, name, browser, viewport or document. Each page of an uploaded PDF is one row, with its document ' +
-    'and page. Each row has ss_id, which the other screenshot tools take. Paged. Read-only.',
+    'and page. Each row has screenshot_id, which the other screenshot tools take. Leave out build_id for the latest ' +
+    'build; the result names the build_id it used, which the other tools need. Paged. Read-only.',
   input,
   hints: READ_ONLY,
   async run(args, { api }) {
-    const { screenshots } = await api.getBuildScreenshots(args.project_id, args.build_id, undefined, { fresh: true });
+    const latest = args.build_id ? null : requireFound(await api.getLatestBuild(args.project_id), `Project ${args.project_id} has no builds.`);
+    const buildId = args.build_id ?? latest!.id;
+    const { screenshots } = await api.getBuildScreenshots(args.project_id, buildId, undefined, { fresh: true });
     const matching = screenshots.filter(matches(args));
     const { items, page: pageInfo } = paginate(matching, args.page, args.limit);
+    const which = latest ? `Latest build ${latest.number ?? latest.name} (build_id ${buildId}): ` : '';
     return {
-      summary: `${pageInfo.total} of ${screenshots.length} screenshot(s) match; showing ${items.length}.`,
-      data: { screenshots: items.map(presentScreenshot), page: pageInfo },
+      summary: `${which}${pageInfo.total} of ${screenshots.length} screenshot(s) match; showing ${items.length}.`,
+      data: { build_id: buildId, screenshots: items.map(presentScreenshot), page: pageInfo },
     };
   },
 });

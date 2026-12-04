@@ -114,15 +114,34 @@ function changesFor(pair: ElementPair, isWrapper: boolean, options: DomDiffOptio
 function collapse(changes: readonly ElementChange[]): ElementChange[] {
   const byDepth = [...changes].sort((a, b) => depth(a.elementId) - depth(b.elementId));
   const kept: ElementChange[] = [];
+  // Changes that came with text of their own; the rest are containers, which borrow the text inside them.
+  const owned = new Set<ElementChange>();
   for (const change of byDepth) {
     if (change.kind === 'text') continue;
     const coveredBy = kept.find((k) => isAncestor(k.elementId, change.elementId) && sameEffect(k, change));
-    if (coveredBy) coveredBy.descendants = (coveredBy.descendants ?? 0) + 1;
-    else kept.push({ ...change });
+    if (coveredBy) {
+      coveredBy.descendants = (coveredBy.descendants ?? 0) + 1;
+      if (!owned.has(coveredBy)) addInnerText(coveredBy, change);
+    } else {
+      const copy = { ...change };
+      if (copy.before || copy.after) owned.add(copy);
+      kept.push(copy);
+    }
   }
   const textChanges = changes.filter((c) => c.kind === 'text');
   const innermostText = textChanges.filter((c) => !textChanges.some((o) => o !== c && isAncestor(c.elementId, o.elementId)));
   return [...kept, ...innermostText].sort((a, b) => CHANGE_KINDS.indexOf(a.kind) - CHANGE_KINDS.indexOf(b.kind));
+}
+
+const INNER_TEXT_CHARS = 200;
+
+// A container that appeared or went has no text of its own, so without this a reader sees only "a div is new".
+function addInnerText(container: ElementChange, inner: ElementChange): void {
+  const field = container.kind === 'missing' ? 'before' : container.kind === 'new' ? 'after' : null;
+  const text = field && inner[field];
+  if (!field || !text) return;
+  const joined = container[field] ? `${container[field]} ${text}` : text;
+  container[field] = joined.length > INNER_TEXT_CHARS ? `${joined.slice(0, INNER_TEXT_CHARS - 1)}…` : joined;
 }
 
 const LAYOUT_BREAK_PX = 3;
