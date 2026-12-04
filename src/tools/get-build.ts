@@ -3,9 +3,10 @@ import { InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { requireFound } from '../smartui/smartui-api.js';
 import { buildId, projectId } from './inputs.js';
-import { countByStatus, presentBuild } from './present.js';
+import { countByStatus, presentBuild, presentNetworkErrors } from './present.js';
 
 const RECENT_BUILDS_MAX = 20;
+const MAX_ERROR_PAGES = 20;
 
 export const getBuild = defineTool({
   name: 'smartui_get_build',
@@ -13,7 +14,8 @@ export const getBuild = defineTool({
   description:
     'Get one build of a SmartUI project with how many screenshots are in each status. Leave out build_id to get the ' +
     'latest build of the project. Set last to list the most recent builds instead, newest first, without the ' +
-    'per-status counts. Read-only.',
+    'per-status counts. When resources (stylesheets, images, fonts) failed to load while the pages were captured, ' +
+    'it lists them per screenshot as network_errors. Read-only.',
   input: z.object({
     project_id: projectId,
     build_id: buildId.optional().describe('Build id; leave out for the latest build'),
@@ -32,9 +34,23 @@ export const getBuild = defineTool({
     const { screenshots } = await api.getBuildScreenshots(input.project_id, build.id, undefined, { fresh: true });
     const counts = countByStatus(screenshots);
     const needsReview = counts.changes_found + counts.under_review + counts.new;
+    // Asked for only when the build recorded any, so a clean build costs no extra request.
+    const failed = build.networkErrors > 0 ? await api.getBuildNetworkErrors(build.id).catch(() => []) : [];
+    const pages = failed.filter((entry) => entry.errors.length > 0);
+    const errors = pages.reduce((sum, entry) => sum + entry.errors.length, 0);
     return {
-      summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.`,
-      data: { build: presentBuild(build), screenshot_count: screenshots.length, screenshot_status_counts: counts },
+      summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}`,
+      data: {
+        build: presentBuild(build),
+        screenshot_count: screenshots.length,
+        screenshot_status_counts: counts,
+        ...(pages.length > 0
+          ? {
+              network_errors: pages.slice(0, MAX_ERROR_PAGES).map((entry) => ({ screenshot: entry.screenshotName, page_url: entry.pageUrl, ...presentNetworkErrors(entry.errors) })),
+              ...(pages.length > MAX_ERROR_PAGES ? { more_pages_with_network_errors: pages.length - MAX_ERROR_PAGES } : {}),
+            }
+          : {}),
+      },
     };
   },
 });

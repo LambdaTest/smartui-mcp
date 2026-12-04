@@ -10,7 +10,7 @@ import { data, testContext, text } from './helpers/context.js';
 import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 
 const BUILD_ID = '6472f03f-0275-4376-abec-2f163e8e23d1';
-const WRITE_TOOLS = ['smartui_create_project', 'smartui_edit_region', 'smartui_run_ai_diff', 'smartui_set_screenshot_status'];
+const WRITE_TOOLS = ['smartui_ai_summary_action', 'smartui_create_project', 'smartui_edit_region', 'smartui_run_ai_diff', 'smartui_set_screenshot_status'];
 const ref = { project_id: 'p', build_id: BUILD_ID, screenshot_id: 'ss-1' };
 const region = { ...ref, region_type: 'ignore', x: 100, y: 100, width: 400, height: 30 };
 const approve = { project_id: 'p', build_id: BUILD_ID, screenshot_ids: ['ss-1'] };

@@ -4,7 +4,7 @@ import { newRegionRecord, toRegion, type AIDiff, type Region, type RegionType, t
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
-import { requireFound, type AISummary, type AISummaryStatus, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
+import { requireFound, type AIHiddenByRule, type AIIgnoreRule, type AIScreenshotChange, type AISummary, type AISummaryChange, type AISummaryStatus, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
 import type { EvidenceService, ScreenshotRef } from './evidence-service.js';
 
 export interface StatusTargets {
@@ -47,6 +47,12 @@ export interface AIBuildSummaryResult {
   state: 'ready' | 'processing' | 'none';
   status: AISummaryStatus;
   summary: AISummary | null;
+}
+
+export interface AISummaryView extends AIBuildSummaryResult {
+  hidden: AIHiddenByRule[];
+  // null when the rules could not be listed
+  rules: AIIgnoreRule[] | null;
 }
 
 // A build is changed in requests of this many screenshots, up to this many in one call.
@@ -400,6 +406,58 @@ export class ActionsService {
     if (!usable(status)) return { build, state: 'none', status, summary: null };
     const result = await this.deps.api.getAISummary(projectId, buildId, false);
     return result.state === 'ready' ? { build, state: 'ready', status, summary: result.summary } : { build, state: 'processing', status, summary: null };
+  }
+
+  // Everything about a build's AI summary in one read: the summary, what rules hid in it, and the project's rules.
+  async aiSummaryView(projectId: string, buildId: string): Promise<AISummaryView> {
+    const result = await this.aiBuildSummary(projectId, buildId, false);
+    const [hidden, rules] = await Promise.all([
+      result.summary && (result.summary.hiddenChanges ?? 0) > 0 ? this.deps.api.getAIHiddenChanges(projectId, buildId) : Promise.resolve([]),
+      // The rules are extra: a failure to list them must not cost the summary.
+      this.deps.api.listAIIgnoreRules(projectId).catch(() => null),
+    ]);
+    return { ...result, hidden, rules };
+  }
+
+  // The AI changes of one screenshot, each with the change_id an action takes. Only for a screenshot the stored
+  // summary knows: SmartUI analyses a missing one again when asked for it, which spends credits.
+  async aiScreenshotChanges(ref: ScreenshotRef): Promise<{ screenshot: Screenshot; changes: AIScreenshotChange[] | null; why: string | null }> {
+    const screenshot = await this.deps.evidence.findScreenshot(ref);
+    const view = await this.aiSummaryView(ref.projectId, ref.buildId);
+    if (view.state !== 'ready' || !view.summary) return { screenshot, changes: null, why: 'the build has no stored AI summary' };
+    const known =
+      Object.values(view.summary.categories).some((changes) => changes.some((c) => c.screenshots.some((s) => s.id === screenshot.id))) ||
+      view.hidden.some((rule) => rule.changes.some((c) => c.screenshotId === screenshot.id));
+    if (!known) return { screenshot, changes: null, why: 'the AI summary has no changes on this screenshot' };
+    const mapping = await this.mappingFor(ref, screenshot);
+    if (!mapping.baselineScreenshotId) return { screenshot, changes: null, why: 'the screenshot has no baseline' };
+    const changes = await this.deps.api.getAIScreenshotChanges(ref.projectId, ref.buildId, screenshot.id, mapping.baselineScreenshotId);
+    return { screenshot, changes, why: changes ? null : 'SmartUI has no stored result for this screenshot' };
+  }
+
+  // The group an action names, from the stored summary; SmartUI acts on the screenshots stored with it.
+  async aiGroup(projectId: string, buildId: string, groupId: string): Promise<{ build: Build; category: string; group: AISummaryChange }> {
+    const view = await this.aiBuildSummary(projectId, buildId, false);
+    for (const [category, changes] of Object.entries(view.summary?.categories ?? {})) {
+      const group = changes.find((c) => c.groupId === groupId);
+      if (group) return { build: view.build, category, group };
+    }
+    throw new NotFoundError(
+      view.state === 'ready' ? `The AI summary of build ${buildId} has no group ${groupId}.` : `Build ${buildId} has no stored AI summary, so it has no groups.`,
+      'Read the groups and their group_id with smartui_get_ai_summary.',
+    );
+  }
+
+  // What an earlier action was, for undoing it: found on the group or the single change it was made on.
+  async aiActionOf(projectId: string, buildId: string, actionId: string): Promise<{ build: Build; what: string } | null> {
+    const view = await this.aiBuildSummary(projectId, buildId, false);
+    for (const changes of Object.values(view.summary?.categories ?? {})) {
+      for (const group of changes) {
+        if (group.actionId === actionId) return { build: view.build, what: `the ${group.action || 'action'} of group "${group.title}"` };
+        if (group.ignoredChanges.some((c) => c.actionId === actionId)) return { build: view.build, what: `the ignore of one change in group "${group.title}"` };
+      }
+    }
+    return null;
   }
 
   private async mappingFor(ref: ScreenshotRef, screenshot: Screenshot): Promise<ScreenshotMapping> {

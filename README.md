@@ -45,15 +45,15 @@ Settings come only from the `env` block of the client config. The server reads n
 
 ## Changes to your account
 
-Four tools change something in SmartUI: `smartui_set_screenshot_status` (approve, reject, or approve and move to the baseline), `smartui_edit_region` (add or remove a region), `smartui_run_ai_diff` (it can spend AI credits) and `smartui_create_project`. Everything else only reads, or keeps review progress on your machine.
+Five tools change something in SmartUI: `smartui_set_screenshot_status` (approve, reject, or approve and move to the baseline), `smartui_edit_region` (add or remove a region), `smartui_run_ai_diff` (it can spend AI credits), `smartui_ai_summary_action` (generate, group approve or reject, AI ignore rules) and `smartui_create_project`. Everything else only reads, or keeps review progress on your machine.
 
-`SMARTUI_MCP_WRITES` decides how those four behave:
+`SMARTUI_MCP_WRITES` decides how those five behave:
 
 | Value | What happens |
 | --- | --- |
 | `confirm` (default) | You are asked before every change, with the action spelled out: which screenshots, which build, what it does. Nothing changes unless you accept. |
 | `auto` | Changes run as soon as the agent calls the tool. For people who accept that risk, and for runs with nobody to answer (CI, headless sessions). |
-| `off` | The four tools are not offered at all. The agent can review and report, never change. |
+| `off` | The five tools are not offered at all. The agent can review and report, never change. |
 
 How you are asked depends on your client. Where the client can show a question from the server (Claude Code does), you get a prompt to accept or decline, and the agent cannot answer it for you. Where it cannot, the tool changes nothing and returns `confirmation_required`; the agent shows you the action and repeats the call with a one-time id only after you agree. That second form relies on the agent asking you, so use `off` if you need a hard guarantee on such a client.
 
@@ -103,12 +103,14 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the actions it proposes |
 | `smartui_get_screenshot_regions` | The ignore and select regions saved on a screenshot |
 | `smartui_propose_regions` | Regions that would stop a change from being flagged again, with selectors and how to apply each |
-| `smartui_get_ai_diff` | The stored Visual AI description of a screenshot's changes, or without `screenshot_id` the AI summary of the whole build (overview, risk score, changes grouped by category); spends nothing |
+| `smartui_get_ai_diff` | The stored Visual AI description of a screenshot's changes; spends nothing |
+| `smartui_get_ai_summary` | The AI summary of a whole build: overview, risk score, changes grouped by category, changes hidden by AI ignore rules, and the project's rules; spends nothing |
 | `smartui_get_setup_guide` | Steps to add SmartUI to a project, for Playwright, Selenium, Cypress, Puppeteer, WebdriverIO or a plain list of URLs |
 | `smartui_clean_local_files` | Deletes local crops, finished reviews and the download cache, or the saved review of one build |
 | `smartui_set_screenshot_status` | Approve, reject, or approve and move screenshots to the baseline |
 | `smartui_edit_region` | Add or remove an ignore or select region on a screenshot |
-| `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes, or without `screenshot_id` to generate the AI summary of the build; can spend AI credits |
+| `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes; can spend AI credits |
+| `smartui_ai_summary_action` | One action on a build's AI summary: generate it (spends AI credits), approve or reject a group, make an AI ignore rule from a group or a change, undo, delete a rule |
 | `smartui_create_project` | Creates a SmartUI project |
 
 The server also offers two resources, `smartui://guide` and `smartui://dom-fields`, for clients that attach reference text.

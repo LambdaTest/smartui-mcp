@@ -49,9 +49,10 @@ describe.each(tools.map((tool) => [tool.name, tool] as const))('%s', (_name, too
   it('describes every input field and picks no operation by parameter', () => {
     const properties = tool.inputSchema.properties as Record<string, { description?: string }>;
     for (const [field, schema] of Object.entries(properties)) {
-      // One tool per kind of change: adding and removing a region are the same change in two directions, so that
-      // tool alone picks between them with a parameter.
-      if (!(tool.name === 'smartui_edit_region' && field === 'action')) expect(SELECTOR_PARAMS).not.toContain(field);
+      // One tool per kind of change. Two tools pick with a parameter: adding and removing a region are the same
+      // change in two directions, and the actions on a build's AI summary are kept in one tool to hold the count down.
+      const picksByAction = tool.name === 'smartui_edit_region' || tool.name === 'smartui_ai_summary_action';
+      if (!(picksByAction && field === 'action')) expect(SELECTOR_PARAMS).not.toContain(field);
       expect(schema.description, `${field} has no description`).toBeTruthy();
     }
   });

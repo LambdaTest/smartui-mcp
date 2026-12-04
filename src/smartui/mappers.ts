@@ -29,6 +29,7 @@ export function toBuild(dto: BuildDto): Build {
     createdAt: validTimestamp(dto.createTimestamp),
     category: dto.projectCategory ?? null,
     comparisonStrategy: dto.comparisonStrategy ?? null,
+    networkErrors: (dto.discoveryErrors ?? 0) + (dto.renderingErrors ?? 0),
   };
 }
 

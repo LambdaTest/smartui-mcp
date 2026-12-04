@@ -30,6 +30,23 @@ export interface Build {
   category: string | null;
   // p2p (strict pixel comparison) or smart-ignore; it decides which comparison set each screenshot's status.
   comparisonStrategy: string | null;
+  // Resources (stylesheets, images, fonts, scripts) that failed to load while the build's pages were captured.
+  networkErrors: number;
+}
+
+// One resource a page asked for and did not get, as SmartUI recorded it when capturing the screenshot.
+export interface NetworkError {
+  status: string;
+  url: string;
+  resourceType: string;
+  browser: string;
+  viewport: string;
+}
+
+export interface ScreenshotNetworkErrors {
+  screenshotName: string;
+  pageUrl: string | null;
+  errors: NetworkError[];
 }
 
 export const SCREENSHOT_STATUSES = ['approved', 'rejected', 'changes_found', 'under_review', 'new', 'moved', 'other'] as const;

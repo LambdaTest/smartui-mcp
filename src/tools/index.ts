@@ -1,4 +1,5 @@
 import { cleanLocalFiles } from './local-files-tool.js';
+import { aiSummaryAction, getAISummary } from './ai-summary-tools.js';
 import { createProject, editRegion, getAIDiff, getScreenshotRegions, proposeRegions, runAIDiff, setScreenshotStatus } from './action-tools.js';
 import type { ToolDefinition } from '../mcp/tool.js';
 import { getBuild } from './get-build.js';
@@ -33,6 +34,8 @@ export const allTools: readonly ToolDefinition[] = [
   editRegion,
   getAIDiff,
   runAIDiff,
+  getAISummary,
+  aiSummaryAction,
   createProject,
   getSetupGuide,
 ];

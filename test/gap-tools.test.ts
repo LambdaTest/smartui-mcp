@@ -211,8 +211,8 @@ describe('smartui_get_setup_guide', () => {
 });
 
 describe('the tool list and resources', () => {
-  it('has 21 tools', () => {
-    expect(allTools).toHaveLength(21);
+  it('has 23 tools', () => {
+    expect(allTools).toHaveLength(23);
   });
 
   it('offers two resources and returns their text', async () => {

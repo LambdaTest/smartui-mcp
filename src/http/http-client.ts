@@ -3,7 +3,7 @@ import { callSignal, stopIfCancelled } from '../mcp/cancellation.js';
 import { ApiError, AppError, ErrorCode } from '../errors.js';
 import { silentLogger, type Logger } from '../logging/logger.js';
 
-export type HttpMethod = 'GET' | 'POST' | 'PUT';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export type Query = Record<string, string | number | boolean | undefined>;
 type RedirectMode = 'follow' | 'manual';
 
@@ -27,6 +27,8 @@ export interface RequestOptions {
   body?: unknown;
   // True when the call changes something, so a timeout or server error cannot be taken to mean it did not happen.
   write?: boolean;
+  // For the few calls SmartUI itself holds open longer than the usual limit before it answers.
+  timeoutMs?: number;
 }
 
 export class HttpClient {
@@ -119,7 +121,7 @@ export class HttpClient {
       const started = Date.now();
       let wait = this.backoffMs * 2 ** (attempt - 1);
       try {
-        const response = await this.withTimeout((signal) => this.fetchImpl(url, { ...init, signal }));
+        const response = await this.withTimeout((signal) => this.fetchImpl(url, { ...init, signal }), options.timeoutMs);
         this.log.debug('http', { method, path, status: response.status, ms: Date.now() - started, attempt });
         if (response.ok || (redirect === 'manual' && response.status >= 300 && response.status < 400)) return response;
         const error = new ApiError(`${method} ${path} failed with status ${response.status}: ${await bodySnippet(response)}`, {
@@ -161,8 +163,8 @@ export class HttpClient {
   }
 
   // The request ends at the time limit or when the client cancels the tool call, whichever comes first.
-  private async withTimeout(run: (signal: AbortSignal) => Promise<Response>): Promise<Response> {
-    const limit = AbortSignal.timeout(this.timeoutMs);
+  private async withTimeout(run: (signal: AbortSignal) => Promise<Response>, timeoutMs = this.timeoutMs): Promise<Response> {
+    const limit = AbortSignal.timeout(timeoutMs);
     const cancel = callSignal();
     try {
       return await run(cancel ? AbortSignal.any([limit, cancel]) : limit);
@@ -201,7 +203,9 @@ async function bodySnippet(response: Response): Promise<string> {
   const text = (await response.text().catch(() => '')).trim();
   if (!text) return 'empty body';
   try {
-    const body = JSON.parse(text) as { error?: unknown; message?: unknown };
+    let body = JSON.parse(text) as { error?: unknown; message?: unknown; body?: unknown };
+    // Some SmartUI errors arrive wrapped: { statusCode, headers, body: "<the real error as JSON text>" }.
+    if (typeof body.body === 'string') body = JSON.parse(body.body) as typeof body;
     const reason = typeof body.error === 'string' ? body.error : typeof body.message === 'string' ? body.message : null;
     if (reason) return reason.slice(0, 300);
   } catch {

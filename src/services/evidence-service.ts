@@ -13,7 +13,7 @@ import type { PageElement } from '../domain/elements.js';
 import type { ScreenshotMapping } from '../domain/regions.js';
 import { pad } from '../domain/geometry.js';
 import { explainMoves, explainResizes } from '../domain/move-causes.js';
-import type { Area, AreaSide, Box, DiffBoxes, DiffSource, Screenshot } from '../domain/types.js';
+import type { Area, AreaSide, Box, Build, DiffBoxes, DiffSource, NetworkError, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
 import type { ImageCropper } from '../imaging/cropper.js';
 import type { PixelDiffer } from '../imaging/pixel-diff.js';
@@ -99,7 +99,7 @@ const CONTENT_KINDS = new Set(['text', 'style', 'state']);
 
 export class EvidenceService {
   private readonly budget: EvidenceBudget;
-  private readonly strategies = new Map<string, Promise<string | null>>();
+  private readonly builds = new Map<string, Promise<Build | null>>();
   private readonly strictBoxes = new Map<string, Promise<DiffBoxes | null>>();
   private readonly mappings = new Map<string, Promise<ScreenshotMapping[]>>();
 
@@ -177,14 +177,33 @@ export class EvidenceService {
     return key ? readDiffBoxes(this.deps.artefacts, key) : null;
   }
 
-  // A build's strategy never changes, so it is looked up once per build.
-  private strategyOf(projectId: string, buildId: string): Promise<string | null> {
-    let known = this.strategies.get(buildId);
+  // A build's strategy never changes, so the build is looked up once.
+  private buildOf(projectId: string, buildId: string): Promise<Build | null> {
+    let known = this.builds.get(buildId);
     if (!known) {
-      known = this.deps.api.getBuild(projectId, buildId).then((build) => build?.comparisonStrategy ?? null);
-      this.strategies.set(buildId, known);
+      known = this.deps.api.getBuild(projectId, buildId);
+      this.builds.set(buildId, known);
+      known.catch(() => this.builds.delete(buildId));
     }
     return known;
+  }
+
+  private async strategyOf(projectId: string, buildId: string): Promise<string | null> {
+    return (await this.buildOf(projectId, buildId))?.comparisonStrategy ?? null;
+  }
+
+  // The resources that failed to load on this screenshot's page: a stylesheet, image or font that did not arrive is
+  // often the whole reason a page looks different. Asked for only when the build recorded any, and never allowed to
+  // fail the reading of the changes themselves.
+  async networkErrors(ref: ScreenshotRef, screenshot: Screenshot): Promise<NetworkError[]> {
+    try {
+      const build = await this.buildOf(ref.projectId, ref.buildId);
+      if (!build || build.networkErrors <= 0) return [];
+      const all = await this.deps.api.getBuildNetworkErrors(ref.buildId);
+      return all.find((entry) => entry.screenshotName === screenshot.name)?.errors ?? [];
+    } catch {
+      return [];
+    }
   }
 
   // Both sides share pixel coordinates in a strict comparison, so the boxes stand for the current image alone.

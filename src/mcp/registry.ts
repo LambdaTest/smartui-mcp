@@ -147,7 +147,8 @@ export class ToolRegistry {
       return successResult(output, options.inlineImages ?? true, tool.ownText === true);
     } catch (error) {
       if (!(error instanceof AppError) || error.code === ErrorCode.Internal) {
-        this.context.log.error('tool failed', { tool: name, error: error instanceof Error ? error.message : String(error) });
+        // The stack is the only trace of a failure that does not happen twice.
+        this.context.log.error('tool failed', { tool: name, error: error instanceof Error ? error.message : String(error), stack: error instanceof Error ? error.stack?.split('\n').slice(1, 6).join(' | ') : undefined });
       }
       return errorResult(error);
     }

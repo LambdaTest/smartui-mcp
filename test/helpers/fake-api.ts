@@ -1,9 +1,13 @@
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
-import type { Build, BuildScreenshots, Project, Screenshot } from '../../src/domain/types.js';
+import type { Build, BuildScreenshots, Project, Screenshot, ScreenshotNetworkErrors } from '../../src/domain/types.js';
 import type {
   AIDiffRequest,
   AIDiffResult,
+  AIGroupActionResult,
+  AIHiddenByRule,
+  AIIgnoreRule,
+  AIScreenshotChange,
   AISummaryResult,
   AISummaryStatus,
   ComparisonRequest,
@@ -109,6 +113,58 @@ export class FakeSmartUIApi implements SmartUIApi {
   async getAISummary(_projectId: string, _buildId: string, generate: boolean): Promise<AISummaryResult> {
     this.aiSummaryRequests.push({ generate });
     return generate ? { state: 'processing' } : this.aiSummary;
+  }
+
+  networkErrors: ScreenshotNetworkErrors[] = [];
+  networkErrorReads = 0;
+
+  async getBuildNetworkErrors(): Promise<ScreenshotNetworkErrors[]> {
+    this.networkErrorReads += 1;
+    return this.networkErrors;
+  }
+
+  aiHidden: AIHiddenByRule[] = [];
+  aiRules: AIIgnoreRule[] = [];
+  aiScreenshotChanges: AIScreenshotChange[] | null = null;
+  readonly aiScreenshotChangeRequests: string[] = [];
+  readonly aiActions: { kind: string; id: string }[] = [];
+  aiGroupFinished = true;
+
+  async getAIHiddenChanges(): Promise<AIHiddenByRule[]> {
+    return this.aiHidden;
+  }
+
+  async getAIScreenshotChanges(_projectId: string, _buildId: string, screenshotId: string): Promise<AIScreenshotChange[] | null> {
+    this.aiScreenshotChangeRequests.push(screenshotId);
+    return this.aiScreenshotChanges;
+  }
+
+  async listAIIgnoreRules(): Promise<AIIgnoreRule[]> {
+    return this.aiRules;
+  }
+
+  async getAIIgnoreRule(_projectId: string, ruleId: string): Promise<AIIgnoreRule | null> {
+    return this.aiRules.find((rule) => rule.ruleId === ruleId) ?? null;
+  }
+
+  async aiGroupAction(request: { groupId: string; action: 'approve' | 'reject' | 'ignore' }): Promise<AIGroupActionResult> {
+    this.aiActions.push({ kind: request.action, id: request.groupId });
+    return { actionId: 'act-1', screenshotIds: ['ss-1', 'ss-2'], ruleId: request.action === 'ignore' ? 'rule-new' : null, finished: this.aiGroupFinished };
+  }
+
+  async aiIgnoreChange(_projectId: string, _buildId: string, changeId: string): Promise<AIIgnoreRule> {
+    this.aiActions.push({ kind: 'ignore_change', id: changeId });
+    return { ruleId: 'rule-change', scope: 'change', title: 'Balance changed', category: 'content', changeType: '', elementType: '', screenshotNames: ['Account'], browser: 'chrome', viewport: '1280', buildId: '', createdBy: null, createdAt: null, status: 'active', actionId: 'act-2' };
+  }
+
+  async aiUndoAction(_projectId: string, actionId: string): Promise<{ reverted: string[]; skipped: string[] }> {
+    this.aiActions.push({ kind: 'undo', id: actionId });
+    return { reverted: ['ss-1'], skipped: ['ss-2'] };
+  }
+
+  async deleteAIIgnoreRule(_projectId: string, ruleId: string): Promise<{ unhidden: number }> {
+    this.aiActions.push({ kind: 'delete_rule', id: ruleId });
+    return { unhidden: 3 };
   }
 
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {

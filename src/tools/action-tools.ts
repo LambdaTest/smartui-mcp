@@ -3,8 +3,7 @@ import { REGION_ID_PATTERN, REGION_TYPES, type Region, type RegionType } from '.
 import { InvalidInputError } from '../errors.js';
 import { cleanString } from '../mcp/results.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
-import type { ActionsService, AIBuildSummaryResult, Decision, ScreenshotAfter, StatusChangeResult } from '../services/actions-service.js';
-import { requireFound } from '../smartui/smartui-api.js';
+import type { ActionsService, Decision, ScreenshotAfter, StatusChangeResult } from '../services/actions-service.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
 import { presentProject, presentScreenshot, variantLabel } from './present.js';
 import type { Screenshot } from '../domain/types.js';
@@ -56,7 +55,7 @@ const MAX_NAME_CHARS = 60;
 
 // A name inside a question the user reads. Names come from whoever ran the build, so one cannot be allowed to
 // look like part of the question: it is kept on one line, cut short, and cannot close its own quotes.
-function quoted(name: string): string {
+export function quoted(name: string): string {
   const flat = cleanString(name).replace(/\s+/g, ' ').replace(/"/g, "'").trim();
   return `"${flat.length > MAX_NAME_CHARS ? `${flat.slice(0, MAX_NAME_CHARS)}…` : flat}"`;
 }
@@ -366,131 +365,35 @@ function aiDiffOutput(result: Awaited<ReturnType<ActionsService['aiDiff']>>) {
   };
 }
 
-const aiRef = {
-  project_id: projectId,
-  build_id: buildId,
-  screenshot_id: screenshotId.optional().describe('Screenshot id, from smartui_list_screenshots; leave out for the AI summary of the whole build'),
-};
-
-const SUMMARY_MAX_CHANGES = 40;
-const SUMMARY_MAX_SCREENSHOTS = 5;
-const SUMMARY_MAX_BOXES = 4;
-
-const WHY_NO_SUMMARY: Record<string, string> = {
-  '': 'this build was never analysed',
-  'not-generated': 'none was made for this build',
-  failed: 'the last attempt failed',
-  'insufficient-credits': 'the organisation ran out of Visual AI credits',
-  'credit-limit-reached': 'the organisation reached its Visual AI credit limit',
-};
-
-function aiSummaryOutput(result: AIBuildSummaryResult) {
-  const name = quoted(result.build.name || result.build.id);
-  const status = { status: result.status.status || 'never-analysed', ...(result.status.reason ? { reason: result.status.reason } : {}) };
-  const base = { build_id: result.build.id, state: result.state, ...status };
-  if (result.state === 'processing') {
-    const left = result.status.pendingScreenshots;
-    return {
-      summary: `Build ${name}: the AI summary is still being made${left > 0 ? `, ${left} screenshot(s) to go` : ''}. Read it with smartui_get_ai_diff (no screenshot_id) in a minute.`,
-      data: base,
-    };
-  }
-  if (result.state === 'none' || !result.summary) {
-    const why = WHY_NO_SUMMARY[result.status.status] ?? `its status is ${result.status.status}`;
-    return {
-      summary: `Build ${name} has no AI summary: ${why}. smartui_run_ai_diff without screenshot_id makes one; it spends AI credits and asks the user first.`,
-      data: base,
-    };
-  }
-  const { summary } = result;
-  let room = SUMMARY_MAX_CHANGES;
-  let total = 0;
-  const categories: Record<string, unknown[]> = {};
-  for (const [category, changes] of Object.entries(summary.categories)) {
-    total += changes.length;
-    const kept = changes.slice(0, Math.max(0, room));
-    room -= kept.length;
-    if (kept.length === 0) continue;
-    categories[category] = kept.map((change) => ({
-      group_id: change.groupId,
-      title: change.title,
-      ...(change.description && change.description !== change.title ? { description: change.description } : {}),
-      change_type: change.changeType,
-      element_type: change.elementType,
-      likely_bug: change.likelyBug,
-      ...(change.bugSignals.length > 0 ? { bug_signals: change.bugSignals } : {}),
-      ...(change.action ? { decided_in_dashboard: change.action } : {}),
-      screenshot_count: change.screenshotCount,
-      screenshots: change.screenshots.slice(0, SUMMARY_MAX_SCREENSHOTS).map((shot) => ({
-        screenshot_id: shot.id,
-        name: shot.name,
-        browser: shot.browser,
-        viewport: shot.viewport,
-        boxes: shot.boxes.slice(0, SUMMARY_MAX_BOXES),
-        ...(shot.boxes.length > SUMMARY_MAX_BOXES ? { more_boxes: shot.boxes.length - SUMMARY_MAX_BOXES } : {}),
-      })),
-    }));
-  }
-  const bugs = Object.values(summary.categories).flat().filter((change) => change.likelyBug).length;
-  const risk = summary.riskBand ? `risk ${summary.riskBand}${summary.riskScore === null ? '' : ` (${summary.riskScore} of 100)`}` : 'risk not scored';
-  return {
-    summary: `Build ${name}: ${risk}. ${total} group(s) of changes on ${summary.classifiedScreenshots ?? '?'} screenshot(s), ${bugs} flagged as likely bugs. Written by SmartUI Visual AI: a guide to where to look, not a verdict.`,
-    data: {
-      ...base,
-      summary: summary.text,
-      risk_score: summary.riskScore,
-      risk_band: summary.riskBand,
-      screenshots_analysed: summary.classifiedScreenshots,
-      screenshots_with_likely_bugs: summary.likelyBugScreenshots,
-      hidden_changes: summary.hiddenChanges,
-      credits_used: summary.creditsUsed,
-      changes_by_category: categories,
-      ...(total > SUMMARY_MAX_CHANGES ? { more_changes: total - SUMMARY_MAX_CHANGES } : {}),
-    },
-  };
-}
-
 export const getAIDiff = defineTool({
   name: 'smartui_get_ai_diff',
-  title: 'Get the stored AI diff of a screenshot, or the AI summary of a build',
+  title: 'Get the stored AI diff of a screenshot',
   description:
-    'Read what SmartUI Visual AI has already written. It never starts anything and spends no credits. With ' +
-    'screenshot_id: the description of that screenshot\'s changes, with a title, description and box per change. ' +
-    'Without screenshot_id: the AI summary of the whole build, with a written overview, a risk score, and the ' +
-    'changes grouped across screenshots by category (content, elements, layout, colour, typography), each with ' +
-    'the screenshots it is on and whether it looks like a bug. A quick first look at a build; it does not replace ' +
-    'checking the changes. Read-only.',
-  input: z.object(aiRef).strict(),
+    'Read the SmartUI Visual AI description of a screenshot\'s changes if one was already made, with a title, ' +
+    'description and box per change. It never starts a new one and spends no credits. For the whole build, use ' +
+    'smartui_get_ai_summary. Read-only.',
+  input: z.object(ref).strict(),
   hints: READ_ONLY,
   async run(input, { actions }) {
-    if (!input.screenshot_id) return aiSummaryOutput(await actions.aiBuildSummary(input.project_id, input.build_id, false));
     return aiDiffOutput(await actions.aiDiff({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, false));
   },
 });
 
 export const runAIDiff = defineTool({
   name: 'smartui_run_ai_diff',
-  title: 'Run the AI diff of a screenshot, or generate the AI summary of a build',
+  title: 'Run the AI diff of a screenshot',
   description:
-    'Ask SmartUI Visual AI for a result that is not stored yet: with screenshot_id, the description of that ' +
-    'screenshot\'s changes; without it, the AI summary of the whole build. A stored result is returned as is; ' +
-    'otherwise this spends AI credits from the organisation, so try smartui_get_ai_diff first. Waits up to 40 ' +
-    'seconds for the result; if it is still running then, it says so and smartui_get_ai_diff reads it later.',
-  input: z.object(aiRef).strict(),
+    'Ask SmartUI Visual AI to describe a screenshot\'s changes. A stored result is returned as is; otherwise this spends ' +
+    'AI credits from the organisation, so try smartui_get_ai_diff first. Waits up to 40 seconds for the result; if it is ' +
+    'still running then, it says so and smartui_get_ai_diff reads it later.',
+  input: z.object(ref).strict(),
   hints: { readOnly: false, destructive: true, idempotent: false, openWorld: true },
   write: {
     async describe(input, context) {
-      const spends = 'This spends AI credits from the organisation unless a result is already stored.';
-      if (input.screenshot_id) return `Run SmartUI Visual AI on ${await screenshotOf({ ...input, screenshot_id: input.screenshot_id }, context)}. ${spends}`;
-      const build = requireFound(await context.api.getBuild(input.project_id, input.build_id), `Build ${input.build_id} was not found in project ${input.project_id}.`);
-      // Nothing is started or spent when a summary is stored or already being made, so there is nothing to agree to.
-      const status = await context.api.getAISummaryStatus(input.project_id, input.build_id);
-      if (status.stored || status.status === 'inprogress') return null;
-      return `Generate the SmartUI Visual AI summary of build ${quoted(build.name || build.id)}, which analyses every changed screenshot in it. ${spends}`;
+      return `Run SmartUI Visual AI on ${await screenshotOf(input, context)}. This spends AI credits from the organisation unless a result is already stored.`;
     },
   },
   async run(input, { actions }) {
-    if (!input.screenshot_id) return aiSummaryOutput(await actions.aiBuildSummary(input.project_id, input.build_id, true));
     return aiDiffOutput(await actions.aiDiff({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, true));
   },
 });
