@@ -1,3 +1,4 @@
+import { MAX_IMAGE_PIXELS } from '../constants/index.js';
 import sharp from 'sharp';
 import type { Box } from '../domain/types.js';
 
@@ -16,7 +17,7 @@ export interface PixelDiffer {
   diffBoxes(baseline: Buffer, current: Buffer): Promise<Box[]>;
 }
 
-const MAX_INPUT_PIXELS = 268_402_689;
+const MAX_INPUT_PIXELS = MAX_IMAGE_PIXELS;
 
 interface Raster {
   data: Buffer;

@@ -74,9 +74,22 @@ export class HttpClient {
     if (!response.ok) throw new ApiError(`Download of ${where} failed (status ${response.status})`, { status: response.status, path: where });
     const declared = Number(response.headers.get('content-length') ?? '0');
     if (declared > maxBytes) throw new AppError(ErrorCode.Upstream, `${where} is ${declared} bytes, over the ${maxBytes} byte limit`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > maxBytes) throw new AppError(ErrorCode.Upstream, `${where} is over the ${maxBytes} byte limit`);
-    return bytes;
+    // The declared length can be missing or wrong, so the body is counted as it arrives and dropped at the limit.
+    const reader = response.body?.getReader();
+    if (!reader) return Buffer.alloc(0);
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new AppError(ErrorCode.Upstream, `${where} is over the ${maxBytes} byte limit`);
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks);
   }
 
   private async send(method: HttpMethod, path: string, options: RequestOptions, redirect: RedirectMode): Promise<Response> {

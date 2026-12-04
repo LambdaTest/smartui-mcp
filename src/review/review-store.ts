@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { safeSegment } from '../artefacts/file-names.js';
 import { AppError, ErrorCode } from '../errors.js';
 import { reviewFileSchema, type ReviewFile } from './model.js';
 
@@ -79,6 +80,4 @@ async function acquire(lock: string): Promise<void> {
   }
 }
 
-function safe(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]/g, '_');
-}
+const safe = safeSegment;

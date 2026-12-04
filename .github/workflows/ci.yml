@@ -41,6 +41,16 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The README tells people to install one exact version; it has to be the version this code is
+      - name: README pins the package version
+        run: |
+          node -e '
+            const version = require("./package.json").version;
+            const pins = [...require("fs").readFileSync("README.md", "utf8").matchAll(/@lambdatest\/smartui-mcp@([0-9][^\s"`]*)/g)].map(m => m[1]);
+            if (pins.length < 2 || pins.some(p => p !== version)) { console.error("::error::README pins " + JSON.stringify(pins) + ", package.json is " + version); process.exit(1); }
+            console.log("README pins " + version);
+          '
+
       # Fails on anything in the tarball besides the built entry point and package metadata
       - name: Check package contents
         run: |

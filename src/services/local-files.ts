@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { safeSegment } from '../artefacts/file-names.js';
+import { LOCAL_FILES } from '../constants/index.js';
 import { reviewFileSchema, type ReviewFile } from '../review/model.js';
 
 export interface LocalFilesDeps {
@@ -10,6 +11,8 @@ export interface LocalFilesDeps {
   now?: () => number;
   cropMaxAgeMs?: number;
   finishedReviewMaxAgeMs?: number;
+  cropsMaxBytes?: number;
+  tidyEveryMs?: number;
 }
 
 export interface OpenReview {
@@ -50,9 +53,18 @@ export class LocalFilesService {
     this.finishedReviewMaxAgeMs = deps.finishedReviewMaxAgeMs ?? 30 * DAY_MS;
   }
 
-  // Run on start: only what has aged out.
+  // Run on start: only what has aged out, and the oldest crops past the size limit.
   async prune(): Promise<CleanupReport> {
     return this.sweep({ cropAgeMs: this.cropMaxAgeMs, reviewAgeMs: this.finishedReviewMaxAgeMs, cache: false });
+  }
+
+  private lastTidy = 0;
+
+  // Called after tool calls; does the same as prune, at most once in a while, so limits hold in a long session.
+  tidy(): void {
+    if (this.now() - this.lastTidy < (this.deps.tidyEveryMs ?? LOCAL_FILES.TIDY_EVERY_MS)) return;
+    this.lastTidy = this.now();
+    void this.prune().catch(() => undefined);
   }
 
   // On request: everything no open review needs, plus the download cache, which is fetched again when needed.
@@ -78,12 +90,26 @@ export class LocalFilesService {
         report.reviewFiles += 1;
       }
     }
+    const kept: { folder: string; size: number; mtimeMs: number }[] = [];
     for (const name of await listDir(this.deps.cropDir)) {
       const folder = path.join(this.deps.cropDir, name);
       const stat = await fs.stat(folder).catch(() => null);
-      if (!stat || protectedShots.has(name) || this.now() - stat.mtimeMs < rules.cropAgeMs) continue;
+      if (!stat || protectedShots.has(name)) continue;
+      if (this.now() - stat.mtimeMs < rules.cropAgeMs) {
+        kept.push({ folder, size: await sizeOf(folder), mtimeMs: stat.mtimeMs });
+        continue;
+      }
       report.bytesFreed += await sizeOf(folder);
       await fs.rm(folder, { recursive: true, force: true });
+      report.cropFolders += 1;
+    }
+    // Crops that no open review needs also have a size limit; the newest are kept.
+    let total = 0;
+    for (const entry of kept.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+      total += entry.size;
+      if (total <= (this.deps.cropsMaxBytes ?? LOCAL_FILES.CROPS_MAX_BYTES)) continue;
+      report.bytesFreed += entry.size;
+      await fs.rm(entry.folder, { recursive: true, force: true });
       report.cropFolders += 1;
     }
     if (rules.cache) {

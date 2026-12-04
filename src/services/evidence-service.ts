@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { EVIDENCE } from '../constants/index.js';
+import { EVIDENCE, PDF_TEXT_TIMEOUT_MS } from '../constants/index.js';
 import { readDiffBoxes, readElements } from '../artefacts/readers.js';
 import type { ArtefactStore } from '../artefacts/artefact-store.js';
 import { safeSegment } from '../artefacts/file-names.js';
@@ -218,7 +218,8 @@ export class EvidenceService {
     if (!image || !orgPrefix) return null;
     const documentId = await this.documentId(image.projectId, image.buildId, screenshot.document.name);
     const pdf = documentId ? await this.deps.artefacts.get(sourcePdfKey(orgPrefix, image.projectId, image.buildId, documentId)) : null;
-    return pdf ? this.deps.pdfText.pageElements(pdf, screenshot.document.page).catch(() => null) : null;
+    // A PDF that cannot be read in time is treated like one with no text: the areas get image crops instead.
+    return pdf ? withTimeout(this.deps.pdfText.pageElements(pdf, screenshot.document.page), PDF_TEXT_TIMEOUT_MS).catch(() => null) : null;
   }
 
   private async documentId(projectId: string, buildId: string, documentName: string): Promise<string | null> {
@@ -374,6 +375,13 @@ export class EvidenceService {
 
 export function isExplained(dom: AreaDom | null | undefined): boolean {
   return dom !== null && dom !== undefined && (dom.changes.length > 0 || dom.sameAs.length > 0);
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timed out')), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
 }
 
 // Around an element that left, its border, shadow and the gap to its neighbours change with it.

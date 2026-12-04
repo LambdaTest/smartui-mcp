@@ -82,6 +82,11 @@ export class ReviewService {
     return { file, summary: summarize(file) };
   }
 
+  // The saved review of a build, if there is one; nothing is changed.
+  async saved(projectId: string, buildId: string): Promise<ReviewFile | null> {
+    return this.deps.store.load(projectId, buildId).catch(() => null);
+  }
+
   async reset(projectId: string, buildId: string): Promise<boolean> {
     return this.deps.store.withLock(projectId, buildId, async () => {
       const file = await this.deps.store.load(projectId, buildId).catch(() => null);

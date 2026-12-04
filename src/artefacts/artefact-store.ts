@@ -28,7 +28,7 @@ export class CachedArtefactStore implements ArtefactStore {
   private readonly log: Logger;
   private readonly now: () => number;
   private readonly inFlight = new Map<string, Promise<Buffer | null>>();
-  private pruned = false;
+  private writtenSincePrune = Number.POSITIVE_INFINITY;
 
   constructor(
     private readonly source: ArtefactSource,
@@ -64,8 +64,9 @@ export class CachedArtefactStore implements ArtefactStore {
       const temp = `${file}.${process.pid}.tmp`;
       await fs.writeFile(temp, bytes, { mode: 0o600 });
       await fs.rename(temp, file);
-      if (!this.pruned) {
-        this.pruned = true;
+      this.writtenSincePrune += bytes.length;
+      if (this.writtenSincePrune >= CACHE.PRUNE_EVERY_BYTES) {
+        this.writtenSincePrune = 0;
         await this.prune();
       }
     } catch (error) {

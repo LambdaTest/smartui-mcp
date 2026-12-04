@@ -24,7 +24,8 @@ export const API_PATH = {
 // serve-screenshot redirects to a short-lived signed link on one of these hosts.
 export const ARTEFACT_HOST_SUFFIXES = ['.lambdatest.com', '.lambdatestinternal.com'] as const;
 // S3 only: other hosts under amazonaws.com (load balancers, API gateways) can be created by anyone.
-export const ARTEFACT_S3_HOST = /(^|\.)s3[a-z0-9.-]*\.amazonaws\.com$/;
+// The label must be exactly "s3" (optionally accelerate, fips, dualstack and a region): "s3foo.elb.amazonaws.com" is not S3.
+export const ARTEFACT_S3_HOST = /(^|\.)s3(-accelerate|-fips)?(\.dualstack)?([.-][a-z]{2}(-[a-z]+)+-\d+)?\.amazonaws\.com(\.cn)?$/;
 
 export const HTTP = {
   TIMEOUT_MS: 30_000,
@@ -41,7 +42,21 @@ export const PAGE = {
 export const CACHE = {
   MAX_BYTES: 1024 * 1024 * 1024,
   MAX_AGE_MS: 7 * 24 * 60 * 60 * 1000,
+  // The size limit is applied again each time this much has been written.
+  PRUNE_EVERY_BYTES: 64 * 1024 * 1024,
 } as const;
+
+export const LOCAL_FILES = {
+  // Crops no open review needs are removed oldest first once they pass this size.
+  CROPS_MAX_BYTES: 512 * 1024 * 1024,
+  TIDY_EVERY_MS: 10 * 60 * 1000,
+} as const;
+
+// The largest image that is decoded: a 1920px-wide page 52,000px tall. A small file can claim far more pixels than
+// that and take a gigabyte of memory to open; sharp's own default limit is 268 million.
+export const MAX_IMAGE_PIXELS = 100_000_000;
+
+export const PDF_TEXT_TIMEOUT_MS = 20_000;
 
 // Evidence pages are bounded by size, not area count: text is cheap, images are what fill a model's context.
 export const EVIDENCE = {
@@ -62,7 +77,8 @@ export const REVIEW = {
 // Diff boxes closer than this are one change to a reader, so they become one area.
 export const AREA_MERGE_GAP_PX = 24;
 
-export const ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+// Ids become file and folder names, so one made only of dots is refused.
+export const ID_PATTERN = /^(?!\.+$)[A-Za-z0-9._:-]{1,128}$/;
 
 export const ENV_VAR = {
   USERNAME: 'LT_USERNAME',

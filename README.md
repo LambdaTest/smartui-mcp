@@ -14,7 +14,7 @@ You need:
 Claude Code:
 
 ```bash
-claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -- npx -y @lambdatest/smartui-mcp
+claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -- npx -y @lambdatest/smartui-mcp@0.1.0
 ```
 
 Other clients (`mcpServers` JSON):
@@ -24,20 +24,23 @@ Other clients (`mcpServers` JSON):
   "mcpServers": {
     "smartui": {
       "command": "npx",
-      "args": ["-y", "@lambdatest/smartui-mcp"],
+      "args": ["-y", "@lambdatest/smartui-mcp@0.1.0"],
       "env": { "LT_USERNAME": "<username>", "LT_ACCESS_KEY": "<access key>" }
     }
   }
 }
 ```
 
+The version is pinned on purpose: this server holds your access key, so a new release should reach your machine when you choose it, not the moment it is published. To update, change the version in that line.
+
 Settings come only from the `env` block of the client config. The server reads no `.env` file: the folder it starts in is whatever repository your agent is working on, and that folder should not decide where your access key goes.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `LT_USERNAME`, `LT_ACCESS_KEY` | none | Your TestMu AI credentials. Tools return a setup error until both are set. |
-| `SMARTUI_MCP_HOME` | `~/.smartui-mcp` | Folder for downloaded files and review state. |
+| `SMARTUI_MCP_HOME` | `~/.smartui-mcp` | Folder for downloaded files and review state. An absolute path (a leading `~` is expanded) to a folder of its own; `/` and your home folder are refused. |
 | `SMARTUI_MCP_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr. |
+| `SMARTUI_MCP_INLINE_IMAGES` | `auto` | `auto` sends image crops inline to clients known to show them and file paths to the rest; `always` and `never` force one or the other. |
 | `SMARTUI_MCP_WRITES` | `confirm` | `confirm`, `auto` or `off`: whether changes to your account ask you first. See below. |
 
 ## Changes to your account
@@ -59,7 +62,7 @@ In a run with nobody to answer, `confirm` declines every change. Use `auto` ther
 To switch, set the variable in the `env` block of the server in your MCP client config and restart the client:
 
 ```bash
-claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -e SMARTUI_MCP_WRITES=auto -- npx -y @lambdatest/smartui-mcp
+claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -e SMARTUI_MCP_WRITES=auto -- npx -y @lambdatest/smartui-mcp@0.1.0
 ```
 
 ```json
@@ -100,9 +103,19 @@ What the package reads, sends and writes on your machine, and how to report a vu
 
 The server also offers two resources, `smartui://guide` and `smartui://dom-fields`, for clients that attach reference text.
 
-Every tool sets all four MCP hints (read-only, destructive, idempotent, open-world). The review tools write a local review file (`SMARTUI_MCP_HOME/<env>/reviews`), so they are not marked read-only; none of them changes anything in SmartUI.
+Every tool sets all four MCP hints (read-only, destructive, idempotent, open-world). The review tools write a local review file under `SMARTUI_MCP_HOME`, so they are not marked read-only; none of them changes anything in SmartUI.
 
-Crops come back as image blocks and are also saved under `SMARTUI_MCP_HOME`, for clients that do not show images. Downloaded files are cached under `SMARTUI_MCP_HOME/<env>/cache` (owner-only permissions, at most 1 GB, files older than 7 days removed).
+Crops come back as image blocks and are also saved under `SMARTUI_MCP_HOME`, for clients that do not show images.
+
+What is kept on disk, all under `SMARTUI_MCP_HOME` with owner-only permissions:
+
+| Kept | Limit |
+| --- | --- |
+| Downloaded files | 1 GB and 7 days; the size limit is applied again after every 64 MB written, so it can be exceeded by that much in between |
+| Image crops | 7 days and 512 MB, oldest removed first; crops of a review that is still open are kept regardless |
+| Review files | Finished reviews for 30 days; open reviews until they are finished or deleted |
+
+Old files are removed when the server starts and about every ten minutes while it is used. `smartui_clean_local_files` removes them on request. Deleting the saved review of one build asks you first when it holds findings, in every write mode.
 
 ## Development
 

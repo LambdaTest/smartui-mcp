@@ -52,13 +52,28 @@ export function loadConfig(options: LoadConfigOptions): Config {
   const accessKey = env[ENV_VAR.ACCESS_KEY];
   return {
     environment: env[ENV_VAR.ENVIRONMENT],
-    homeDir: env[ENV_VAR.HOME] ?? path.join(options.homedir ?? os.homedir(), '.smartui-mcp'),
+    homeDir: homeFolder(env[ENV_VAR.HOME], options.homedir ?? os.homedir()),
     logLevel: env[ENV_VAR.LOG_LEVEL],
     inlineImages: env[ENV_VAR.INLINE_IMAGES],
     writes: env[ENV_VAR.WRITES],
     apiBaseUrl: apiBaseUrl(env[ENV_VAR.API_URL], env[ENV_VAR.ENVIRONMENT]),
     credentials: username && accessKey ? { username, accessKey } : undefined,
   };
+}
+
+// Downloads are written here and the clean tool deletes here, so it has to be a folder of its own. A client config
+// is not a shell: "~" is not expanded for us, and a relative path would land inside whatever repository is open.
+function homeFolder(value: string | undefined, userHome: string): string {
+  if (!value) return path.join(userHome, '.smartui-mcp');
+  const expanded = value === '~' ? userHome : value.startsWith('~/') ? path.join(userHome, value.slice(2)) : value;
+  if (!path.isAbsolute(expanded)) {
+    throw new ConfigError(`${ENV_VAR.HOME} must be an absolute path.`, `Use a full path such as ${path.join(userHome, '.smartui-mcp')}.`);
+  }
+  const folder = path.resolve(expanded);
+  if (folder === path.parse(folder).root || folder === path.resolve(userHome)) {
+    throw new ConfigError(`${ENV_VAR.HOME} must be a folder of its own, not ${folder}.`, `Use a folder inside it, such as ${path.join(folder, '.smartui-mcp')}.`);
+  }
+  return folder;
 }
 
 function apiBaseUrl(override: string | undefined, environment: Environment): string {

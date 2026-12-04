@@ -41,8 +41,10 @@ export interface ToolDefinition<Input extends z.ZodObject = z.ZodObject> {
   description: string;
   input: Input;
   hints: ToolHints;
-  // Set on tools that change the SmartUI account. describe says, in words a person can agree to, what this call would do.
-  write?: { describe(input: z.infer<Input>, context: ToolContext): Promise<string> };
+  // Set on tools that change something a person may want to keep. describe says, in words a person can agree to,
+  // what this call would do, or null when this call destroys nothing. local marks a tool that only touches files
+  // on this machine: it is offered in every write mode, and asks whenever the account-changing tools would or could not.
+  write?: { local?: boolean; describe(input: z.infer<Input>, context: ToolContext): Promise<string | null> };
   // True when the result carries text or images taken from the page or document under test.
   pageContent?: boolean;
   run(input: z.infer<Input>, context: ToolContext): Promise<ToolOutput>;

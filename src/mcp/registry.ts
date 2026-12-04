@@ -40,11 +40,11 @@ export class ToolRegistry {
     now?: () => number,
   ) {
     if (new Set(tools.map((tool) => tool.name)).size !== tools.length) throw new Error('Duplicate tool names in the registry');
-    this.writeNames = new Set(tools.filter((tool) => tool.write).map((tool) => tool.name));
-    // In confirm mode a write tool also takes confirmation_id, for clients that cannot show the user a question.
+    this.writeNames = new Set(tools.filter((tool) => tool.write && !tool.write.local).map((tool) => tool.name));
+    // A tool that asks first also takes confirmation_id, for clients that cannot show the user a question.
     const offered = tools
-      .filter((tool) => !tool.write || writes !== 'off')
-      .map((tool) => (tool.write && writes === 'confirm' ? { ...tool, input: tool.input.extend({ confirmation_id: confirmationId }) } : tool));
+      .filter((tool) => !tool.write || tool.write.local || writes !== 'off')
+      .map((tool) => (this.asksFirst(tool) ? { ...tool, input: tool.input.extend({ confirmation_id: confirmationId }) } : tool));
     this.tools = new Map(offered.map((tool) => [tool.name, tool]));
     this.listing = offered.map(toListedTool);
     this.pending = new PendingConfirmations(now);
@@ -52,8 +52,16 @@ export class ToolRegistry {
 
   private readonly writeNames: Set<string>;
 
+  // Account changes ask in confirm mode. A local tool that would destroy something asks in confirm mode too, and
+  // in off mode, where the person has said nothing is to change without them.
+  private asksFirst(tool: ToolDefinition): boolean {
+    if (!tool.write) return false;
+    return this.writes === 'confirm' || (tool.write.local === true && this.writes === 'off');
+  }
+
   private async holdForConfirmation(tool: ToolDefinition, input: Record<string, unknown>, confirmation: string | undefined, confirm: Confirmer | undefined) {
-    return hold(this.pending, tool, await tool.write!.describe(input as never, this.context), input, confirmation, confirm);
+    const action = await tool.write!.describe(input as never, this.context);
+    return action === null ? null : hold(this.pending, tool, action, input, confirmation, confirm);
   }
 
   list(): ListedTool[] {
@@ -71,9 +79,10 @@ export class ToolRegistry {
       const allowed = Object.keys(tool.input.shape);
       return errorResult(new InvalidInputError(describeIssues(parsed.error.issues, allowed), 'Fix the fields listed and call the tool again.'));
     }
+    this.context.files.tidy();
     try {
       const { confirmation_id: confirmation, ...input } = parsed.data as Record<string, unknown> & { confirmation_id?: string };
-      if (tool.write && this.writes === 'confirm') {
+      if (this.asksFirst(tool)) {
         const held = await this.holdForConfirmation(tool, input, confirmation, options.confirm);
         if (held) return held;
       }
