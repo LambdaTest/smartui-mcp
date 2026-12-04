@@ -1,13 +1,15 @@
 import { REVIEW } from '../constants/index.js';
-import type { Screenshot } from '../domain/types.js';
+import type { Area, Screenshot } from '../domain/types.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
 import { NotFoundError } from '../errors.js';
+import { planAIGroups, type AIPlanShot } from '../review/ai-planning.js';
 import type { ReviewFile, ReviewGroup } from '../review/model.js';
 import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
 import type { ReviewStore } from '../review/review-store.js';
 import { checkFinding, summarize, toFinding, type FindingInput, type ReviewSummary } from '../review/verdicts.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
 import { screenshotIdsOf, type LocalFilesService } from './local-files.js';
+import type { AISummaryView } from './actions-service.js';
 import type { EvidenceService } from './evidence-service.js';
 
 export interface ReviewScope {
@@ -21,6 +23,8 @@ export interface ReviewProgress {
   file: ReviewFile;
   next: ReviewGroup | null;
   created: boolean;
+  // What was read of the build's AI summary when this review was planned; null on a resumed review.
+  ai: AISummaryView | null;
 }
 
 export interface ReviewServiceDeps {
@@ -32,6 +36,8 @@ export interface ReviewServiceDeps {
   now?: () => Date;
   maxGroups?: number;
   maxScreenshots?: number;
+  // The build's stored AI summary, if any. Left out, the review always groups the changes itself.
+  aiSummary?: (projectId: string, buildId: string) => Promise<AISummaryView>;
 }
 
 const NEEDS_REVIEW = new Set(['changes_found', 'under_review', 'new']);
@@ -50,9 +56,10 @@ export class ReviewService {
   async next(scope: ReviewScope, restart = false): Promise<ReviewProgress> {
     return this.deps.store.withLock(scope.projectId, scope.buildId, async () => {
       const existing = restart ? null : await this.deps.store.load(scope.projectId, scope.buildId);
-      const file = existing ?? (await this.plan(scope));
-      if (!existing) await this.deps.store.save(file);
-      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: !existing };
+      if (existing) return { file: existing, next: existing.groups.find((g) => !g.finding) ?? null, created: false, ai: null };
+      const { file, ai } = await this.plan(scope);
+      await this.deps.store.save(file);
+      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: true, ai };
     });
   }
 
@@ -77,7 +84,7 @@ export class ReviewService {
       group.finding = toFinding(input, this.now());
       file.updatedAt = this.now().toISOString();
       await this.deps.store.save(file);
-      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: false };
+      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: false, ai: null };
     });
   }
 
@@ -106,21 +113,45 @@ export class ReviewService {
     return file;
   }
 
-  private async plan(scope: ReviewScope): Promise<ReviewFile> {
+  private async plan(scope: ReviewScope): Promise<{ file: ReviewFile; ai: AISummaryView | null }> {
     const { build, screenshots } = await this.deps.api.getBuildScreenshots(scope.projectId, scope.buildId, undefined, { fresh: true });
     const inScope = screenshots.filter((s) => NEEDS_REVIEW.has(s.status) && matchesScope(s, scope));
     // Each screenshot planned costs several requests, so a review takes a bounded number and names the rest.
     const planned = inScope.slice(0, this.maxScreenshots);
     const unplanned = inScope.slice(this.maxScreenshots);
-    const inputs: ScreenshotPlanInput[] = [];
+    // The build's AI summary, when one is stored, already groups its changes; reading it costs nothing. Without one
+    // (most builds: the summary is a paid feature), or when it cannot be read, the review groups the changes itself.
+    const ai = this.deps.aiSummary ? await this.deps.aiSummary(scope.projectId, scope.buildId).catch(() => null) : null;
+    const summary = ai?.state === 'ready' ? ai.summary : null;
+    const inSummary = new Set(Object.values(summary?.categories ?? {}).flatMap((changes) => changes.flatMap((c) => c.screenshots.map((s) => s.id))));
+
+    const own: ScreenshotPlanInput[] = [];
+    const shots = new Map<string, AIPlanShot>();
     for (const screenshot of planned) {
       stopIfCancelled();
-      inputs.push(await this.planInput(screenshot));
+      if (summary && screenshot.status !== 'new' && inSummary.has(screenshot.id)) {
+        shots.set(screenshot.id, { screenshot, variant: variantOf(screenshot), areas: (await this.deps.evidence.areas(screenshot)).areas });
+      } else {
+        own.push(await this.planInput(screenshot));
+      }
     }
-    const { groups, truncated, truncatedScreenshotIds: cut } = planGroups(inputs, this.maxGroups);
-    const truncatedScreenshotIds = [...new Set([...cut, ...unplanned.map((s) => s.id)])];
+    const fromAI = summary ? planAIGroups(summary, shots) : { groups: [], uncovered: new Map<string, Area[]>() };
+    // A change the summary does not describe is still a change: its areas are judged as their own groups.
+    const leftOut: ScreenshotPlanInput[] = [...fromAI.uncovered].map(([id, areas]) => {
+      const shot = shots.get(id)!;
+      return { screenshot: shot.screenshot, variant: shot.variant, areas: areas.map((area) => ({ area, changes: null })) };
+    });
+    const rest = planGroups([...own, ...leftOut], Number.MAX_SAFE_INTEGER).groups.map((group) =>
+      group.kind === 'pixel_change' && group.members.every((m) => shots.has(m.screenshotId))
+        ? { ...group, summary: `Change in "${group.members[0]?.screenshotName ?? ''}" that the AI summary does not describe` }
+        : group,
+    );
+    const all = [...fromAI.groups, ...rest];
+    const groups = all.slice(0, this.maxGroups).map((group, index) => ({ ...group, id: `g${index + 1}` }));
+    const cut = all.slice(this.maxGroups);
+    const truncatedScreenshotIds = [...new Set([...cut.flatMap((group) => group.members.map((m) => m.screenshotId)), ...unplanned.map((s) => s.id)])];
     const at = this.now().toISOString();
-    return {
+    const file: ReviewFile = {
       version: 1,
       projectId: scope.projectId,
       buildId: scope.buildId,
@@ -130,10 +161,23 @@ export class ReviewService {
       updatedAt: at,
       evidence: {},
       groups,
-      truncatedGroups: truncated,
+      truncatedGroups: cut.length,
       truncatedScreenshotIds,
       unplannedScreenshots: unplanned.length,
+      groupedBy: fromAI.groups.length > 0 ? 'ai_summary' : 'page_changes',
+      aiSummary:
+        summary && ai
+          ? {
+              status: ai.status.status,
+              text: summary.text,
+              riskScore: summary.riskScore,
+              riskBand: summary.riskBand,
+              screenshotsAnalysed: summary.classifiedScreenshots,
+              screenshotsWithLikelyBugs: summary.likelyBugScreenshots,
+            }
+          : null,
     };
+    return { file, ai };
   }
 
   private async planInput(screenshot: Screenshot): Promise<ScreenshotPlanInput> {

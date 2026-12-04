@@ -138,6 +138,7 @@ function toGroup(draft: Draft, index: number): ReviewGroup {
     causes: [...draft.causes],
     members: [...draft.members.values()],
     finding: null,
+    ai: null,
   };
 }
 

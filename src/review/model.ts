@@ -3,7 +3,8 @@ import { z } from 'zod/v4';
 export const VERDICTS = ['bug', 'expected', 'dynamic'] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
-export const GROUP_KINDS = ['page_change', 'pixel_change', 'new_screenshot', 'no_diff_data'] as const;
+// ai_change: a group taken from the build's stored AI summary rather than worked out from the page data.
+export const GROUP_KINDS = ['page_change', 'pixel_change', 'new_screenshot', 'no_diff_data', 'ai_change'] as const;
 export type GroupKind = (typeof GROUP_KINDS)[number];
 
 const box = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
@@ -37,6 +38,20 @@ export const groupSchema = z.object({
   causes: z.array(z.string()).default([]),
   members: z.array(memberSchema),
   finding: findingSchema.nullable(),
+  // What the AI summary said of this group; its groupId is what an action on the group takes.
+  ai: z
+    .object({
+      groupId: z.string(),
+      category: z.string(),
+      changeType: z.string(),
+      elementType: z.string(),
+      likelyBug: z.boolean(),
+      bugSignals: z.array(z.string()),
+      action: z.string(),
+      actionId: z.string(),
+    })
+    .nullable()
+    .default(null),
 });
 
 export const reviewFileSchema = z.object({
@@ -55,6 +70,20 @@ export const reviewFileSchema = z.object({
   truncatedScreenshotIds: z.array(z.string()).default([]),
   // Open screenshots past the number one review plans; they were not looked at.
   unplannedScreenshots: z.number().default(0),
+  // ai_summary when the groups came from the build's stored AI summary; page_changes when the review grouped the
+  // changes itself, which it does for every build without one.
+  groupedBy: z.enum(['ai_summary', 'page_changes']).default('page_changes'),
+  aiSummary: z
+    .object({
+      status: z.string(),
+      text: z.string(),
+      riskScore: z.number().nullable(),
+      riskBand: z.string().nullable(),
+      screenshotsAnalysed: z.number().nullable(),
+      screenshotsWithLikelyBugs: z.number().nullable(),
+    })
+    .nullable()
+    .default(null),
 });
 
 export type ReviewMember = z.infer<typeof memberSchema>;

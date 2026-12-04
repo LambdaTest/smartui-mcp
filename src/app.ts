@@ -66,8 +66,8 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
     (report) => log.debug('local files pruned', { ...report, keptReviews: report.keptReviews.length }),
     (error: unknown) => log.warn('local file prune failed', { error: String(error) }),
   );
-  const review = new ReviewService({ api, evidence, files, store: new FileReviewStore(path.join(envHome, 'reviews')) });
   const actions = new ActionsService({ api, evidence, approver: () => requireCredentials(config).username });
+  const review = new ReviewService({ api, evidence, files, store: new FileReviewStore(path.join(envHome, 'reviews')), aiSummary: (projectId, buildId) => actions.aiSummaryView(projectId, buildId) });
   const history = new HistoryService({ api, evidence });
   const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, history, files, log }, config.writes);
   return { server: createMcpServer(registry, version, config.inlineImages, log, config.writes, { environment: config.environment, apiBaseUrl: config.apiBaseUrl }), registry, log };

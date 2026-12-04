@@ -4,7 +4,7 @@ import { newRegionRecord, toRegion, type AIDiff, type Region, type RegionType, t
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
-import { requireFound, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
+import { requireFound, type AIHiddenByRule, type AIIgnoreRule, type AIScreenshotChange, type AISummary, type AISummaryChange, type AISummaryStatus, type RegionSaveReport, type SmartUIApi } from '../smartui/smartui-api.js';
 import type { EvidenceService, ScreenshotRef } from './evidence-service.js';
 
 export interface StatusTargets {
@@ -39,6 +39,21 @@ export interface StatusChangeResult {
 // Many MCP clients give up on a call after 60 seconds, and a call that is given up on is lost even if it finishes.
 // So nothing waits longer than this for SmartUI to finish something; it reports "still running" instead.
 const WAIT = { AI_DIFF_MS: 40_000, COMPARISON_MS: 40_000 } as const;
+
+const AI_SUMMARY_RUNNING = 'inprogress';
+
+export interface AIBuildSummaryResult {
+  build: Build;
+  state: 'ready' | 'processing' | 'none';
+  status: AISummaryStatus;
+  summary: AISummary | null;
+}
+
+export interface AISummaryView extends AIBuildSummaryResult {
+  hidden: AIHiddenByRule[];
+  // null when the rules could not be listed
+  rules: AIIgnoreRule[] | null;
+}
 
 // A build is changed in requests of this many screenshots, up to this many in one call.
 const STATUS_BATCH = 100;
@@ -212,12 +227,12 @@ export class ActionsService {
     return run;
   }
 
-  private async addRegionNow(
-    ref: ScreenshotRef,
-    target: RegionTarget,
-    type: RegionType,
-    options: { allPages?: boolean | undefined },
-  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
+  // Asked before the user is, so that nobody confirms a change that is then refused.
+  async checkAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: { allPages?: boolean | undefined } = {}): Promise<void> {
+    await this.checkedAdd(ref, target, type, options);
+  }
+
+  private async checkedAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: { allPages?: boolean | undefined }) {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -257,6 +272,16 @@ export class ActionsService {
     if (options.allPages && !screenshot.document) {
       throw new InvalidInputError('all_pages applies to PDF pages only.', 'Leave it out for a web or app screenshot.');
     }
+    return { screenshot, mapping, image, rect, anchored };
+  }
+
+  private async addRegionNow(
+    ref: ScreenshotRef,
+    target: RegionTarget,
+    type: RegionType,
+    options: { allPages?: boolean | undefined },
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
+    const { screenshot, mapping, image, rect, anchored } = await this.checkedAdd(ref, target, type, options);
     // An anchored web region is saved for every browser and resolution, as the dashboard does; on a PDF the caller picks one page or all.
     const applyToAll = screenshot.document ? options.allPages === true : anchored;
     const record = newRegionRecord(rect, type, image, { anchored, applyToAll });
@@ -339,15 +364,100 @@ export class ActionsService {
       currentScreenshotUrl: screenshot.currentUrl,
     };
     let result = await this.deps.api.getAIDiff({ ...request, compute });
-    const deadline = Date.now() + (this.deps.aiDiffWaitMs ?? WAIT.AI_DIFF_MS);
+    // Counted in time slept and never past the budget: a client gives up on a call after about a minute.
+    const budget = this.deps.aiDiffWaitMs ?? WAIT.AI_DIFF_MS;
     let pause = this.deps.aiDiffPollMs ?? 5_000;
-    while (compute && result.state === 'processing' && Date.now() < deadline) {
-      await this.sleep(pause);
+    for (let waited = 0; compute && result.state === 'processing' && waited < budget; ) {
+      const nap = Math.min(pause, budget - waited);
+      await this.sleep(nap);
+      waited += nap;
       stopIfCancelled();
       pause = Math.min(Math.round(pause * 1.5), 15_000);
       result = await this.deps.api.getAIDiff({ ...request, compute: false });
     }
     return { screenshot, state: result.state, diff: result.state === 'ready' ? result.diff : null };
+  }
+
+  // The AI summary of a whole build. Reading never starts one: SmartUI makes a missing summary when simply asked
+  // for it, which spends credits, so it is only asked once the status says one is stored.
+  async aiBuildSummary(projectId: string, buildId: string, generate: boolean): Promise<AIBuildSummaryResult> {
+    const build = requireFound(await this.deps.api.getBuild(projectId, buildId), `Build ${buildId} was not found in project ${projectId}.`);
+    let status = await this.deps.api.getAISummaryStatus(projectId, buildId);
+    const usable = (s: AISummaryStatus) => s.stored && s.status !== AI_SUMMARY_RUNNING;
+    if (generate && !usable(status) && status.status !== AI_SUMMARY_RUNNING) {
+      const started = await this.deps.api.getAISummary(projectId, buildId, true);
+      // SmartUI answers with the summary at once when there was nothing to analyse.
+      if (started.state === 'ready') return { build, state: 'ready', status: await this.deps.api.getAISummaryStatus(projectId, buildId), summary: started.summary };
+      status = { ...status, status: AI_SUMMARY_RUNNING };
+    }
+    if (generate) {
+      const budget = this.deps.aiDiffWaitMs ?? WAIT.AI_DIFF_MS;
+      let pause = this.deps.aiDiffPollMs ?? 5_000;
+      for (let waited = 0; status.status === AI_SUMMARY_RUNNING && waited < budget; ) {
+        const nap = Math.min(pause, budget - waited);
+        await this.sleep(nap);
+        waited += nap;
+        stopIfCancelled();
+        pause = Math.min(Math.round(pause * 1.5), 15_000);
+        status = await this.deps.api.getAISummaryStatus(projectId, buildId);
+      }
+    }
+    if (status.status === AI_SUMMARY_RUNNING) return { build, state: 'processing', status, summary: null };
+    if (!usable(status)) return { build, state: 'none', status, summary: null };
+    const result = await this.deps.api.getAISummary(projectId, buildId, false);
+    return result.state === 'ready' ? { build, state: 'ready', status, summary: result.summary } : { build, state: 'processing', status, summary: null };
+  }
+
+  // Everything about a build's AI summary in one read: the summary, what rules hid in it, and the project's rules.
+  async aiSummaryView(projectId: string, buildId: string): Promise<AISummaryView> {
+    const result = await this.aiBuildSummary(projectId, buildId, false);
+    const [hidden, rules] = await Promise.all([
+      result.summary && (result.summary.hiddenChanges ?? 0) > 0 ? this.deps.api.getAIHiddenChanges(projectId, buildId) : Promise.resolve([]),
+      // The rules are extra: a failure to list them must not cost the summary.
+      this.deps.api.listAIIgnoreRules(projectId).catch(() => null),
+    ]);
+    return { ...result, hidden, rules };
+  }
+
+  // The AI changes of one screenshot, each with the change_id an action takes. Only for a screenshot the stored
+  // summary knows: SmartUI analyses a missing one again when asked for it, which spends credits.
+  async aiScreenshotChanges(ref: ScreenshotRef): Promise<{ screenshot: Screenshot; changes: AIScreenshotChange[] | null; why: string | null }> {
+    const screenshot = await this.deps.evidence.findScreenshot(ref);
+    const view = await this.aiSummaryView(ref.projectId, ref.buildId);
+    if (view.state !== 'ready' || !view.summary) return { screenshot, changes: null, why: 'the build has no stored AI summary' };
+    const known =
+      Object.values(view.summary.categories).some((changes) => changes.some((c) => c.screenshots.some((s) => s.id === screenshot.id))) ||
+      view.hidden.some((rule) => rule.changes.some((c) => c.screenshotId === screenshot.id));
+    if (!known) return { screenshot, changes: null, why: 'the AI summary has no changes on this screenshot' };
+    const mapping = await this.mappingFor(ref, screenshot);
+    if (!mapping.baselineScreenshotId) return { screenshot, changes: null, why: 'the screenshot has no baseline' };
+    const changes = await this.deps.api.getAIScreenshotChanges(ref.projectId, ref.buildId, screenshot.id, mapping.baselineScreenshotId);
+    return { screenshot, changes, why: changes ? null : 'SmartUI has no stored result for this screenshot' };
+  }
+
+  // The group an action names, from the stored summary; SmartUI acts on the screenshots stored with it.
+  async aiGroup(projectId: string, buildId: string, groupId: string): Promise<{ build: Build; category: string; group: AISummaryChange }> {
+    const view = await this.aiBuildSummary(projectId, buildId, false);
+    for (const [category, changes] of Object.entries(view.summary?.categories ?? {})) {
+      const group = changes.find((c) => c.groupId === groupId);
+      if (group) return { build: view.build, category, group };
+    }
+    throw new NotFoundError(
+      view.state === 'ready' ? `The AI summary of build ${buildId} has no group ${groupId}.` : `Build ${buildId} has no stored AI summary, so it has no groups.`,
+      'Read the groups and their ai.group_id with smartui_get_review_next.',
+    );
+  }
+
+  // What an earlier action was, for undoing it: found on the group or the single change it was made on.
+  async aiActionOf(projectId: string, buildId: string, actionId: string): Promise<{ build: Build; what: string } | null> {
+    const view = await this.aiBuildSummary(projectId, buildId, false);
+    for (const changes of Object.values(view.summary?.categories ?? {})) {
+      for (const group of changes) {
+        if (group.actionId === actionId) return { build: view.build, what: `the ${group.action || 'action'} of group "${group.title}"` };
+        if (group.ignoredChanges.some((c) => c.actionId === actionId)) return { build: view.build, what: `the ignore of one change in group "${group.title}"` };
+      }
+    }
+    return null;
   }
 
   private async mappingFor(ref: ScreenshotRef, screenshot: Screenshot): Promise<ScreenshotMapping> {

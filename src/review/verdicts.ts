@@ -15,7 +15,7 @@ const MIN_REASON_CHARS = 10;
 // The rules a finding must meet before it is recorded; each one names how to fix the input.
 export function checkFinding(file: ReviewFile, group: ReviewGroup, input: FindingInput): void {
   const representative = group.members[0];
-  if (group.kind === 'page_change' || group.kind === 'pixel_change') {
+  if (group.kind === 'page_change' || group.kind === 'pixel_change' || group.kind === 'ai_change') {
     const seen = new Set(representative ? (file.evidence[representative.screenshotId] ?? []) : []);
     const missing = representative?.areaIds.filter((id) => !seen.has(id)) ?? [];
     if (representative && missing.length > 0) {

@@ -45,7 +45,7 @@ describe('what is changed is what was confirmed', () => {
     ctx.api.screenshots.screenshots.push(shot('ss-9'));
     const second = await ctx.registry.call('smartui_set_screenshot_status', status({ screenshot_ids: ['ss-1', 'ss-2'], confirmation_id: data(first).confirmation_id }));
     expect(ctx.api.updates.map((u) => u.screenshotIds)).toEqual([['ss-1']]);
-    expect(data(second).left_as_decided.map((s: { ss_id: string }) => s.ss_id)).toEqual(['ss-2']);
+    expect(data(second).left_as_decided.map((s: { screenshot_id: string }) => s.screenshot_id)).toEqual(['ss-2']);
   });
 
   it('refuses to decide a build that is still running', async () => {

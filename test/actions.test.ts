@@ -43,7 +43,7 @@ describe('status tools', () => {
     expect(api.updates).toEqual([
       { activity: 'approve', projectId: 'p1', buildId: 'b-214', baselineBuildId: 'b-213', screenshotIds: ['ss-1'], approver: 'qa-user' },
     ]);
-    expect(data(result).changed).toEqual([expect.objectContaining({ ss_id: 'ss-1', status: 'approved' })]);
+    expect(data(result).changed).toEqual([expect.objectContaining({ screenshot_id: 'ss-1', status: 'approved' })]);
     expect(text(result)).toContain('Approved 1 screenshot(s).');
   });
 
@@ -72,7 +72,7 @@ describe('status tools', () => {
     api.applyUpdates = false;
     const result = await registry.call('smartui_set_screenshot_status', { decision: 'approve', ...target, screenshot_ids: ['ss-1'] });
     expect(data(result).changed).toEqual([]);
-    expect(data(result).unchanged).toEqual([expect.objectContaining({ ss_id: 'ss-1', status: 'changes_found' })]);
+    expect(data(result).unchanged).toEqual([expect.objectContaining({ screenshot_id: 'ss-1', status: 'changes_found' })]);
     expect(sleeps).toHaveLength(2);
   });
 
@@ -213,8 +213,8 @@ describe('AI diff tools', () => {
     diff: {
       mismatchPercentage: '2.27',
       changes: [
-        { title: 'Header moved', description: 'The header moved down 8px', elementType: 'header', likelyBug: true, hidden: false, box: { x: 0, y: 0, width: 10, height: 10 } },
-        { title: 'Clock', description: 'Time changed', elementType: 'text', likelyBug: false, hidden: true, box: null },
+        { changeId: 'ss-1:0', title: 'Header moved', description: 'The header moved down 8px', elementType: 'header', likelyBug: true, hidden: false, box: { x: 0, y: 0, width: 10, height: 10 } },
+        { changeId: 'ss-1:1', title: 'Clock', description: 'Time changed', elementType: 'text', likelyBug: false, hidden: true, box: null },
       ],
     },
   };
@@ -332,7 +332,7 @@ describe('DesSmartUIApi writes', () => {
     const result = await api.getAIDiff({ orgId: 1, projectId: 'p', buildId: 'b', screenshotName: 'n', baselineScreenshotId: 'x', currentScreenshotId: 'y', currentScreenshotUrl: 'u', compute: false });
     expect(result).toEqual({
       state: 'ready',
-      diff: { mismatchPercentage: '2.27', changes: [{ title: 'Logo', description: 'Logo changed', elementType: 'img', likelyBug: true, hidden: false, box: { x: 1, y: 2, width: 3, height: 4 } }] },
+      diff: { mismatchPercentage: '2.27', changes: [{ changeId: 'y:0', title: 'Logo', description: 'Logo changed', elementType: 'img', likelyBug: true, hidden: false, box: { x: 1, y: 2, width: 3, height: 4 } }] },
     });
   });
 });

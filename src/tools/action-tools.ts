@@ -16,7 +16,7 @@ const screenshotIds = z
   .min(1)
   .max(500)
   .optional()
-  .describe('Screenshot ids (ss_id) to change; leave out and set whole_build to change every open screenshot');
+  .describe('Screenshot ids to change, from smartui_list_screenshots; leave out and set whole_build to change every open screenshot');
 const documentName = z
   .string()
   .trim()
@@ -55,7 +55,7 @@ const MAX_NAME_CHARS = 60;
 
 // A name inside a question the user reads. Names come from whoever ran the build, so one cannot be allowed to
 // look like part of the question: it is kept on one line, cut short, and cannot close its own quotes.
-function quoted(name: string): string {
+export function quoted(name: string): string {
   const flat = cleanString(name).replace(/\s+/g, ' ').replace(/"/g, "'").trim();
   return `"${flat.length > MAX_NAME_CHARS ? `${flat.slice(0, MAX_NAME_CHARS)}…` : flat}"`;
 }
@@ -266,7 +266,8 @@ export const editRegion = defineTool({
         const reach = everywhere ? ' It was saved for every browser, viewport or page of this screenshot, and is removed from all of them.' : '';
         return `Remove region ${regionId} from ${where}.${reach} What it covered is compared again.`;
       }
-      const { type } = requireAddInput(input);
+      const { type, target: place } = requireAddInput(input);
+      await context.actions.checkAdd({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, place, type, { allPages: input.all_pages });
       const target = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
       const reach = input.all_pages ? ' It is saved on every page of the document.' : input.element_id ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.' : '';
       const effect = type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
@@ -359,7 +360,7 @@ function aiDiffOutput(result: Awaited<ReturnType<ActionsService['aiDiff']>>) {
       screenshot: presentScreenshot(result.screenshot),
       state: result.state,
       mismatch_percentage: result.diff.mismatchPercentage,
-      changes: shown.map((c) => ({ title: c.title, description: c.description, element_type: c.elementType, likely_bug: c.likelyBug, box: c.box })),
+      changes: shown.map((c) => ({ change_id: c.changeId, title: c.title, description: c.description, element_type: c.elementType, likely_bug: c.likelyBug, box: c.box })),
     },
   };
 }
@@ -369,7 +370,8 @@ export const getAIDiff = defineTool({
   title: 'Get the stored AI diff of a screenshot',
   description:
     'Read the SmartUI Visual AI description of a screenshot\'s changes if one was already made, with a title, ' +
-    'description and box per change. It never starts a new one and spends no credits. Read-only.',
+    'description, box and change_id per change. It never starts a new one and spends no credits. For the whole ' +
+    'build, smartui_get_review_next gives the AI summary when one is stored. Read-only.',
   input: z.object(ref).strict(),
   hints: READ_ONLY,
   async run(input, { actions }) {

@@ -1,4 +1,4 @@
-import type { Area, Build, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
+import type { Area, Build, NetworkError, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import type { ChangeLabel } from '../domain/classify.js';
 import type { ComparisonHint } from '../domain/comparison-hints.js';
 import type { MoveCause } from '../domain/move-causes.js';
@@ -18,6 +18,19 @@ export function presentProject(project: Project) {
   };
 }
 
+const MAX_NETWORK_ERRORS = 20;
+
+// Empty when the page loaded everything, so a clean screenshot's result does not grow.
+export function presentNetworkErrors(errors: readonly NetworkError[]): { network_errors?: unknown[]; more_network_errors?: number } {
+  if (errors.length === 0) return {};
+  return {
+    network_errors: errors.slice(0, MAX_NETWORK_ERRORS).map((e) => ({ status: e.status, resource_type: e.resourceType, url: e.url, browser: e.browser, viewport: e.viewport })),
+    ...(errors.length > MAX_NETWORK_ERRORS ? { more_network_errors: errors.length - MAX_NETWORK_ERRORS } : {}),
+  };
+}
+
+export const failedToLoad = (errors: readonly NetworkError[]) => (errors.length > 0 ? ` ${errors.length} resource(s) failed to load on this page (network_errors).` : '');
+
 export function presentBuild(build: Build) {
   return {
     build_id: build.id,
@@ -31,12 +44,13 @@ export function presentBuild(build: Build) {
     commit_id: build.commitId,
     created_at: build.createdAt,
     comparison_strategy: build.comparisonStrategy,
+    network_error_count: build.networkErrors,
   };
 }
 
 export function presentScreenshot(screenshot: Screenshot) {
   return {
-    ss_id: screenshot.id,
+    screenshot_id: screenshot.id,
     comparison_id: screenshot.comparisonId,
     name: screenshot.name,
     browser: screenshot.browser,

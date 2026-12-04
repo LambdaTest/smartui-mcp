@@ -65,7 +65,7 @@ describe('smartui_get_screenshot_history', () => {
     const { call } = setup([['$1', 'A'], ['$2', 'A'], ['$3', 'A']]);
     const builds = data(await call()).builds;
     expect(builds.map((b: { build_number: number }) => b.build_number)).toEqual([3, 2, 1]);
-    expect(builds[0]).toMatchObject({ this_build: true, in_build: true, ss_id: 'ss-3', status: 'changes_found', mismatch_percentage: 2.7 });
+    expect(builds[0]).toMatchObject({ this_build: true, in_build: true, screenshot_id: 'ss-3', status: 'changes_found', mismatch_percentage: 2.7 });
     expect(builds[1]).toMatchObject({ this_build: false, build_id: 'b-2' });
   });
 

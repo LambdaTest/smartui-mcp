@@ -17,6 +17,12 @@ export const API_PATH = {
   REGIONS: '/des-smartui/3.0/screenshot-boxes',
   SCREENSHOT_STATUS: '/des-smartui/1.0/screenshot',
   AI_DIFF: '/des-smartui/3.0/ai-diffing',
+  // followed by /<build id>/errors
+  BUILD_ERRORS: '/des-smartui/3.0/build',
+  AI_SUMMARY: '/des-smartui/3.0/classification',
+  AI_IGNORE_RULES: '/des-smartui/3.0/classification/ignore-rules',
+  AI_GROUP_ACTION: '/des-smartui/3.0/classification/group-action',
+  AI_GROUP_UNDO: '/des-smartui/3.0/classification/group-action/undo',
   COMPARISON: '/des-smartui/3.0/smart-ignore',
   CREATE_PROJECT: '/des-smartui/3.0/create/project',
 } as const;

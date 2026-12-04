@@ -2,7 +2,9 @@ import { z } from 'zod/v4';
 import { InvalidInputError } from '../errors.js';
 import { defineTool, type ToolContext } from '../mcp/tool.js';
 import { VERDICTS, type ReviewFile, type ReviewGroup } from '../review/model.js';
+import type { ReviewProgress } from '../services/review-service.js';
 import { requireFound } from '../smartui/smartui-api.js';
+import { rulesPart } from './ai-summary-tools.js';
 import { buildId, projectId } from './inputs.js';
 
 // Starting a review writes a local review file, so these tools are not read-only; nothing in SmartUI changes.
@@ -14,10 +16,13 @@ export const getReviewNext = defineTool({
   name: 'smartui_get_review_next',
   title: 'Start or continue a SmartUI build review',
   description:
-    'Start or continue a guided review of a build. Changes are grouped so the same change on every browser, viewport ' +
-    'or page is judged once, and ordered worst first. Returns the next unjudged group and the screenshot areas whose ' +
-    'evidence is needed before a finding is accepted. Progress is kept in a local file, so a review can be resumed. ' +
-    'Nothing in SmartUI is changed.',
+    'The way to review a build, to see what changed in it, or to get a summary of it. Changes are grouped so the same ' +
+    'change on every browser, viewport or page is judged once, and ordered worst first. When the build has a stored ' +
+    'SmartUI AI summary, the groups and an overview (written summary, risk score, likely bugs) come from it ' +
+    '(grouped_by: ai_summary); otherwise the review groups the page changes itself (grouped_by: page_changes). ' +
+    'Returns the overview, the next unjudged group and the screenshot areas whose evidence is needed before a ' +
+    'finding is accepted. Progress is kept in a local file, so a review can be resumed. Nothing in SmartUI is ' +
+    'changed, and no AI credits are spent.',
   input: z
     .object({
       project_id: projectId,
@@ -37,14 +42,23 @@ export const getReviewNext = defineTool({
     const counts = progressCounts(progress.file);
     const next = progress.next;
     const evidence = next ? evidenceNeeded(progress.file, next) : null;
+    const ai = progress.file.aiSummary;
+    const how = ai ? `, grouped from its AI summary (risk ${ai.riskBand ?? 'not scored'}${ai.riskScore === null ? '' : `, ${ai.riskScore} of 100`})` : '';
     const summary = next
-      ? `${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}: ${counts.reviewed} of ${counts.total} change group(s) judged. Next is ${next.id}: ${next.summary}.${
+      ? `${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}${how}: ${counts.reviewed} of ${counts.total} change group(s) judged. Next is ${next.id}: ${next.summary}.${
           evidence ? ` Evidence still needed for areas ${evidence.area_ids.join(', ')} of screenshot ${evidence.screenshot_id}.` : ''
         }`
       : `All ${counts.total} change group(s) of build ${progress.file.buildName || buildIdToReview} are judged; smartui_finish_review gives the result.`;
     return {
       summary,
-      data: { build_id: buildIdToReview, progress: counts, next_group: next ? presentGroup(next) : null, evidence_needed: evidence },
+      data: {
+        build_id: buildIdToReview,
+        grouped_by: progress.file.groupedBy,
+        ...aiPart(progress),
+        progress: counts,
+        next_group: next ? presentGroup(next) : null,
+        evidence_needed: evidence,
+      },
     };
   },
 });
@@ -111,8 +125,10 @@ export const finishReview = defineTool({
       data: {
         outcome: summary.outcome,
         progress: progressCounts(file),
+        grouped_by: file.groupedBy,
         changes: file.groups.map((g) => ({
           group_id: g.id,
+          ...(g.ai ? { ai_group_id: g.ai.groupId } : {}),
           summary: g.summary,
           verdict: g.finding?.verdict ?? null,
           description: g.finding?.description ?? null,
@@ -135,6 +151,44 @@ async function latestBuildId(context: ToolContext, project: string): Promise<str
   return requireFound(await context.api.getLatestBuild(project), `Project ${project} has no builds.`).id;
 }
 
+// The build's AI summary as the review used it. A stored one is repeated on every call, since it is the overview of
+// the build; what rules hid and the project's rules are read only when the review is planned.
+function aiPart(progress: ReviewProgress) {
+  const stored = progress.file.aiSummary;
+  const fresh = progress.ai;
+  if (!stored) {
+    if (!fresh) return {};
+    const state = fresh.state === 'processing' ? 'processing' : 'none';
+    return {
+      ai_summary: {
+        state,
+        status: fresh.status.status || 'never-analysed',
+        note:
+          state === 'processing'
+            ? 'An AI summary of this build is being made; this review grouped the changes itself. restart: true plans it again once the summary is ready.'
+            : 'This build has no stored AI summary, so the review grouped the page changes itself. smartui_ai_summary_action with action generate makes one; it spends AI credits and asks the user first.',
+      },
+    };
+  }
+  const hidden = (fresh?.hidden ?? []).flatMap((rule) => rule.changes.map((c) => ({ change_id: c.changeId, title: c.title, screenshot_id: c.screenshotId, screenshot: c.screenshotName, hidden_by_rule_id: rule.ruleId, rule: rule.title })));
+  return {
+    ai_summary: {
+      state: 'ready',
+      status: stored.status,
+      summary: stored.text,
+      risk_score: stored.riskScore,
+      risk_band: stored.riskBand,
+      screenshots_analysed: stored.screenshotsAnalysed,
+      screenshots_with_likely_bugs: stored.screenshotsWithLikelyBugs,
+      note: 'Written by SmartUI Visual AI: a guide to where to look, not a verdict.',
+      ...(hidden.length > 0 ? { hidden_changes: hidden.slice(0, MAX_HIDDEN), ...(hidden.length > MAX_HIDDEN ? { more_hidden_changes: hidden.length - MAX_HIDDEN } : {}) } : {}),
+      ...(fresh ? rulesPart(fresh) : {}),
+    },
+  };
+}
+
+const MAX_HIDDEN = 20;
+
 function progressCounts(file: ReviewFile) {
   const reviewed = file.groups.filter((g) => g.finding).length;
   return { total: file.groups.length, reviewed, remaining: file.groups.length - reviewed, beyond_limit: file.truncatedGroups };
@@ -147,6 +201,19 @@ function presentGroup(group: ReviewGroup) {
     summary: group.summary,
     labels: group.labels,
     largest_move_px: group.largestMovePx,
+    ...(group.ai
+      ? {
+          ai: {
+            group_id: group.ai.groupId,
+            category: group.ai.category,
+            change_type: group.ai.changeType,
+            element_type: group.ai.elementType,
+            likely_bug: group.ai.likelyBug,
+            ...(group.ai.bugSignals.length > 0 ? { bug_signals: group.ai.bugSignals } : {}),
+            ...(group.ai.action ? { action_taken: { action: group.ai.action, action_id: group.ai.actionId } } : {}),
+          },
+        }
+      : {}),
     screenshots: group.members.map((m) => ({ screenshot_id: m.screenshotId, name: m.screenshotName, variant: m.variant, area_ids: m.areaIds })),
   };
 }

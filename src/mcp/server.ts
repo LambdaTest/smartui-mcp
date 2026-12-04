@@ -14,8 +14,8 @@ const INSTRUCTIONS =
   '"npx @lambdatest/smartui-cli exec -- <command>" with PROJECT_NAME set to the project name and the same ' +
   'LT_USERNAME and LT_ACCESS_KEY as this server; no project token is needed, and a new name creates the project. ' +
   'The first build of a project becomes its baseline. Find a project with smartui_list_projects, then its latest build with smartui_get_build ' +
-  '(build_id left out). To set up screenshots step by step, call smartui_get_setup_guide. smartui_list_screenshots lists screenshots with their ss_id; smartui_get_diff_areas shows where ' +
-  'one screenshot changed. To judge a change, read smartui_get_change_evidence: page changes first, image crops only ' +
+  '(build_id left out). To set up screenshots step by step, call smartui_get_setup_guide. smartui_list_screenshots lists screenshots with their screenshot_id; smartui_get_diff_areas shows where ' +
+  'one screenshot changed. To review a build, see what changed in it or summarise it, start with smartui_get_review_next: it uses the AI summary of the build when one is stored and groups the changes itself otherwise. An AI ignore rule (smartui_ai_summary_action) only hides changes from later AI summaries and is not an ignore region. To judge a change, read smartui_get_change_evidence: page changes first, image crops only ' +
   'where the page changes do not explain the area. Before calling a value dynamic (different on every run), check ' +
   'smartui_get_screenshot_history. Use ids returned by these tools; do not guess them. To stop a ' +
   'change from being flagged again, call smartui_propose_regions and show the user its proposals; apply only the ones ' +

@@ -1,9 +1,10 @@
 import { API_PATH, REUSE } from '../constants/index.js';
+import type { z } from 'zod/v4';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
-import type { Build, BuildScreenshots, Project, ScreenshotStatus } from '../domain/types.js';
+import type { Box, Build, BuildScreenshots, Project, ScreenshotNetworkErrors, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
-import { aiDiffDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
+import { aiDiffDto, buildErrorsDto, aiGroupActionDto, aiHiddenChangesDto, aiIgnoreRuleDto, aiIgnoreRulesDto, aiRuleDeletedDto, aiScreenshotChangesDto, aiSummaryDto, aiSummaryStatusDto, aiUndoDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
@@ -23,6 +24,24 @@ export interface SmartUIApi {
   saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport>;
   updateScreenshots(request: ScreenshotUpdate): Promise<string>;
   getAIDiff(request: AIDiffRequest): Promise<AIDiffResult>;
+  // The resources that failed to load while each page of the build was captured, by screenshot name.
+  getBuildNetworkErrors(buildId: string): Promise<ScreenshotNetworkErrors[]>;
+  // Whether a build has an AI summary and what its making is doing. Starts nothing and spends nothing.
+  getAISummaryStatus(projectId: string, buildId: string): Promise<AISummaryStatus>;
+  // The AI summary of a build. With generate, SmartUI starts making one when none is stored, which spends credits.
+  getAISummary(projectId: string, buildId: string, generate: boolean): Promise<AISummaryResult>;
+  // The changes ignore rules hid in this build's summary, one entry per rule.
+  getAIHiddenChanges(projectId: string, buildId: string): Promise<AIHiddenByRule[]>;
+  // One screenshot's AI changes with the ids the summary knows them by; null when none are stored. SmartUI queues a
+  // missing result again when asked this, which spends credits, so ask only for a screenshot the summary lists.
+  getAIScreenshotChanges(projectId: string, buildId: string, screenshotId: string, baselineScreenshotId: string): Promise<AIScreenshotChange[] | null>;
+  listAIIgnoreRules(projectId: string): Promise<AIIgnoreRule[]>;
+  getAIIgnoreRule(projectId: string, ruleId: string): Promise<AIIgnoreRule | null>;
+  aiGroupAction(request: { projectId: string; buildId: string; groupId: string; action: 'approve' | 'reject' | 'ignore' }): Promise<AIGroupActionResult>;
+  aiIgnoreChange(projectId: string, buildId: string, changeId: string): Promise<AIIgnoreRule>;
+  aiUndoAction(projectId: string, actionId: string): Promise<{ reverted: string[]; skipped: string[] }>;
+  // With a build id, the changes the rule hid in that build are shown again.
+  deleteAIIgnoreRule(projectId: string, ruleId: string, buildId: string): Promise<{ unhidden: number }>;
   createProject(request: CreateProjectRequest): Promise<CreatedProject>;
   // The result of the comparison that decides a screenshot's status, or that it is still running.
   getComparison(request: ComparisonRequest): Promise<ComparisonState>;
@@ -86,6 +105,98 @@ export interface AIDiffRequest {
 }
 
 export type AIDiffResult = { state: 'ready'; diff: AIDiff } | { state: 'processing' } | { state: 'none' };
+
+export interface AISummaryStatus {
+  // SmartUI's own word: generated, regenerated, partial-generated, inprogress, not-generated, failed,
+  // insufficient-credits, credit-limit-reached, or empty when the build was never analysed.
+  status: string;
+  reason: string | null;
+  stored: boolean;
+  pendingScreenshots: number;
+  screenshots: number | null;
+  changes: number | null;
+  likelyBugs: number | null;
+  changesByCategory: Record<string, number>;
+}
+
+export interface AISummaryChange {
+  groupId: string;
+  title: string;
+  description: string;
+  changeType: string;
+  elementType: string;
+  likelyBug: boolean;
+  bugSignals: string[];
+  // approve, reject or ignore when the group was acted on as a whole; empty when not. actionId undoes it.
+  action: string;
+  actionId: string;
+  // Single changes of the group that were ignored one by one.
+  ignoredChanges: { changeId: string; actionId: string }[];
+  likelyBugs: { changeId: string; title: string }[];
+  screenshotCount: number;
+  screenshots: { id: string; name: string; browser: string | null; viewport: string | null; boxes: Box[] }[];
+}
+
+export interface AISummary {
+  text: string;
+  riskScore: number | null;
+  riskBand: string | null;
+  classifiedScreenshots: number | null;
+  likelyBugScreenshots: number | null;
+  totalScreenshots: number | null;
+  hiddenChanges: number | null;
+  creditsUsed: number | null;
+  categories: Record<string, AISummaryChange[]>;
+}
+
+export type AISummaryResult = { state: 'ready'; summary: AISummary } | { state: 'processing' };
+
+export interface AIHiddenByRule {
+  ruleId: string;
+  scope: string;
+  title: string;
+  changes: { changeId: string; screenshotId: string; screenshotName: string; title: string }[];
+}
+
+// A rule that hides matching changes from the AI summary of later builds. It does not change how screenshots are compared.
+export interface AIIgnoreRule {
+  ruleId: string;
+  scope: string;
+  title: string;
+  category: string;
+  changeType: string;
+  elementType: string;
+  screenshotNames: string[];
+  browser: string | null;
+  viewport: string | null;
+  buildId: string;
+  createdBy: string | null;
+  createdAt: string | null;
+  status: string;
+  actionId: string | null;
+}
+
+export interface AIScreenshotChange {
+  changeId: string;
+  title: string;
+  description: string;
+  category: string;
+  elementType: string;
+  likelyBug: boolean;
+  box: Box | null;
+  hiddenByRule: string | null;
+  // "ignored" when this one change was ignored; actionId undoes it.
+  action: string;
+  actionId: string;
+}
+
+export interface AIGroupActionResult {
+  actionId: string;
+  screenshotIds: string[];
+  ruleId: string | null;
+  // False when SmartUI was still applying it when it answered.
+  finished: boolean;
+}
 
 export interface CreateProjectRequest {
   name: string;
@@ -353,9 +464,10 @@ export class DesSmartUIApi implements SmartUIApi {
       state: 'ready',
       diff: {
         mismatchPercentage: dto.misMatchPercentage ?? null,
-        changes: (dto.elements ?? []).map((e) => {
+        changes: (dto.elements ?? []).map((e, index) => {
           const box = boxes.get(e.boxId ?? '');
           return {
+            changeId: `${request.currentScreenshotId}:${index}`,
             title: e.title ?? '',
             description: e.description ?? '',
             elementType: e.element_type ?? null,
@@ -389,6 +501,192 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   // The response echoes the creator's access key and the project token; neither is mapped.
+  private readonly buildErrors = new Map<string, { at: number; value: Promise<ScreenshotNetworkErrors[]> }>();
+
+  // One answer covers every screenshot of the build, so it is reused while a build is being read screenshot by screenshot.
+  getBuildNetworkErrors(buildId: string): Promise<ScreenshotNetworkErrors[]> {
+    const known = this.buildErrors.get(buildId);
+    if (known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return known.value;
+    const value = this.http.json('GET', `${API_PATH.BUILD_ERRORS}/${encodeURIComponent(buildId)}/errors`).then((raw) =>
+      (parse(buildErrorsDto, raw, API_PATH.BUILD_ERRORS).screenshots ?? []).map((shot) => ({
+        screenshotName: shot.name ?? '',
+        pageUrl: shot.url || null,
+        errors: Object.entries(shot.browsers ?? {}).flatMap(([browser, viewports]) =>
+          Object.entries(viewports ?? {}).flatMap(([viewport, errors]) =>
+            (errors ?? []).map((e) => ({ status: e.statusCode ?? '', url: e.url ?? '', resourceType: e.resourceType ?? '', browser, viewport })),
+          ),
+        ),
+      })),
+    );
+    this.buildErrors.set(buildId, { at: this.now(), value });
+    value.catch(() => this.buildErrors.delete(buildId));
+    return value;
+  }
+
+  async getAISummaryStatus(projectId: string, buildId: string): Promise<AISummaryStatus> {
+    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.AI_SUMMARY, { query: { projectId, buildId, metadata: true } }));
+    const dto = parse(aiSummaryStatusDto, raw, API_PATH.AI_SUMMARY);
+    return {
+      status: dto.currentStatus ?? '',
+      reason: dto.reason || null,
+      stored: dto.isSummaryPresent === true,
+      pendingScreenshots: dto.pendingScreenshots ?? 0,
+      screenshots: dto.screenshotCount ?? null,
+      changes: dto.totalChanges ?? null,
+      likelyBugs: dto.totalBugs ?? null,
+      changesByCategory: dto.classificationCount ?? {},
+    };
+  }
+
+  async getAISummary(projectId: string, buildId: string, generate: boolean): Promise<AISummaryResult> {
+    let raw: unknown;
+    try {
+      raw = await this.explained(projectId, buildId, () =>
+        this.http.json('GET', API_PATH.AI_SUMMARY, { write: generate, query: { projectId, buildId, summary: true, ...(generate ? { generate: true } : {}) } }),
+      );
+    } catch (error) {
+      // SmartUI words these for the person: out of credits, at the credit limit, or Visual AI not enabled.
+      throw refusal(error, [400], 'SmartUI could not make the AI summary') ?? error;
+    }
+    const dto = parse(aiSummaryDto, raw, API_PATH.AI_SUMMARY);
+    if (dto.status === 'processing' || dto.status === 'queued') return { state: 'processing' };
+    const categories: AISummary['categories'] = {};
+    for (const [category, group] of Object.entries(dto.categories ?? {})) {
+      const items = group.items ?? [];
+      if (items.length === 0) continue;
+      categories[category] = items.map((item) => ({
+        groupId: item.groupId ?? '',
+        title: item.title ?? '',
+        description: item.description ?? '',
+        changeType: item.changeType ?? '',
+        elementType: item.elementType ?? '',
+        likelyBug: item.likelyBug === true,
+        bugSignals: [...new Set([...(item.bugSignals ?? []), ...(item.likelyBugs ?? []).flatMap((bug) => bug.bugSignals ?? [])])],
+        action: item.action ?? '',
+        actionId: item.actionId ?? '',
+        ignoredChanges: (item.ignoredChanges ?? []).map((c) => ({ changeId: c.changeId ?? '', actionId: c.actionId ?? '' })),
+        likelyBugs: (item.likelyBugs ?? []).map((bug) => ({ changeId: bug.changeId ?? '', title: bug.title ?? '' })),
+        screenshotCount: item.screenshotCount ?? item.screenshots?.length ?? 0,
+        screenshots: (item.screenshots ?? []).map((shot) => ({
+          id: shot.screenshotId ?? '',
+          name: shot.screenshotName ?? '',
+          browser: shot.browser || shot.deviceName || null,
+          viewport: shot.resolution || null,
+          boxes: shot.boxes ?? [],
+        })),
+      }));
+    }
+    return {
+      state: 'ready',
+      summary: {
+        text: dto.summary ?? '',
+        riskScore: dto.riskScore ?? null,
+        riskBand: dto.riskBand || null,
+        classifiedScreenshots: dto.classifiedScreenshots ?? null,
+        likelyBugScreenshots: dto.likelyBugScreenshots ?? null,
+        totalScreenshots: dto.totalScreenshots ?? null,
+        hiddenChanges: dto.hiddenChanges ?? null,
+        creditsUsed: dto.totalCreditsUsed ?? null,
+        categories,
+      },
+    };
+  }
+
+  async getAIHiddenChanges(projectId: string, buildId: string): Promise<AIHiddenByRule[]> {
+    const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.AI_SUMMARY, { query: { projectId, buildId, hiddenChanges: true } }));
+    return (parse(aiHiddenChangesDto, raw, API_PATH.AI_SUMMARY).items ?? []).map((item) => ({
+      ruleId: item.ruleId ?? '',
+      scope: item.scope ?? '',
+      title: item.title ?? '',
+      changes: (item.changes ?? []).map((c) => ({ changeId: c.changeId ?? '', screenshotId: c.screenshotId ?? '', screenshotName: c.screenshotName ?? '', title: c.title ?? '' })),
+    }));
+  }
+
+  async getAIScreenshotChanges(projectId: string, buildId: string, screenshotId: string, baselineScreenshotId: string): Promise<AIScreenshotChange[] | null> {
+    let raw: unknown;
+    try {
+      raw = await this.http.json('GET', API_PATH.AI_SUMMARY, { query: { projectId, buildId, capturedId: screenshotId, baselineId: baselineScreenshotId } });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+    const dto = parse(aiScreenshotChangesDto, raw, API_PATH.AI_SUMMARY);
+    if (dto.status === 'queued' || !dto.elements) return null;
+    const boxes = new Map((dto.paintedBoxes?.currentBoxes ?? []).map((b) => [b.boxId ?? '', b]));
+    return dto.elements.map((e, index) => {
+      const box = boxes.get(e.boxId ?? '');
+      return {
+        changeId: e.changeId || `${screenshotId}:${index}`,
+        title: e.title ?? '',
+        description: e.description ?? '',
+        category: e.category ?? '',
+        elementType: e.element_type ?? '',
+        likelyBug: e.likelyBug === true,
+        box: box ? { x: box.x, y: box.y, width: box.width, height: box.height } : null,
+        hiddenByRule: e.hide === true ? e.hiddenByRule || 'a rule' : null,
+        action: e.action ?? '',
+        actionId: e.actionId ?? '',
+      };
+    });
+  }
+
+  async listAIIgnoreRules(projectId: string): Promise<AIIgnoreRule[]> {
+    const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.AI_IGNORE_RULES, { query: { projectId, status: 'active' } }));
+    return (parse(aiIgnoreRulesDto, raw, API_PATH.AI_IGNORE_RULES).rules ?? []).map(toIgnoreRule);
+  }
+
+  async getAIIgnoreRule(projectId: string, ruleId: string): Promise<AIIgnoreRule | null> {
+    try {
+      const raw = await this.http.json('GET', `${API_PATH.AI_IGNORE_RULES}/${encodeURIComponent(ruleId)}`, { query: { projectId } });
+      return toIgnoreRule(parse(aiIgnoreRuleDto, raw, API_PATH.AI_IGNORE_RULES));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async aiGroupAction(request: { projectId: string; buildId: string; groupId: string; action: 'approve' | 'reject' | 'ignore' }): Promise<AIGroupActionResult> {
+    this.forgetLists(request.buildId);
+    let raw: unknown;
+    try {
+      // SmartUI holds this call for up to 30 seconds before saying the action is still being applied.
+      raw = await this.http.json('POST', API_PATH.AI_GROUP_ACTION, { write: true, timeoutMs: GROUP_ACTION_TIMEOUT_MS, body: request });
+    } catch (error) {
+      throw refusal(error, [400, 404, 409], 'SmartUI did not apply the action') ?? error;
+    }
+    const dto = parse(aiGroupActionDto, raw, API_PATH.AI_GROUP_ACTION);
+    return { actionId: dto.actionId ?? '', screenshotIds: dto.screenshots ?? [], ruleId: dto.ruleId || null, finished: dto.status !== 'processing' };
+  }
+
+  async aiIgnoreChange(projectId: string, buildId: string, changeId: string): Promise<AIIgnoreRule> {
+    try {
+      const raw = await this.http.json('POST', API_PATH.AI_IGNORE_RULES, { write: true, body: { projectId, buildId, scope: 'change', changeId } });
+      return toIgnoreRule(parse(aiIgnoreRuleDto, raw, API_PATH.AI_IGNORE_RULES));
+    } catch (error) {
+      throw refusal(error, [400, 404, 409], 'SmartUI did not ignore the change') ?? error;
+    }
+  }
+
+  async aiUndoAction(projectId: string, actionId: string): Promise<{ reverted: string[]; skipped: string[] }> {
+    this.lists.clear();
+    try {
+      const raw = await this.http.json('POST', API_PATH.AI_GROUP_UNDO, { write: true, body: { projectId, actionId } });
+      const dto = parse(aiUndoDto, raw, API_PATH.AI_GROUP_UNDO);
+      return { reverted: dto.reverted ?? [], skipped: dto.skipped ?? [] };
+    } catch (error) {
+      throw refusal(error, [400, 404, 409], 'SmartUI did not undo the action') ?? error;
+    }
+  }
+
+  async deleteAIIgnoreRule(projectId: string, ruleId: string, buildId: string): Promise<{ unhidden: number }> {
+    try {
+      const raw = await this.http.json('DELETE', `${API_PATH.AI_IGNORE_RULES}/${encodeURIComponent(ruleId)}`, { write: true, query: { projectId, buildId } });
+      return { unhidden: parse(aiRuleDeletedDto, raw, API_PATH.AI_IGNORE_RULES).unhidden ?? 0 };
+    } catch (error) {
+      throw refusal(error, [400, 404], 'SmartUI did not delete the rule') ?? error;
+    }
+  }
+
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {
     this.projectLists.clear();
     const raw = await this.http.json('POST', API_PATH.CREATE_PROJECT, {
@@ -418,4 +716,34 @@ export function requireFound<T>(value: T | null, message: string, hint?: string)
 
 function isUnknownId(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || (error.status === 400 && /not found|unable to find/i.test(error.message)));
+}
+
+const GROUP_ACTION_TIMEOUT_MS = 45_000;
+
+function toIgnoreRule(dto: z.infer<typeof aiIgnoreRuleDto>): AIIgnoreRule {
+  return {
+    ruleId: dto.ruleId ?? '',
+    scope: dto.scope ?? '',
+    title: dto.title ?? '',
+    category: dto.category ?? '',
+    changeType: dto.changeType ?? '',
+    elementType: dto.elementType ?? '',
+    screenshotNames: dto.screenshotNames ?? [],
+    browser: dto.browser || null,
+    viewport: dto.resolution || null,
+    buildId: dto.buildId ?? '',
+    createdBy: dto.createdByName || null,
+    createdAt: dto.createTimestamp || null,
+    status: dto.status ?? '',
+    actionId: dto.actionId || null,
+  };
+}
+
+// SmartUI's own reason for refusing (a group that already has an action, another action still running, no such
+// rule), as an error the caller can act on. Nothing was changed when it answers this way.
+function refusal(error: unknown, statuses: number[], what: string): AppError | null {
+  if (!(error instanceof ApiError) || error.status === undefined || !statuses.includes(error.status)) return null;
+  const said = /failed with status \d+: (.*)$/s.exec(error.message)?.[1]?.trim();
+  const code = error.status === 404 ? ErrorCode.NotFound : ErrorCode.InvalidInput;
+  return new AppError(code, said ? `${what}: ${said}` : error.message, { cause: error });
 }

@@ -85,13 +85,13 @@ describe('planGroups', () => {
 function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}): ReviewFile {
   return {
     version: 1, projectId: 'p', buildId: 'b', buildName: 'B', scope: { screenshotName: null, variant: null },
-    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0,
+    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0, groupedBy: 'page_changes' as const, aiSummary: null,
   };
 }
 
 function group(overrides: Partial<ReviewGroup> = {}): ReviewGroup {
   return {
-    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, largestPushPx: 0, elements: [], causes: [], finding: null,
+    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, largestPushPx: 0, elements: [], causes: [], finding: null, ai: null,
     members: [{ screenshotId: 'chrome', screenshotName: 'Account', variant: 'chrome', areaIds: ['a1', 'a2'], rects: [rect, rect] }],
     ...overrides,
   };
@@ -219,7 +219,7 @@ describe('review tools, end to end', () => {
 
   it('reviews the latest build when build_id is left out, and resets on request', async () => {
     const { api, registry } = setup();
-    api.latest = { id: 'b', number: 2, name: 'mcp-e2e-changes', status: 'completed', branch: null, isBaseline: false, baselineBuildId: null, partial: false, commitId: null, createdAt: null, category: 'omni', comparisonStrategy: 'smart-ignore' };
+    api.latest = { id: 'b', number: 2, name: 'mcp-e2e-changes', status: 'completed', branch: null, isBaseline: false, baselineBuildId: null, partial: false, commitId: null, createdAt: null, category: 'omni', networkErrors: 0, comparisonStrategy: 'smart-ignore' };
     expect(data(await registry.call('smartui_get_review_next', { project_id: 'p' })).build_id).toBe('b');
     expect(data(await registry.call('smartui_clean_local_files', REF)).deleted).toBe(true);
     expect(data(await registry.call('smartui_finish_review', REF)).error.code).toBe('not_found');

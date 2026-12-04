@@ -31,6 +31,21 @@ export const buildDto = z.object({
   createTimestamp: str,
   projectCategory: str,
   comparisonStrategy: str,
+  discoveryErrors: num,
+  renderingErrors: num,
+});
+
+// Per screenshot name, then browser, then viewport: the resources that failed to load.
+export const buildErrorsDto = z.object({
+  screenshots: z
+    .array(
+      z.object({
+        name: str,
+        url: str,
+        browsers: z.record(z.string(), z.record(z.string(), z.array(z.object({ statusCode: str, url: str, resourceType: str })).nullish()).nullish()).nullish(),
+      }),
+    )
+    .nullish(),
 });
 
 export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num });
@@ -112,6 +127,111 @@ export const aiDiffDto = z.object({
   paintedBoxes: z.object({ baselineBoxes: z.array(paintedBox).nullish(), currentBoxes: z.array(paintedBox).nullish() }).nullish(),
   elements: z
     .array(z.object({ boxId: str, element_type: str, title: str, description: str, category: str, likelyBug: bool, hide: bool }))
+    .nullish(),
+});
+
+// What the summary of a build is doing, read without starting or spending anything.
+export const aiSummaryStatusDto = z.object({
+  currentStatus: str,
+  reason: str,
+  isSummaryPresent: bool,
+  screenshotCount: num,
+  totalChanges: num,
+  totalBugs: num,
+  pendingScreenshots: num,
+  classificationCount: z.record(z.string(), z.number()).nullish(),
+});
+
+const summaryBox = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
+
+// One shape for a finished summary and for "still being made" (status and message only).
+export const aiSummaryDto = z.object({
+  status: str,
+  message: str,
+  summary: str,
+  riskScore: num,
+  riskBand: str,
+  classifiedScreenshots: num,
+  likelyBugScreenshots: num,
+  totalScreenshots: num,
+  groupedScreenshots: num,
+  hiddenChanges: num,
+  totalCreditsUsed: num,
+  categories: z
+    .record(
+      z.string(),
+      z.object({
+        count: num,
+        items: z
+          .array(
+            z.object({
+              groupId: str,
+              title: str,
+              description: str,
+              changeType: str,
+              elementType: str,
+              screenshotCount: num,
+              likelyBug: bool,
+              bugSignals: z.array(z.string()).nullish(),
+              likelyBugs: z.array(z.object({ changeId: str, title: str, bugSignals: z.array(z.string()).nullish() })).nullish(),
+              action: str,
+              actionId: str,
+              ignoredChanges: z.array(z.object({ changeId: str, actionId: str })).nullish(),
+              screenshots: z
+                .array(z.object({ screenshotId: str, screenshotName: str, browser: str, resolution: str, deviceName: str, boxes: z.array(summaryBox).nullish() }))
+                .nullish(),
+            }),
+          )
+          .nullish(),
+      }),
+    )
+    .nullish(),
+});
+
+export const aiHiddenChangesDto = z.object({
+  items: z
+    .array(
+      z.object({
+        ruleId: str,
+        scope: str,
+        title: str,
+        changes: z.array(z.object({ changeId: str, screenshotId: str, screenshotName: str, title: str, box: summaryBox.nullish() })).nullish(),
+      }),
+    )
+    .nullish(),
+});
+
+export const aiIgnoreRuleDto = z.object({
+  ruleId: str,
+  scope: str,
+  title: str,
+  category: str,
+  changeType: str,
+  elementType: str,
+  screenshotNames: z.array(z.string()).nullish(),
+  browser: str,
+  resolution: str,
+  buildId: str,
+  createdByName: str,
+  createTimestamp: str,
+  status: str,
+  actionId: str,
+});
+
+export const aiIgnoreRulesDto = z.object({ rules: z.array(aiIgnoreRuleDto).nullish() });
+
+export const aiGroupActionDto = z.object({ actionId: str, action: str, screenshots: z.array(z.string()).nullish(), ruleId: str, status: str });
+
+export const aiUndoDto = z.object({ status: str, reverted: z.array(z.string()).nullish(), skipped: z.array(z.string()).nullish() });
+
+export const aiRuleDeletedDto = z.object({ unhidden: num });
+
+// The AI result of one screenshot as the summary numbers it: the change id is the screenshot id and the change's place in this list.
+export const aiScreenshotChangesDto = z.object({
+  status: str,
+  paintedBoxes: z.object({ currentBoxes: z.array(paintedBox).nullish() }).nullish(),
+  elements: z
+    .array(z.object({ boxId: str, changeId: str, title: str, description: str, category: str, element_type: str, likelyBug: bool, hide: bool, hiddenByRule: str, action: str, actionId: str }))
     .nullish(),
 });
 

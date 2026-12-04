@@ -45,15 +45,15 @@ Settings come only from the `env` block of the client config. The server reads n
 
 ## Changes to your account
 
-Four tools change something in SmartUI: `smartui_set_screenshot_status` (approve, reject, or approve and move to the baseline), `smartui_edit_region` (add or remove a region), `smartui_run_ai_diff` (it can spend AI credits) and `smartui_create_project`. Everything else only reads, or keeps review progress on your machine.
+Five tools change something in SmartUI: `smartui_set_screenshot_status` (approve, reject, or approve and move to the baseline), `smartui_edit_region` (add or remove a region), `smartui_run_ai_diff` (it can spend AI credits), `smartui_ai_summary_action` (generate, group approve or reject, AI ignore rules) and `smartui_create_project`. Everything else only reads, or keeps review progress on your machine.
 
-`SMARTUI_MCP_WRITES` decides how those four behave:
+`SMARTUI_MCP_WRITES` decides how those five behave:
 
 | Value | What happens |
 | --- | --- |
 | `confirm` (default) | You are asked before every change, with the action spelled out: which screenshots, which build, what it does. Nothing changes unless you accept. |
 | `auto` | Changes run as soon as the agent calls the tool. For people who accept that risk, and for runs with nobody to answer (CI, headless sessions). |
-| `off` | The four tools are not offered at all. The agent can review and report, never change. |
+| `off` | The five tools are not offered at all. The agent can review and report, never change. |
 
 How you are asked depends on your client. Where the client can show a question from the server (Claude Code does), you get a prompt to accept or decline, and the agent cannot answer it for you. Where it cannot, the tool changes nothing and returns `confirmation_required`; the agent shows you the action and repeats the call with a one-time id only after you agree. That second form relies on the agent asking you, so use `off` if you need a hard guarantee on such a client.
 
@@ -98,7 +98,7 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_get_crops` | Baseline, current and diff crops of an area or any rectangle, at full resolution |
 | `smartui_get_dom` | The page elements of a screenshot, listed or searched by text, tag, id, class or rectangle |
 | `smartui_get_screenshot_history` | How a screenshot and its elements looked in the 3 (at most 5) builds before this one, and whether each element differs every build, only in this one, or sometimes |
-| `smartui_get_review_next` | Starts or resumes a guided build review: the next group of the same change across browsers, viewports and pages |
+| `smartui_get_review_next` | Starts or resumes a review, and is the way to see what changed in a build or summarise it. Uses the build's AI summary (overview, risk score, groups) when one is stored, and groups the page changes itself otherwise |
 | `smartui_submit_review_finding` | Records bug, expected (with a cited reason) or dynamic for a group |
 | `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the actions it proposes |
 | `smartui_get_screenshot_regions` | The ignore and select regions saved on a screenshot |
@@ -109,6 +109,7 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_set_screenshot_status` | Approve, reject, or approve and move screenshots to the baseline |
 | `smartui_edit_region` | Add or remove an ignore or select region on a screenshot |
 | `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes; can spend AI credits |
+| `smartui_ai_summary_action` | One action on a build's AI summary: generate it (spends AI credits), approve or reject a group, make an AI ignore rule from a group or a change, undo, delete a rule, list the rules |
 | `smartui_create_project` | Creates a SmartUI project |
 
 The server also offers two resources, `smartui://guide` and `smartui://dom-fields`, for clients that attach reference text.
@@ -159,3 +160,7 @@ Rules the code follows:
 - Input schemas stay flat (no unions or references) so OpenAI strict mode and Gemini accept them; `test/conformance.test.ts` enforces this along with names and hints.
 - stdout carries the MCP protocol, so logs only ever go to stderr, with the access key redacted.
 - Credentials are sent only to the SmartUI API. Artefacts are fetched through signed links without them.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). The licences of the bundled dependencies are in `dist/THIRD_PARTY_LICENSES.txt`.

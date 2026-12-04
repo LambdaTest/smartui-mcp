@@ -5,7 +5,7 @@ const id = (what: string) => z.string().regex(ID_PATTERN, `${what} must be lette
 
 export const projectId = id('project_id').describe('SmartUI project id, from smartui_list_projects');
 export const buildId = id('build_id').describe('Build id, from smartui_get_build');
-export const screenshotId = id('screenshot_id').describe('Screenshot id (ss_id), from smartui_list_screenshots');
+export const screenshotId = id('screenshot_id').describe('Screenshot id, from smartui_list_screenshots');
 
 export const areaIds = z
   .array(z.string().regex(/^a\d{1,4}$/))
