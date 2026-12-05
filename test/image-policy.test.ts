@@ -3,15 +3,15 @@ import { shouldInlineImages } from '../src/mcp/image-policy.js';
 import { successResult } from '../src/mcp/results.js';
 
 describe('shouldInlineImages', () => {
-  it.each([
-    ['auto', 'claude-code', true],
-    ['auto', 'claude-ai', true],
-    ['auto', 'cursor-vscode', false],
-    ['auto', undefined, false],
-    ['always', 'opencode', true],
-    ['never', 'claude-code', false],
-  ] as const)('%s with client %s -> %s', (mode, client, expected) => {
-    expect(shouldInlineImages(mode, client)).toBe(expected);
+  it('inlines for clients known to show images, and as the mode says otherwise', () => {
+    for (const [mode, client, expected] of [
+      ['auto', 'claude-code', true],
+      ['auto', 'claude-ai', true],
+      ['auto', 'cursor-vscode', false],
+      ['auto', undefined, false],
+      ['always', 'opencode', true],
+      ['never', 'claude-code', false],
+    ] as const) expect(shouldInlineImages(mode, client), `${mode} ${client}`).toBe(expected);
   });
 });
 

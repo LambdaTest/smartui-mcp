@@ -16,19 +16,15 @@ describe('stage account page', () => {
   const pairs = pairElements(load('stage-account-chrome-baseline'), load('stage-account-chrome-current'));
   const changesIn = (area: { x: number; y: number; width: number; height: number }) => diffArea(pairs, area, ALL).changes;
 
-  it('pairs the card although the banner renumbered it in the XPath', () => {
+  it('pairs through the renumbering and finds each change once: the banner, the moved card and table, and the edits', () => {
     const card = pairs.find((p) => p.baseline?.elementId === '/html/body/div/main/div');
     expect(card?.current?.elementId).toBe('/html/body/div/main/div[2]');
-  });
 
-  it('reports the banner as the only new element and nothing as missing', () => {
     const all = changesIn({ x: 0, y: 0, width: 1280, height: 800 });
     expect(all.filter((c) => c.kind === 'new').map((c) => c.elementId)).toEqual(['/html/body/div/main/div[1]']);
     expect(all.filter((c) => c.kind === 'missing')).toEqual([]);
-  });
 
-  it('reports the shifted card and table once each, with their children folded in', () => {
-    const moved = changesIn({ x: 0, y: 0, width: 1280, height: 800 }).filter((c) => c.kind === 'moved');
+    const moved = all.filter((c) => c.kind === 'moved');
     expect(moved.map((c) => [c.elementId, c.dx, c.dy])).toEqual(
       expect.arrayContaining([
         ['/html/body/div/main/div[2]', -40, 44],
@@ -36,6 +32,14 @@ describe('stage account page', () => {
       ]),
     );
     expect(moved.some((c) => c.elementId.startsWith('/html/body/div/main/table/'))).toBe(false);
+
+    expect(all.filter((c) => c.kind === 'text').map((c) => [c.before, c.after])).toEqual(
+      expect.arrayContaining([
+        ['Profile settings', 'Account settings'],
+        ['$350', '$870'],
+        ['Updated 9th 7:45pm', 'Updated 18th 9:27am'],
+      ]),
+    );
   });
 
   it('traces every move to the narrower sidebar and the inserted banner', () => {
@@ -56,16 +60,6 @@ describe('stage account page', () => {
     }
   });
 
-  it('finds the heading rename and the price and time changes', () => {
-    const text = changesIn({ x: 0, y: 0, width: 1280, height: 800 }).filter((c) => c.kind === 'text');
-    expect(text.map((c) => [c.before, c.after])).toEqual(
-      expect.arrayContaining([
-        ['Profile settings', 'Account settings'],
-        ['$350', '$870'],
-        ['Updated 9th 7:45pm', 'Updated 18th 9:27am'],
-      ]),
-    );
-  });
 });
 
 describe('stage resizes', () => {

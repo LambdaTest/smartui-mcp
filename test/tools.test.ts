@@ -57,6 +57,18 @@ describe('smartui_list_screenshots', () => {
     const result = await registry.call('smartui_list_screenshots', { project_id: 'p', build_id: 'b', name: 'pric', viewport: '1366' });
     expect(data(result).screenshots.map((s: { screenshot_id: string }) => s.screenshot_id)).toEqual(['a']);
   });
+
+  it('lists the latest build when build_id is left out, naming the build it used, or says there are no builds', async () => {
+    api.latest = build({ id: 'b-7', number: 7 });
+    api.screenshots = { build: { id: 'b-7', name: '' }, screenshots: [screenshot({ id: 'ss-1' })] };
+    const result = await registry.call('smartui_list_screenshots', { project_id: 'p' });
+    expect(data(result).build_id).toBe('b-7');
+    expect(data(result).screenshots[0].screenshot_id).toBe('ss-1');
+    expect(data(result).screenshots[0].ss_id).toBeUndefined();
+    expect(text(result)).toContain('Latest build 7 (build_id b-7)');
+    api.latest = null;
+    expect(data(await registry.call('smartui_list_screenshots', { project_id: 'p' })).error).toMatchObject({ code: 'not_found', message: 'Project p has no builds.' });
+  });
 });
 
 describe('smartui_get_diff_areas', () => {

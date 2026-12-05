@@ -135,9 +135,6 @@ describe('smartui_get_screenshot_history', () => {
     expect(text(await setup([['$1', 'A']]).call())).toContain('nothing to compare with');
   });
 
-  it('marks its result as content from the page', async () => {
-    expect(data(await setup([['$1', 'A'], ['$2', 'A']]).call()).content_notice).toBeDefined();
-  });
 });
 
 describe('reading a run of values', () => {

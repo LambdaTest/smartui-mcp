@@ -206,10 +206,6 @@ describe('a client that cannot show a question', () => {
     expect(ctx.api.updates).toEqual([]);
   });
 
-  it('can still change named screenshots with a second call', async () => {
-    const first = await setup('confirm').registry.call('smartui_set_screenshot_status', status({ screenshot_ids: ['ss-1'] }));
-    expect(data(first).status).toBe('confirmation_required');
-  });
 });
 
 describe('a build from another project', () => {

@@ -86,18 +86,12 @@ describe('status tools', () => {
 });
 
 describe('region tools', () => {
-  it('lists regions with stable ids', async () => {
-    const { registry } = withBuild();
+  it('lists regions with stable ids, keeping the id it gave a copy re-fitted to another variant', async () => {
+    const { registry, api } = withBuild();
     const result = await registry.call('smartui_get_screenshot_regions', shot);
     expect(data(result).regions).toEqual([{ region_id: 'r-ignore-10-20-100x40', type: 'ignore', rect: { x: 10, y: 20, width: 100, height: 40 } }]);
-  });
-
-  it('will not mix ignore and select regions on one screenshot', async () => {
-    const { registry, api } = withBuild();
-    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'select', x: 0, y: 0, width: 50, height: 60 });
-    expect(result.isError).toBe(true);
-    expect(text(result)).toContain('either ignore or select');
-    expect(api.savedRegions).toEqual([]);
+    api.mappings[0]!.regions = [toRegion({ x: 273, y: 158, width: 420, height: 36, type: 'ignore', id: 'r-ignore-273-158-420x37' })];
+    expect(data(await registry.call('smartui_get_screenshot_regions', shot)).regions[0].region_id).toBe('r-ignore-273-158-420x37');
   });
 
   it('adds a region and sends every existing region back unchanged', async () => {
@@ -126,23 +120,15 @@ describe('region tools', () => {
     expect(data(result).regions).toHaveLength(1);
   });
 
-  it('removes a region saved for every variant from all of them', async () => {
+  it('removes a region saved for every variant from all of them, and one saved for one screenshot only there', async () => {
+    const one = withBuild();
+    await one.registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
+    expect(one.api.savedRegions[0]?.propagateDeletions).toBe(false);
+
     const { registry, api } = withBuild();
     api.mappings[0]!.regions = [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', applyToAll: true, anchor: { enabled: true } })];
     await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
     expect(api.savedRegions[0]).toMatchObject({ regions: [], propagateDeletions: true });
-  });
-
-  it('keeps the id it gave a region whose copy was re-fitted to another variant', async () => {
-    const { registry, api } = withBuild();
-    api.mappings[0]!.regions = [toRegion({ x: 273, y: 158, width: 420, height: 36, type: 'ignore', id: 'r-ignore-273-158-420x37' })];
-    expect(data(await registry.call('smartui_get_screenshot_regions', shot)).regions[0].region_id).toBe('r-ignore-273-158-420x37');
-  });
-
-  it('removes a region saved for one screenshot only there', async () => {
-    const { registry, api } = withBuild();
-    await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
-    expect(api.savedRegions[0]?.propagateDeletions).toBe(false);
   });
 
   it('refuses to remove a region that is not there, without saving', async () => {
@@ -182,12 +168,15 @@ describe('element regions', () => {
     expect(api.savedRegions[0]?.regions[0]).not.toHaveProperty('anchor');
   });
 
-  it('needs either an element or a whole rectangle', async () => {
+  it('names what each action is missing, and an element that is not on the screenshot', async () => {
     const { registry } = withPage();
-    expect((await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore' })).isError).toBe(true);
-    expect((await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', element_id: '/html/body/div[2]', x: 1, y: 1, width: 5, height: 5 })).isError).toBe(true);
-    const missing = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', element_id: '/html/body/nope' });
-    expect(text(missing)).toContain('is not on this screenshot');
+    const call = async (input: Record<string, unknown>) => text(await registry.call('smartui_edit_region', { ...shot, ...input }));
+    expect(await call({ action: 'remove' })).toContain('action remove needs region_id');
+    expect(await call({ action: 'add', x: 1, y: 1, width: 5, height: 5 })).toContain('action add needs region_type');
+    expect(await call({ action: 'add', region_type: 'ignore' })).toContain('Give either element_id, or all of x, y, width and height');
+    expect(await call({ action: 'add', region_type: 'ignore', element_id: '/html/body/div[2]', x: 1, y: 1, width: 5, height: 5 })).toContain('Give either element_id, or all of x, y, width and height');
+    expect(await call({ action: 'add', region_type: 'ignore', x: 1, y: 1, width: 5, height: 5, region_id: 'r-ignore-1-1-5x5' })).toContain('region_id is for action remove');
+    expect(await call({ action: 'add', region_type: 'ignore', element_id: '/html/body/nope' })).toContain('is not on this screenshot');
   });
 
   it('proposes a code change with the selector when SmartUI cannot anchor', async () => {
@@ -224,7 +213,7 @@ describe('AI diff tools', () => {
     api.aiDiffResults = [ready];
     const result = await registry.call('smartui_get_ai_diff', shot);
     expect(api.aiDiffRequests[0]).toMatchObject({ orgId: 33244476, baselineScreenshotId: 'base-1', currentScreenshotId: 'ss-1', compute: false });
-    expect(data(result).changes).toEqual([expect.objectContaining({ title: 'Header moved', likely_bug: true })]);
+    expect(data(result).changes).toEqual([expect.objectContaining({ change_id: 'ss-1:0', title: 'Header moved', likely_bug: true })]);
   });
 
   it('runs a diff and polls while it is processing', async () => {

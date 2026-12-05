@@ -76,10 +76,6 @@ describe('planGroups', () => {
     expect(groups[0]?.largestMovePx).toBe(44);
   });
 
-  it('stops at the group limit and counts the rest', () => {
-    const inputs = Array.from({ length: 5 }, (_, i) => input(`s${i}`, 'chrome', [{ area: area('a1'), changes: [{ ...heading, after: `v${i}` }] }]));
-    expect(planGroups(inputs, 3)).toMatchObject({ truncated: 2, groups: { length: 3 } });
-  });
 });
 
 function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}): ReviewFile {

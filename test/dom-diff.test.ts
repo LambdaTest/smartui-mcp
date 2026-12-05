@@ -214,15 +214,42 @@ describe('labelChange', () => {
     expect(labelChange({ kind: 'missing', elementId: '/a', tag: 'a', box: B })).toBe('needs_verdict');
   });
 
-  it.each([
-    ['9th 7:45pm', '18th 9:27am', true],
-    ['Jan 1st 2024', 'Mar 23rd 2025', true],
-    ['%7', '%9', true],
-    ['1,200.50 USD', '980 USD', true],
-    ['Complete', 'Pending', false],
-    ['Updated 3 min ago', 'Updated by Sam', false],
-    ['10 items', '10 items', false],
-  ] as const)('%s vs %s -> %s', (before, after, expected) => {
-    expect(isSamePattern(before, after)).toBe(expected);
+  it('tells the same pattern with other values from different words', () => {
+    for (const [before, after, expected] of [
+      ['9th 7:45pm', '18th 9:27am', true],
+      ['Jan 1st 2024', 'Mar 23rd 2025', true],
+      ['%7', '%9', true],
+      ['1,200.50 USD', '980 USD', true],
+      ['Complete', 'Pending', false],
+      ['Updated 3 min ago', 'Updated by Sam', false],
+      ['10 items', '10 items', false],
+    ] as const) expect(isSamePattern(before, after), `${before} vs ${after}`).toBe(expected);
+  });
+});
+
+describe('a container that appeared or went', () => {
+  const AREA_ALL = { x: 0, y: 0, width: 400, height: 200 };
+  const banner = [
+    el('/html/body/div[1]', [10, 10, 300, 80]),
+    el('/html/body/div[1]/h2', [10, 10, 300, 30], { text: 'Maintenance tonight' }),
+    el('/html/body/div[1]/div', [10, 40, 300, 50]),
+    el('/html/body/div[1]/div/p', [10, 40, 300, 20], { text: 'From 10pm to 11pm.' }),
+  ];
+  const rest = [el('/html/body', [0, 0, 400, 200])];
+
+  it('is reported with the text inside it, added or removed', () => {
+    const { changes } = diffArea(pairElements(rest, [...rest, ...banner]), AREA_ALL);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ kind: 'new', elementId: '/html/body/div[1]', after: 'Maintenance tonight From 10pm to 11pm.', descendants: 3 });
+    expect(diffArea(pairElements([...rest, ...banner], rest), AREA_ALL).changes[0]).toMatchObject({ kind: 'missing', before: 'Maintenance tonight From 10pm to 11pm.' });
+  });
+
+  it('keeps its own text when it has some, and long text is cut', () => {
+    const own = [el('/html/body/p', [10, 10, 300, 30], { text: 'Own words' }), el('/html/body/p/span', [10, 10, 50, 30], { text: 'inner' })];
+    expect(diffArea(pairElements(rest, [...rest, ...own]), AREA_ALL).changes[0]).toMatchObject({ after: 'Own words' });
+    const long = [el('/html/body/div[1]', [10, 10, 300, 80]), ...[1, 2, 3, 4].map((n) => el(`/html/body/div[1]/p[${n}]`, [10, 10 + n * 15, 300, 15], { text: 'x'.repeat(80) + n }))];
+    const after = diffArea(pairElements(rest, [...rest, ...long]), AREA_ALL).changes[0]!.after!;
+    expect(after).toHaveLength(200);
+    expect(after.endsWith('…')).toBe(true);
   });
 });

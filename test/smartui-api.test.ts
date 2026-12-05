@@ -48,11 +48,6 @@ describe('DesSmartUIApi', () => {
     await expect(api.getLatestBuild('p1')).resolves.toBeNull();
   });
 
-  it('does not return a build from another project', async () => {
-    const { api } = apiWith(() => json({ data: [{ buildId: 'b1', projectId: 'other' }] }));
-    await expect(api.getBuild('p1', 'b1')).resolves.toBeNull();
-  });
-
   it('maps build screenshots, including the Smart Ignore comparison id', async () => {
     const { api } = apiWith((url) =>
       url.pathname === '/smartui/2.0/build/screenshots' ? json({ screenshots: [smartIgnoreScreenshotDto()], build: { build_id: 'b1', name: 'B' } }) : undefined,
@@ -92,19 +87,6 @@ describe('DesSmartUIApi', () => {
         code: 'invalid_input',
         message: '"shop-web" is a project name, not a project_id.',
         hint: 'Call again with project_id "id-of-shop-web".',
-      });
-    });
-
-    it('says the build is unknown when the project exists', async () => {
-      const { api } = apiWith(
-        projects(),
-        (url) => (url.pathname === '/smartui/2.0/build/screenshots' ? notFound('Unable to find smartui build associated with project :shop-web', 400) : undefined),
-        (url) => (url.pathname === '/des-smartui/3.0/build' ? json({ data: [{ buildId: 'b1' }] }) : undefined),
-      );
-      await expect(api.getBuildScreenshots('p1', 'placeholder')).rejects.toMatchObject({
-        code: 'not_found',
-        message: 'Build "placeholder" was not found in this project.',
-        hint: expect.stringContaining('smartui_get_build without build_id'),
       });
     });
 

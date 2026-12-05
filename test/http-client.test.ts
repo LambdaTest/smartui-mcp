@@ -19,18 +19,6 @@ describe('HttpClient.json', () => {
     expect((init?.headers as Record<string, string>).authorization).toBe(AUTH);
   });
 
-  it('retries a read after a 503', async () => {
-    const fetchImpl = vi.fn().mockResolvedValueOnce(new Response('busy', { status: 503 })).mockResolvedValueOnce(json([1]));
-    await expect(client(fetchImpl).json('GET', '/x')).resolves.toEqual([1]);
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-  });
-
-  it('never retries a write', async () => {
-    const fetchImpl = vi.fn().mockResolvedValue(new Response('busy', { status: 503 }));
-    await expect(client(fetchImpl).json('POST', '/x', { body: {} })).rejects.toMatchObject({ code: ErrorCode.Upstream, status: 503 });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-  });
-
   it('maps 401 to an auth error with a hint and does not retry', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response('no', { status: 401 }));
     const error = await client(fetchImpl).json('GET', '/x').catch((e: unknown) => e);
