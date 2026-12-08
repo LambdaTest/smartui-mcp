@@ -16,3 +16,33 @@ export function callSignal(): AbortSignal | undefined {
 export function stopIfCancelled(): void {
   if (current.getStore()?.aborted) throw new AppError(ErrorCode.Cancelled, 'The call was cancelled by the client.');
 }
+
+// Run work with no call signal in scope. Used for a fetch shared between several calls (a deduped cache): it must
+// not be tied to one caller's cancellation, or cancelling that caller would abort the others' fetch too.
+export function detached<T>(work: () => T): T {
+  return current.exit(work);
+}
+
+// Resolve with the shared promise, but stop waiting if this caller's own call is cancelled first. The shared promise
+// keeps running for the other waiters; only this caller gives up.
+export function raceCancel<T>(promise: Promise<T>): Promise<T> {
+  const signal = current.getStore();
+  if (!signal) return promise;
+  const cancelled = (): AppError => new AppError(ErrorCode.Cancelled, 'The call was cancelled by the client.');
+  if (signal.aborted) return Promise.reject(cancelled());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(cancelled());
+    signal.addEventListener('abort', onAbort, { once: true });
+    const done = (): void => signal.removeEventListener('abort', onAbort);
+    promise.then(
+      (value) => {
+        done();
+        resolve(value);
+      },
+      (error: unknown) => {
+        done();
+        reject(error as Error);
+      },
+    );
+  });
+}

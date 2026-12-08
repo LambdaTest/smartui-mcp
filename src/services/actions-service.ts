@@ -85,10 +85,26 @@ export interface ActionsServiceDeps {
 export type Decision = 'approve' | 'reject' | 'approve-move';
 
 const OPEN_STATUSES = new Set<ScreenshotStatus>(['changes_found', 'under_review', 'new']);
+// Statuses that count as a successful result when read back after the change. approve-move accepts approved as
+// well as moved because SmartUI may report either while the move settles.
 const EXPECTED_STATUS: Record<Decision, ScreenshotStatus[]> = {
   approve: ['approved'],
   reject: ['rejected'],
   'approve-move': ['moved', 'approved'],
+};
+// The single status that means the decision is already fully applied. Not the same as EXPECTED_STATUS: an
+// approved-not-moved screenshot is not done under approve-move, it still has to be moved to the baseline.
+const DONE_STATUS: Record<Decision, ScreenshotStatus> = {
+  approve: 'approved',
+  reject: 'rejected',
+  'approve-move': 'moved',
+};
+// The statuses a decision can act on. approve-move also acts on an approved screenshot: re-approving is a no-op,
+// and the point of the call is to move it into the baseline.
+const ACTIONABLE: Record<Decision, ReadonlySet<ScreenshotStatus>> = {
+  approve: OPEN_STATUSES,
+  reject: OPEN_STATUSES,
+  'approve-move': new Set<ScreenshotStatus>([...OPEN_STATUSES, 'approved']),
 };
 
 export class ActionsService {
@@ -113,13 +129,14 @@ export class ActionsService {
     if (targets.document && !before.some((s) => s.document?.name === targets.document)) {
       throw new NotFoundError(`Build ${buildId} has no PDF named "${targets.document}".`, 'Use smartui_list_screenshots to see the document names.');
     }
-    const wanted = EXPECTED_STATUS[decision];
+    const done = DONE_STATUS[decision];
+    const actionable = ACTIONABLE[decision];
     const named = targets.screenshotIds?.length ? [...new Set(targets.screenshotIds)] : null;
     const notFound = (named ?? []).filter((id) => !before.some((s) => s.id === id));
-    const candidates = named ? before.filter((s) => named.includes(s.id)) : before.filter((s) => OPEN_STATUSES.has(s.status) && (!targets.document || s.document?.name === targets.document));
-    const alreadyDone = candidates.filter((s) => wanted.includes(s.status));
-    const decided = candidates.filter((s) => !OPEN_STATUSES.has(s.status) && !wanted.includes(s.status));
-    const open = candidates.filter((s) => OPEN_STATUSES.has(s.status));
+    const candidates = named ? before.filter((s) => named.includes(s.id)) : before.filter((s) => actionable.has(s.status) && (!targets.document || s.document?.name === targets.document));
+    const alreadyDone = candidates.filter((s) => s.status === done);
+    const open = candidates.filter((s) => s.status !== done && actionable.has(s.status));
+    const decided = candidates.filter((s) => s.status !== done && !actionable.has(s.status));
     const screenshots = targets.includeDecided ? [...open, ...decided] : open;
     if (screenshots.length > MAX_STATUS_CHANGE) {
       throw new InvalidInputError(`This would change ${screenshots.length} screenshots; one call changes at most ${MAX_STATUS_CHANGE}.`, 'Narrow it with document or screenshot_ids and repeat.');
@@ -503,7 +520,7 @@ export class ActionsService {
           }
         : {}),
     });
-    this.deps.evidence.forgetRegions(ref.buildId, screenshot);
+    await this.deps.evidence.forgetRegions(ref.buildId, screenshot);
     // The save went through. If reading the result fails now, that is reported as "saved, not confirmed", never
     // as a failure: a failure would be answered by saving the same thing again.
     try {

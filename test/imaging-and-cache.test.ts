@@ -54,6 +54,17 @@ describe('CachedArtefactStore', () => {
     expect(fs.statSync(path.join(dir, file!)).mode & 0o777).toBe(0o600);
   });
 
+  it('refetches a key after it is invalidated (the server recomputes diff boxes after a region change)', async () => {
+    const source = { getArtefact: vi.fn(async () => Buffer.from('boxes')) };
+    const store = new CachedArtefactStore(source, { dir: tempDir() });
+    await store.get('org-1/p/b/diffs/ss-1.json');
+    await store.get('org-1/p/b/diffs/ss-1.json');
+    expect(source.getArtefact).toHaveBeenCalledTimes(1);
+    await store.invalidate('org-1/p/b/diffs/ss-1.json');
+    await store.get('org-1/p/b/diffs/ss-1.json');
+    expect(source.getArtefact).toHaveBeenCalledTimes(2);
+  });
+
   it('shares one download between concurrent requests and does not cache misses', async () => {
     const source = { getArtefact: vi.fn(async (key: string) => (key.endsWith('missing') ? null : Buffer.from('x'))) };
     const store = new CachedArtefactStore(source, { dir: tempDir() });

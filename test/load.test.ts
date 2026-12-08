@@ -149,6 +149,17 @@ describe('a call the client cancelled', () => {
     expect(c.calls).toHaveLength(0);
   });
 
+  it('cancelling one of two calls that share a fetch does not fail the other', async () => {
+    const c = client(oneShot);
+    const cancel = new AbortController();
+    const cancelled = duringCall(cancel.signal, () => c.api.getBuildScreenshots('p', 'b1'));
+    const other = c.api.getBuildScreenshots('p', 'b1');
+    cancel.abort();
+    await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' });
+    expect((await other).screenshots).toHaveLength(1);
+    expect(c.to(LIST)).toBe(1);
+  });
+
   it('stops waiting for a comparison part-way', async () => {
     const BUILD_ID = '6472f03f-0275-4376-abec-2f163e8e23d1';
     const ctx = testContext();

@@ -90,9 +90,16 @@ export function summarize(file: ReviewFile): ReviewSummary {
       const list = verdictsByScreenshot.get(member.screenshotId) ?? [];
       list.push(group.finding ? group.finding.verdict : 'open');
       verdictsByScreenshot.set(member.screenshotId, list);
-      if (group.finding?.verdict === 'dynamic') {
-        for (const rect of member.rects) regions.push({ screenshotId: member.screenshotId, rect: group.finding.region ?? rect, groupId: group.id });
+      // With no explicit region the whole changed area is dynamic, so each member masks its own rects in its own pixels.
+      if (group.finding?.verdict === 'dynamic' && !group.finding.region) {
+        for (const rect of member.rects) regions.push({ screenshotId: member.screenshotId, rect, groupId: group.id });
       }
+    }
+    // An explicit region was given in the representative screenshot's pixels, so emit it once for that screenshot only;
+    // reusing it across members would duplicate it and place it in screenshots of a different size.
+    if (group.finding?.verdict === 'dynamic' && group.finding.region) {
+      const representative = group.members[0];
+      if (representative) regions.push({ screenshotId: representative.screenshotId, rect: group.finding.region, groupId: group.id });
     }
   }
   const unjudged = new Set(file.truncatedScreenshotIds);

@@ -137,6 +137,27 @@ describe('summarize', () => {
     const s = summarize(file([group({ id: 'g1', finding: finding('expected'), members: [member('x')] }), group({ id: 'g2', members: [member('x')] })]));
     expect(s).toMatchObject({ outcome: 'needs_person', approve: [], needsPerson: [{ groupId: 'g2', why: 'not reviewed' }] });
   });
+
+  it('emits an explicit dynamic region once, for the representative screenshot only', () => {
+    const regionBox = { x: 1400, y: 20, width: 80, height: 20 };
+    const big = { screenshotId: 'desktop', screenshotName: 'n', variant: 'chrome 1440', areaIds: ['a1'], rects: [rect, { x: 5, y: 5, width: 9, height: 9 }] };
+    const small = { screenshotId: 'phone', screenshotName: 'n', variant: 'chrome 390', areaIds: ['a1'], rects: [rect] };
+    const withRegion = { verdict: 'dynamic' as const, description: 'd', reason: null, region: regionBox, submittedAt: '' };
+    const s = summarize(file([group({ id: 'g1', finding: withRegion, members: [big, small] })]));
+    expect(s.regions).toEqual([{ screenshotId: 'desktop', rect: regionBox, groupId: 'g1' }]);
+  });
+
+  it('masks each member own rects when a dynamic verdict has no explicit region', () => {
+    const r2 = { x: 70, y: 80, width: 10, height: 10 };
+    const m1 = { screenshotId: 'a', screenshotName: 'n', variant: 'v', areaIds: ['a1'], rects: [rect, r2] };
+    const m2 = { screenshotId: 'b', screenshotName: 'n', variant: 'v', areaIds: ['a1'], rects: [rect] };
+    const s = summarize(file([group({ id: 'g1', finding: finding('dynamic'), members: [m1, m2] })]));
+    expect(s.regions).toEqual([
+      { screenshotId: 'a', rect, groupId: 'g1' },
+      { screenshotId: 'a', rect: r2, groupId: 'g1' },
+      { screenshotId: 'b', rect, groupId: 'g1' },
+    ]);
+  });
 });
 
 describe('FileReviewStore', () => {
