@@ -7,6 +7,8 @@ import { countByStatus, presentBuild, presentNetworkErrors } from './present.js'
 
 const RECENT_BUILDS_MAX = 20;
 const MAX_ERROR_PAGES = 20;
+const MAX_CLI_ISSUES = 20;
+const MAX_CLI_ISSUE_SCREENSHOTS = 10;
 
 export const getBuild = defineTool({
   name: 'smartui_get_build',
@@ -15,7 +17,8 @@ export const getBuild = defineTool({
     'Get one build of a SmartUI project with how many screenshots are in each status. Leave out build_id to get the ' +
     'latest build of the project. Set last to list the most recent builds instead, newest first, without the ' +
     'per-status counts. When resources (stylesheets, images, fonts) failed to load while the pages were captured, ' +
-    'it lists them per screenshot as network_errors. Read-only.',
+    'it lists them per screenshot as network_errors. Errors from the SmartUI CLI run itself (upload, discovery, ' +
+    'comparison) are grouped under cli_errors. Read-only.',
   input: z.object({
     project_id: projectId,
     build_id: buildId.optional().describe('Build id; leave out for the latest build'),
@@ -38,8 +41,11 @@ export const getBuild = defineTool({
     const failed = build.networkErrors > 0 ? await api.getBuildNetworkErrors(build.id).catch(() => []) : [];
     const pages = failed.filter((entry) => entry.errors.length > 0);
     const errors = pages.reduce((sum, entry) => sum + entry.errors.length, 0);
+    const cli = await api.getBuildCliErrors(build.id).catch(() => null);
+    const cliIssues = cli?.issues ?? [];
+    const cliNote = cli && cli.total > 0 ? ` ${cli.errorCount} CLI error(s) and ${cli.warningCount} warning(s) in ${cliIssues.length} issue(s).` : '';
     return {
-      summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}`,
+      summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}${cliNote}`,
       data: {
         build: presentBuild(build),
         screenshot_count: screenshots.length,
@@ -48,6 +54,26 @@ export const getBuild = defineTool({
           ? {
               network_errors: pages.slice(0, MAX_ERROR_PAGES).map((entry) => ({ screenshot: entry.screenshotName, page_url: entry.pageUrl, ...presentNetworkErrors(entry.errors) })),
               ...(pages.length > MAX_ERROR_PAGES ? { more_pages_with_network_errors: pages.length - MAX_ERROR_PAGES } : {}),
+            }
+          : {}),
+        ...(cli && cli.total > 0
+          ? {
+              cli_errors: {
+                total: cli.total,
+                errors: cli.errorCount,
+                warnings: cli.warningCount,
+                issues: cliIssues.slice(0, MAX_CLI_ISSUES).map((issue) => ({
+                  stage: issue.stage,
+                  severity: issue.severity,
+                  reason: issue.reason,
+                  ...(issue.statusCode ? { status_code: issue.statusCode } : {}),
+                  message: issue.message,
+                  occurrences: issue.occurrences,
+                  screenshot_count: issue.screenshotCount,
+                  screenshots: issue.screenshots.slice(0, MAX_CLI_ISSUE_SCREENSHOTS).map((shot) => ({ name: shot.name, screenshot_id: shot.id })),
+                })),
+                ...(cliIssues.length > MAX_CLI_ISSUES ? { more_cli_issues: cliIssues.length - MAX_CLI_ISSUES } : {}),
+              },
             }
           : {}),
       },

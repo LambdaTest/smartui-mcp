@@ -49,6 +49,24 @@ export interface ScreenshotNetworkErrors {
   errors: NetworkError[];
 }
 
+export interface CliErrorIssue {
+  stage: string;
+  severity: string;
+  reason: string;
+  statusCode: string | null;
+  message: string;
+  screenshotCount: number;
+  occurrences: number;
+  screenshots: { name: string; id: string | null }[];
+}
+
+export interface BuildCliErrors {
+  total: number;
+  errorCount: number;
+  warningCount: number;
+  issues: CliErrorIssue[];
+}
+
 export const SCREENSHOT_STATUSES = ['approved', 'rejected', 'changes_found', 'under_review', 'new', 'moved', 'other'] as const;
 export type ScreenshotStatus = (typeof SCREENSHOT_STATUSES)[number];
 

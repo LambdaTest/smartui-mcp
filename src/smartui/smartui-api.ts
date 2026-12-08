@@ -2,10 +2,10 @@ import { API_PATH, REUSE } from '../constants/index.js';
 import type { z } from 'zod/v4';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
-import type { Box, Build, BuildScreenshots, Project, ScreenshotNetworkErrors, ScreenshotStatus } from '../domain/types.js';
+import type { Box, Build, BuildCliErrors, BuildScreenshots, Project, ScreenshotNetworkErrors, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
 import { callSignal, detached, raceCancel } from '../mcp/cancellation.js';
-import { aiDiffDto, buildErrorsDto, aiGroupActionDto, aiHiddenChangesDto, aiIgnoreRuleDto, aiIgnoreRulesDto, aiRuleDeletedDto, aiScreenshotChangesDto, aiSummaryDto, aiSummaryStatusDto, aiUndoDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
+import { aiDiffDto, buildErrorsDto, cliErrorIssuesDto, aiGroupActionDto, aiHiddenChangesDto, aiIgnoreRuleDto, aiIgnoreRulesDto, aiRuleDeletedDto, aiScreenshotChangesDto, aiSummaryDto, aiSummaryStatusDto, aiUndoDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
@@ -27,6 +27,7 @@ export interface SmartUIApi {
   getAIDiff(request: AIDiffRequest): Promise<AIDiffResult>;
   // The resources that failed to load while each page of the build was captured, by screenshot name.
   getBuildNetworkErrors(buildId: string): Promise<ScreenshotNetworkErrors[]>;
+  getBuildCliErrors(buildId: string): Promise<BuildCliErrors>;
   // Whether a build has an AI summary and what its making is doing. Starts nothing and spends nothing.
   getAISummaryStatus(projectId: string, buildId: string): Promise<AISummaryStatus>;
   // The AI summary of a build. With generate, SmartUI starts making one when none is stored, which spends credits.
@@ -526,6 +527,38 @@ export class DesSmartUIApi implements SmartUIApi {
     this.buildErrors.set(buildId, { at: this.now(), value });
     value.catch(() => this.buildErrors.delete(buildId));
     return value;
+  }
+
+  private readonly cliErrors = new Map<string, { at: number; value: Promise<BuildCliErrors> }>();
+
+  // CLI run errors for a build, grouped by issue; one answer covers the whole build, so it is reused while the build is read.
+  getBuildCliErrors(buildId: string): Promise<BuildCliErrors> {
+    if (callSignal()?.aborted) return Promise.reject(new AppError(ErrorCode.Cancelled, 'The call was cancelled by the client.'));
+    const known = this.cliErrors.get(buildId);
+    if (known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return raceCancel(known.value);
+    const value = detached(() =>
+      this.http.json('GET', `${API_PATH.BUILD_ERRORS}/${encodeURIComponent(buildId)}/errors`, { query: { source: 'cli', view: 'grouped' } }).then((raw) => {
+        const data = parse(cliErrorIssuesDto, raw, API_PATH.BUILD_ERRORS).data;
+        return {
+          total: data?.total ?? 0,
+          errorCount: data?.errorCount ?? 0,
+          warningCount: data?.warningCount ?? 0,
+          issues: (data?.issues ?? []).map((issue) => ({
+            stage: issue.stage ?? '',
+            severity: issue.severity ?? '',
+            reason: issue.reason ?? '',
+            statusCode: issue.statusCode || null,
+            message: issue.message ?? '',
+            screenshotCount: issue.screenshotCount ?? 0,
+            occurrences: issue.occurrences ?? 0,
+            screenshots: (issue.screenshots ?? []).map((shot) => ({ name: shot.screenshotName ?? '', id: shot.screenshotId || null })),
+          })),
+        };
+      }),
+    );
+    this.cliErrors.set(buildId, { at: this.now(), value });
+    value.catch(() => this.cliErrors.delete(buildId));
+    return raceCancel(value);
   }
 
   async getAISummaryStatus(projectId: string, buildId: string): Promise<AISummaryStatus> {
