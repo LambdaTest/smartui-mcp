@@ -113,6 +113,7 @@ describe('smartui_get_screenshot_history', () => {
     expect(data(result).elements).toHaveLength(1);
     expect(element(result, BALANCE).pattern).toBe('stable');
     expect(data(result).element_ids_not_found).toEqual(['/html/body/nope']);
+    expect(text(result)).toContain('1 element id(s) are not on this screenshot; smartui_get_dom lists its elements with their ids.');
   });
 
   it('follows an element removed in this build back through the builds that had it', async () => {

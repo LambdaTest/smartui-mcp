@@ -64,11 +64,12 @@ describe('smartui_get_build issues of the run', () => {
     expect(data(result).build_issues_unavailable).toBeUndefined();
   });
 
-  it('omits build_issues when the run recorded none, and asks again on every read', async () => {
+  it('says the run recorded none with a count of 0, and asks again on every read', async () => {
     const ctx = setup();
     const clean = await ctx.registry.call('smartui_get_build', at);
-    expect(data(clean).build_issues).toBeUndefined();
-    expect(text(clean)).not.toContain('issue');
+    expect(data(clean).build_issues).toEqual({ issue_count: 0, error_issues: 0, warning_issues: 0, issues: [] });
+    expect(data(clean).build_issues_unavailable).toBeUndefined();
+    expect(text(clean)).not.toContain('The run recorded');
     ctx.api.buildIssues = { total: 1, errorCount: 1, warningCount: 0, issues: [issue()] };
     expect(data(await ctx.registry.call('smartui_get_build', at)).build_issues.issue_count).toBe(1);
     expect(ctx.api.buildIssueReads).toBe(2);

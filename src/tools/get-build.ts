@@ -20,8 +20,9 @@ export const getBuild = defineTool({
     'per-status counts. When resources (stylesheets, images, fonts) failed to load while the pages were captured, ' +
     'it lists them per screenshot as network_errors. Errors and warnings recorded for the run itself, whether the ' +
     'SmartUI CLI reported them or SmartUI hit them while rendering or processing a snapshot, are grouped under ' +
-    'build_issues: one entry per issue with its type (where it came from), reason, how often it occurred and the ' +
-    'screenshots it affected. build_issues_unavailable means they could not be read, not that there were none. Read-only.',
+    'build_issues: issue_count is 0 when the run recorded none, otherwise there is one entry per issue with its type ' +
+    '(where it came from), reason, how often it occurred and the screenshots it affected. build_issues_unavailable ' +
+    'means they could not be read, not that there were none. Read-only.',
   input: z.object({
     project_id: projectId,
     build_id: buildId.optional().describe('Build id; leave out for the latest build'),
@@ -69,7 +70,7 @@ export const getBuild = defineTool({
             }
           : {}),
         ...(!issues ? { build_issues_unavailable: true } : {}),
-        ...(issues && issues.total > 0
+        ...(issues
           ? {
               build_issues: {
                 issue_count: issues.total,

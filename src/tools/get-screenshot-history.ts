@@ -31,11 +31,12 @@ function summary(result: ScreenshotHistory): string {
   const head = `${result.screenshot.name} (${variantLabel(result.screenshot)}): ${earlier.length} earlier build(s) looked at, ${withIt.length} with this screenshot.`;
   if (earlier.length === 0) return `${head} This is the oldest build on its branch, so there is nothing to compare with.`;
   if (!result.pageDataAvailable) return `${head} No page data was captured for it, so only status and mismatch per build are given.`;
-  if (result.elements.length === 0) return `${head} No element was checked; pass element_ids from smartui_get_dom_changes to follow specific ones.`;
+  if (result.elements.length === 0) return `${head} No element was checked; pass element_ids from smartui_get_dom_changes or smartui_get_dom to follow specific ones.`;
   const counts = new Map<HistoryPattern, number>();
   for (const element of result.elements) counts.set(element.pattern, (counts.get(element.pattern) ?? 0) + 1);
   const parts = [...counts].map(([pattern, count]) => `${count} ${pattern.replaceAll('_', ' ')}`);
-  return `${head} ${result.elements.length} element(s) followed: ${parts.join(', ')}.`;
+  const missing = result.unknownElementIds.length ? ` ${result.unknownElementIds.length} element id(s) are not on this screenshot; smartui_get_dom lists its elements with their ids.` : '';
+  return `${head} ${result.elements.length} element(s) followed: ${parts.join(', ')}.${missing}`;
 }
 
 export const getScreenshotHistory = defineTool({
@@ -57,7 +58,7 @@ export const getScreenshotHistory = defineTool({
         .min(1)
         .max(HISTORY.MAX_ELEMENTS)
         .optional()
-        .describe('Elements to follow, from smartui_get_dom_changes; left out, the elements whose content changed in this build'),
+        .describe('Elements to follow, from smartui_get_dom_changes or smartui_get_dom; left out, the elements whose content changed in this build'),
       builds: z.number().int().min(1).max(HISTORY.MAX_BUILDS).optional().describe(`Earlier builds to look at; ${HISTORY.DEFAULT_BUILDS} when left out`),
     })
     .strict(),
