@@ -6,6 +6,10 @@ import { silentLogger, type Logger } from '../logging/logger.js';
 
 export interface ArtefactStore {
   get(key: string): Promise<Buffer | null>;
+  // Drop any cached copy of this key so the next get fetches it again. Most artefacts are immutable, but the server
+  // recomputes a screenshot's diff boxes after a region is saved, so that one key must be invalidated. Optional so a
+  // plain { get } store still satisfies the interface.
+  invalidate?(key: string): Promise<void>;
 }
 
 export interface ArtefactSource {
@@ -20,7 +24,8 @@ export interface CacheOptions {
   now?: () => number;
 }
 
-// Artefacts are immutable once a build is written, so a cached copy never goes stale; limits only bound disk use.
+// Most artefacts are immutable once a build is written, so a cached copy never goes stale; limits only bound disk
+// use. Diff boxes are the exception (the server recomputes them after a region change): callers invalidate() those.
 export class CachedArtefactStore implements ArtefactStore {
   private readonly dir: string;
   private readonly maxBytes: number;
@@ -47,6 +52,11 @@ export class CachedArtefactStore implements ArtefactStore {
     const request = this.load(key).finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, request);
     return request;
+  }
+
+  async invalidate(key: string): Promise<void> {
+    this.inFlight.delete(key);
+    await fs.rm(this.fileFor(key), { force: true }).catch(() => {});
   }
 
   private async load(key: string): Promise<Buffer | null> {

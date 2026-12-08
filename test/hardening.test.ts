@@ -16,18 +16,15 @@ import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 const temp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `smartui-mcp-${name}-`));
 
 describe('ids used as file names', () => {
-  it('never become "." or ".."', () => {
+  it('never become "." or "..", and an id of only dots is refused as input', () => {
+    expect(ID_PATTERN.test('..')).toBe(false);
+    expect(ID_PATTERN.test('.')).toBe(false);
+    expect(ID_PATTERN.test('01M8XR3X8J.v2')).toBe(true);
     expect(safeSegment('.')).toBe('_.');
     expect(safeSegment('..')).toBe('_..');
     expect(safeSegment('')).toBe('_');
     expect(safeSegment('a.b')).toBe('a.b');
     expect(safeSegment('../../x')).toBe('.._.._x');
-  });
-
-  it('are refused as input when they are only dots', () => {
-    expect(ID_PATTERN.test('..')).toBe(false);
-    expect(ID_PATTERN.test('.')).toBe(false);
-    expect(ID_PATTERN.test('01M8XR3X8J.v2')).toBe(true);
   });
 
   it('cannot make crop removal delete the folder above the crops', async () => {
@@ -45,21 +42,17 @@ describe('ids used as file names', () => {
 describe('SMARTUI_MCP_HOME', () => {
   const load = (home: string) => loadConfig({ env: { SMARTUI_MCP_HOME: home }, homedir: '/home/me' }).homeDir;
 
-  it('expands a leading ~, which a JSON client config does not', () => {
+  it('expands a leading ~, and refuses a relative path, the root and the home folder itself', () => {
+    // A JSON client config does not expand ~; a relative path would land inside the open repository.
     expect(load('~/smartui')).toBe('/home/me/smartui');
-  });
-
-  it('refuses a relative path, which would land inside the open repository', () => {
+    expect(load('/home/me/.smartui-mcp')).toBe('/home/me/.smartui-mcp');
     expect(() => load('smartui-files')).toThrow(ConfigError);
     expect(() => load('./files')).toThrow(/absolute path/);
-  });
-
-  it('refuses the root and the home folder themselves', () => {
     expect(() => load('/')).toThrow(/folder of its own/);
     expect(() => load('/home/me')).toThrow(/folder of its own/);
     expect(() => load('~')).toThrow(/folder of its own/);
-    expect(load('/home/me/.smartui-mcp')).toBe('/home/me/.smartui-mcp');
   });
+
 });
 
 describe('downloads', () => {

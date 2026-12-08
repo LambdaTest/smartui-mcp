@@ -4,6 +4,7 @@ import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from 
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, BuildScreenshots, Project, ScreenshotNetworkErrors, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
+import { callSignal, detached, raceCancel } from '../mcp/cancellation.js';
 import { aiDiffDto, buildErrorsDto, aiGroupActionDto, aiHiddenChangesDto, aiIgnoreRuleDto, aiIgnoreRulesDto, aiRuleDeletedDto, aiScreenshotChangesDto, aiSummaryDto, aiSummaryStatusDto, aiUndoDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
@@ -254,13 +255,17 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options: { fresh?: boolean } = {}): Promise<BuildScreenshots> {
+    // A call already cancelled before it reached here starts nothing of its own.
+    if (callSignal()?.aborted) return Promise.reject(new AppError(ErrorCode.Cancelled, 'The call was cancelled by the client.'));
     const key = `${projectId}|${buildId}|${screenshotName ?? ''}`;
     const known = this.lists.get(key);
-    if (!options.fresh && known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return known.value;
-    const value = this.fetchBuildScreenshots(projectId, buildId, screenshotName);
+    if (!options.fresh && known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return raceCancel(known.value);
+    // The fetch is shared by every caller for this key, so it is run detached from any one call's signal; each caller
+    // then races it against its own cancellation, so cancelling one call does not fail the fetch for the others.
+    const value = detached(() => this.fetchBuildScreenshots(projectId, buildId, screenshotName));
     this.lists.set(key, { at: this.now(), value });
     value.catch(() => this.lists.delete(key));
-    return value;
+    return raceCancel(value);
   }
 
   // A change to a build makes every list of it out of date.
@@ -372,7 +377,7 @@ export class DesSmartUIApi implements SmartUIApi {
   async saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport> {
     this.forgetLists(request.buildId);
     const report = (raw: unknown): RegionSaveReport => {
-      const summary = parse(savedRegionsDto, raw, API_PATH.REGIONS)?.anchorSummary;
+      const summary = parse(savedRegionsDto, raw, API_PATH.REGIONS, { write: true })?.anchorSummary;
       return { anchored: summary ? { applied: summary.applied, total: summary.total, message: summary.message ?? '' } : null };
     };
     const pair = { tobeComparedScreenshotId: request.currentScreenshotId, baselineScreenshotId: request.baselineScreenshotId ?? '' };
@@ -654,14 +659,14 @@ export class DesSmartUIApi implements SmartUIApi {
     } catch (error) {
       throw refusal(error, [400, 404, 409], 'SmartUI did not apply the action') ?? error;
     }
-    const dto = parse(aiGroupActionDto, raw, API_PATH.AI_GROUP_ACTION);
+    const dto = parse(aiGroupActionDto, raw, API_PATH.AI_GROUP_ACTION, { write: true });
     return { actionId: dto.actionId ?? '', screenshotIds: dto.screenshots ?? [], ruleId: dto.ruleId || null, finished: dto.status !== 'processing' };
   }
 
   async aiIgnoreChange(projectId: string, buildId: string, changeId: string): Promise<AIIgnoreRule> {
     try {
       const raw = await this.http.json('POST', API_PATH.AI_IGNORE_RULES, { write: true, body: { projectId, buildId, scope: 'change', changeId } });
-      return toIgnoreRule(parse(aiIgnoreRuleDto, raw, API_PATH.AI_IGNORE_RULES));
+      return toIgnoreRule(parse(aiIgnoreRuleDto, raw, API_PATH.AI_IGNORE_RULES, { write: true }));
     } catch (error) {
       throw refusal(error, [400, 404, 409], 'SmartUI did not ignore the change') ?? error;
     }
@@ -671,7 +676,7 @@ export class DesSmartUIApi implements SmartUIApi {
     this.lists.clear();
     try {
       const raw = await this.http.json('POST', API_PATH.AI_GROUP_UNDO, { write: true, body: { projectId, actionId } });
-      const dto = parse(aiUndoDto, raw, API_PATH.AI_GROUP_UNDO);
+      const dto = parse(aiUndoDto, raw, API_PATH.AI_GROUP_UNDO, { write: true });
       return { reverted: dto.reverted ?? [], skipped: dto.skipped ?? [] };
     } catch (error) {
       throw refusal(error, [400, 404, 409], 'SmartUI did not undo the action') ?? error;
@@ -681,7 +686,7 @@ export class DesSmartUIApi implements SmartUIApi {
   async deleteAIIgnoreRule(projectId: string, ruleId: string, buildId: string): Promise<{ unhidden: number }> {
     try {
       const raw = await this.http.json('DELETE', `${API_PATH.AI_IGNORE_RULES}/${encodeURIComponent(ruleId)}`, { write: true, query: { projectId, buildId } });
-      return { unhidden: parse(aiRuleDeletedDto, raw, API_PATH.AI_IGNORE_RULES).unhidden ?? 0 };
+      return { unhidden: parse(aiRuleDeletedDto, raw, API_PATH.AI_IGNORE_RULES, { write: true }).unhidden ?? 0 };
     } catch (error) {
       throw refusal(error, [400, 404], 'SmartUI did not delete the rule') ?? error;
     }
@@ -693,7 +698,7 @@ export class DesSmartUIApi implements SmartUIApi {
       write: true,
       body: { name: request.name, projectCategory: request.category, platform: request.category },
     });
-    const data = parse(createdProjectDto, raw, API_PATH.CREATE_PROJECT).data;
+    const data = parse(createdProjectDto, raw, API_PATH.CREATE_PROJECT, { write: true }).data;
     return { id: data.projectId, name: data.name ?? request.name, category: data.projectCategory ?? null, platform: data.platform ?? null };
   }
 }
@@ -745,5 +750,5 @@ function refusal(error: unknown, statuses: number[], what: string): AppError | n
   if (!(error instanceof ApiError) || error.status === undefined || !statuses.includes(error.status)) return null;
   const said = /failed with status \d+: (.*)$/s.exec(error.message)?.[1]?.trim();
   const code = error.status === 404 ? ErrorCode.NotFound : ErrorCode.InvalidInput;
-  return new AppError(code, said ? `${what}: ${said}` : error.message, { cause: error });
+  return new AppError(code, said ? `${what}: ${said}` : error.message, { cause: error, quotesServer: true });
 }

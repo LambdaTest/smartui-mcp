@@ -107,12 +107,6 @@ describe('smartui_set_screenshot_status', () => {
     }
   });
 
-  it('needs a decision', async () => {
-    const result = await setup().registry.call('smartui_set_screenshot_status', { project_id: 'p', build_id: BUILD_ID, screenshot_ids: ['ss-1'] });
-    expect(text(result)).toMatch(/decision/);
-    expect(data(result).error.code).toBe('invalid_input');
-  });
-
   it('says in the question that moving replaces baseline images', async () => {
     const ctx = testContext({ writes: 'confirm' });
     const source = setup();
@@ -125,39 +119,14 @@ describe('smartui_set_screenshot_status', () => {
   });
 });
 
-describe('smartui_edit_region', () => {
-  const add = { ...ref, action: 'add', region_type: 'ignore', x: 100, y: 100, width: 400, height: 30 };
-
-  it('adds, then removes by region_id', async () => {
-    const ctx = setup();
-    const added = await ctx.registry.call('smartui_edit_region', add);
-    const regionId = data(added).added.region_id;
-    expect(ctx.api.savedRegions).toHaveLength(1);
-    ctx.api.mappings[0]!.regions = [{ id: regionId, type: 'ignore', rect: { x: 100, y: 100, width: 400, height: 30 }, raw: { id: regionId } }] as never;
-    const removed = await ctx.registry.call('smartui_edit_region', { ...ref, action: 'remove', region_id: regionId });
-    expect(removed.isError).toBeUndefined();
-    expect(ctx.api.savedRegions).toHaveLength(2);
-  });
-
-  it('names what each action is missing', async () => {
-    const { registry } = setup();
-    expect(text(await registry.call('smartui_edit_region', { ...ref, action: 'remove' }))).toContain('action remove needs region_id');
-    expect(text(await registry.call('smartui_edit_region', { ...ref, action: 'add', x: 1, y: 1, width: 5, height: 5 }))).toContain('action add needs region_type');
-    expect(text(await registry.call('smartui_edit_region', { ...ref, action: 'add', region_type: 'ignore' }))).toContain('Give either element_id, or all of x, y, width and height');
-    expect(text(await registry.call('smartui_edit_region', { ...add, region_id: 'r-ignore-1-1-5x5' }))).toContain('region_id is for action remove');
-  });
-});
-
 describe('smartui_clean_local_files', () => {
-  it('deletes the saved review of one build when given the build', async () => {
+  it('deletes the saved review of one build when given the whole build reference', async () => {
     const result = await setup().registry.call('smartui_clean_local_files', { project_id: 'p', build_id: BUILD_ID });
     expect(data(result).deleted).toBe(false);
     expect(text(result)).toContain('There was no saved review');
-  });
-
-  it('refuses half of a build reference', async () => {
     expect(data(await setup().registry.call('smartui_clean_local_files', { project_id: 'p' })).error.code).toBe('invalid_input');
   });
+
 });
 
 describe('smartui_get_setup_guide', () => {

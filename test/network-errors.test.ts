@@ -45,12 +45,13 @@ describe('network errors on a build', () => {
     expect(ctx.api.networkErrorReads).toBe(0);
   });
 
-  it('do not fail the build read when they cannot be fetched', async () => {
+  it('fail neither the build read nor the reading of a screenshot\'s changes when they cannot be fetched', async () => {
     const ctx = setup(2);
     ctx.api.getBuildNetworkErrors = async () => Promise.reject(new Error('boom'));
     const result = await ctx.registry.call('smartui_get_build', at);
     expect(result.isError).toBeUndefined();
     expect(data(result).network_errors).toBeUndefined();
+    expect((await ctx.registry.call('smartui_get_dom_changes', { ...at, screenshot_id: 'ss-1' })).isError).toBeUndefined();
   });
 });
 
@@ -71,13 +72,6 @@ describe('network errors next to a screenshot\'s changes', () => {
     const result = await ctx.registry.call('smartui_get_dom_changes', { ...at, screenshot_id: 'ss-1' });
     expect(data(result).network_errors).toBeUndefined();
     expect(text(result)).not.toContain('failed to load');
-  });
-
-  it('never fail the reading of the changes', async () => {
-    const ctx = setup(2);
-    ctx.api.getBuildNetworkErrors = async () => Promise.reject(new Error('boom'));
-    const result = await ctx.registry.call('smartui_get_dom_changes', { ...at, screenshot_id: 'ss-1' });
-    expect(result.isError).toBeUndefined();
   });
 
   it('are cut to 20 with a count of the rest', async () => {
@@ -102,10 +96,9 @@ describe('the build errors request', () => {
     ] }]);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(new URL(String(fetchImpl.mock.calls[0]![0])).pathname).toBe('/des-smartui/3.0/build/b/errors');
+    // A build with none comes as null.
+    const empty = new DesSmartUIApi(new HttpClient({ baseUrl: 'https://api.example.com', authorization: () => 'x', fetchImpl: (async () => new Response('{"total":0,"buildId":"b","screenshots":null}')) as unknown as typeof fetch, sleep: async () => {} }));
+    expect(await empty.getBuildNetworkErrors('b')).toEqual([]);
   });
 
-  it('reads a build with no errors, which SmartUI sends as null', async () => {
-    const api = new DesSmartUIApi(new HttpClient({ baseUrl: 'https://api.example.com', authorization: () => 'x', fetchImpl: (async () => new Response('{"total":0,"buildId":"b","screenshots":null}')) as unknown as typeof fetch, sleep: async () => {} }));
-    expect(await api.getBuildNetworkErrors('b')).toEqual([]);
-  });
 });

@@ -1,0 +1,135 @@
+// Regressions for the 8 Dec review: silent/wrong account changes, false passes, and unjudgeable reviews.
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod/v4';
+import type { Region, ScreenshotMapping } from '../src/domain/regions.js';
+import type { Box } from '../src/domain/types.js';
+import { ApiError, AppError, ErrorCode } from '../src/errors.js';
+import { errorResult } from '../src/mcp/results.js';
+import { parse } from '../src/smartui/parse.js';
+import { data, testContext, text } from './helpers/context.js';
+import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
+
+const BID = '6472f03f-0275-4376-abec-2f163e8e23d1';
+const CURRENT = `${BUILD_PREFIX}/base-screenshots/pricing.png`;
+
+function mapping(regions: Region[]): ScreenshotMapping {
+  return { browser: 'chrome', resolution: '1280', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 'ss-1', baselineScreenshotId: null, regions };
+}
+const region = (type: 'ignore' | 'select', rect: Box): Region => ({ id: `r-${type}`, rect, type, raw: {} });
+
+function diffSetup() {
+  const ctx = testContext({ writes: 'auto' });
+  ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'pricing', artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } })] };
+  // Two diff boxes far apart: a1 at the top, a2 lower down.
+  ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, { baselineDiffs: [], capturedDiffs: [{ x: 100, y: 100, width: 120, height: 30 }, { x: 600, y: 500, width: 40, height: 20 }] });
+  return ctx;
+}
+const diffAreas = (ctx: ReturnType<typeof testContext>) => ctx.registry.call('smartui_get_diff_areas', { project_id: 'p', build_id: BID, screenshot_id: 'ss-1' });
+
+describe('#1 approve_and_move acts on an already-approved screenshot', () => {
+  it('sends the move instead of treating it as already done', async () => {
+    const ctx = testContext({ writes: 'auto' });
+    ctx.api.builds.set(BID, build({ id: BID, baselineBuildId: 'base-b' }));
+    ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account', status: 'approved', artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } })] };
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { project_id: 'p', build_id: BID, decision: 'approve_and_move', screenshot_ids: ['ss-1'] });
+    expect(ctx.api.updates).toEqual([expect.objectContaining({ activity: 'approve-move', screenshotIds: ['ss-1'] })]);
+    expect(data(result).already_in_that_status).toBeUndefined();
+    expect(data(result).changed.map((s: { screenshot_id: string }) => s.screenshot_id)).toEqual(['ss-1']);
+  });
+
+  it('still treats a moved screenshot as already done', async () => {
+    const ctx = testContext({ writes: 'auto' });
+    ctx.api.builds.set(BID, build({ id: BID, baselineBuildId: 'base-b' }));
+    ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account', status: 'moved', artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } })] };
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { project_id: 'p', build_id: BID, decision: 'approve_and_move', screenshot_ids: ['ss-1'] });
+    expect(ctx.api.updates).toEqual([]);
+    expect(data(result).already_in_that_status.map((s: { screenshot_id: string }) => s.screenshot_id)).toEqual(['ss-1']);
+  });
+});
+
+describe('#2 a write whose response cannot be parsed is not retryable', () => {
+  const schema = z.object({ data: z.object({ projectId: z.string() }) });
+  it('flags a write parse failure as possibly applied and not retryable', () => {
+    try {
+      parse(schema, { data: {} }, '/create/project', { write: true });
+      throw new Error('should have thrown');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).retryable).toBe(false);
+      expect((error as ApiError).hint).toContain('may have been applied');
+    }
+  });
+
+  it('does not mark a parse failure retryable for a read either (the server answered)', () => {
+    try {
+      parse(schema, { data: {} }, '/projects');
+      throw new Error('should have thrown');
+    } catch (error) {
+      expect((error as ApiError).retryable).toBe(false);
+      expect((error as ApiError).hint).toBeUndefined();
+    }
+  });
+});
+
+describe('review scope (#3, #4, #5)', () => {
+  it('#5 refuses to plan a review while the build is still running', async () => {
+    const ctx = testContext();
+    ctx.api.builds.set(BID, build({ id: BID, status: 'running' }));
+    ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account', status: 'new' })] };
+    const result = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID });
+    expect(text(result)).toContain('is still running');
+  });
+
+  it('#4 returns not-found when the scope matches no screenshot', async () => {
+    const ctx = testContext();
+    ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account', status: 'new' })] };
+    const result = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID, screenshot_name: 'Acount' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('No screenshot');
+    expect(text(result)).toContain('Acount');
+  });
+
+  it('#3 does not resume a review of one scope for a request of another', async () => {
+    const ctx = testContext();
+    ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account', status: 'new' })] };
+    const first = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID });
+    expect(data(first).created ?? true).not.toBe(false);
+    const second = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID, screenshot_name: 'Account' });
+    expect(second.isError).toBe(true);
+    expect(text(second)).toContain('already in progress');
+    expect(text(second)).toContain('restart');
+  });
+});
+
+describe('diff areas and regions (#7, #8)', () => {
+  it('#7 keeps an area id stable after an earlier area is ignored', async () => {
+    const ctx = diffSetup();
+    ctx.api.mappings = [mapping([region('ignore', { x: 90, y: 90, width: 200, height: 60 })])];
+    const result = await diffAreas(ctx);
+    expect(data(result).areas.map((a: { area_id: string }) => a.area_id)).toEqual(['a2']);
+  });
+
+  it('#8 drops areas outside a saved select region', async () => {
+    const ctx = diffSetup();
+    ctx.api.mappings = [mapping([region('select', { x: 90, y: 90, width: 200, height: 60 })])];
+    const result = await diffAreas(ctx);
+    expect(data(result).areas.map((a: { area_id: string }) => a.area_id)).toEqual(['a1']);
+  });
+
+  it('shows both areas when no region is saved', async () => {
+    const ctx = diffSetup();
+    ctx.api.mappings = [mapping([])];
+    const result = await diffAreas(ctx);
+    expect(data(result).areas.map((a: { area_id: string }) => a.area_id)).toEqual(['a1', 'a2']);
+  });
+});
+
+describe('#10 a refusal that quotes the server carries the data-not-instructions notice', () => {
+  it('adds content_notice for a server-quoting AppError, not for a plain one', () => {
+    const quoting = errorResult(new AppError(ErrorCode.InvalidInput, 'SmartUI did not apply the action: it already has one', { quotesServer: true }));
+    expect(quoting.structuredContent?.content_notice).toBeDefined();
+    expect(text(quoting)).toContain('Note:');
+    const plain = errorResult(new AppError(ErrorCode.InvalidInput, 'Give exactly one of screenshot_ids or whole_build.'));
+    expect(plain.structuredContent?.content_notice).toBeUndefined();
+  });
+});

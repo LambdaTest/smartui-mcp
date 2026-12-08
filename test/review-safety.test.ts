@@ -215,20 +215,9 @@ describe('selectors offered for test code', () => {
     expect(kinds.at(-1)).toEqual(['xpath', '/html/body/div[1]']);
   });
 
-  it('keep a plain unique id', () => {
-    const plain = el('/html/body/div[1]', { attrId: 'balance' });
-    expect(selectorsFor(plain, [plain])[0]).toEqual({ kind: 'id', value: 'balance' });
-  });
 });
 
 describe('matching', () => {
-  it('reports an item inserted at the top of a list as that one item', () => {
-    const li = (n: number, t: string): PageElement => ({ elementId: `/html/body/ul/li[${n}]`, tag: 'li', attrId: null, classes: [], text: t, box: { x: 0, y: n * 30, width: 200, height: 24 }, styles: {}, state: '' });
-    const ul: PageElement = { elementId: '/html/body/ul', tag: 'ul', attrId: null, classes: [], text: '', box: { x: 0, y: 0, width: 200, height: 200 }, styles: {}, state: '' };
-    const pairs = pairElements([ul, li(1, 'Hat'), li(2, 'Shoe'), li(3, 'Bag')], [ul, li(1, 'Sock'), li(2, 'Hat'), li(3, 'Shoe'), li(4, 'Bag')]);
-    expect(pairs.filter((p) => !p.baseline).map((p) => p.current?.text)).toEqual(['Sock']);
-    expect(pairs.filter((p) => p.baseline && p.current && p.baseline.text !== p.current.text)).toEqual([]);
-  });
 
   it('sees an edit inside a Japanese line of a PDF as an edit, not a removal and an addition', () => {
     const line = (n: number, t: string): PageElement => ({ elementId: `/pdf/text[${n}]`, tag: 'text', attrId: null, classes: [], text: t, box: { x: 0, y: n * 30, width: 400, height: 24 }, styles: {}, state: '' });

@@ -63,12 +63,21 @@ describe('confirm mode, with a client that can ask the user', () => {
     expect(ctx.api.savedRegions).toHaveLength(1);
   });
 
-  it('reports a wrong input instead of asking about it', async () => {
+  it('reports a wrong input, or a change that would be refused, instead of asking about it', async () => {
     const ctx = setup('confirm');
     let asked = 0;
-    const result = await ctx.registry.call('smartui_set_screenshot_status', { decision: 'approve', ...approve, build_id: '00000000-0000-4000-8000-000000000000' }, { confirm: async () => (asked++, 'accepted') });
+    const confirm = async () => (asked++, 'accepted' as const);
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { decision: 'approve', ...approve, build_id: '00000000-0000-4000-8000-000000000000' }, { confirm });
     expect(data(result).error.code).toBe('not_found');
+    // A screenshot that already has select regions takes no ignore region; that is known before anyone is asked.
+    ctx.api.mappings[0]!.regions = [{ id: 'r-select-1', type: 'select', rect: { x: 0, y: 0, width: 200, height: 100 }, raw: { id: 'r-select-1' } }] as never;
+    const refused = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region }, { confirm });
+    expect(text(refused)).toContain('either ignore or select regions');
     expect(asked).toBe(0);
+    const noAsk = await ctx.registry.call('smartui_edit_region', { action: 'add', ...region });
+    expect(data(noAsk).confirmation_id).toBeUndefined();
+    expect(data(noAsk).error.code).toBe('invalid_input');
+    expect(ctx.api.savedRegions).toEqual([]);
   });
 });
 

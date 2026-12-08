@@ -79,16 +79,16 @@ describe('PDF pages', () => {
 });
 
 describe('toStatus', () => {
-  it.each([
-    ['Approved', 'approved'],
-    ['rejected', 'rejected'],
-    ['Changes found', 'changes_found'],
-    ['Under Screening', 'under_review'],
-    ['new-screenshot', 'new'],
-    ['something else', 'other'],
-    [null, 'other'],
-  ] as const)('%s -> %s', (raw, expected) => {
-    expect(toStatus(raw)).toBe(expected);
+  it('maps every SmartUI status, and anything else to other', () => {
+    for (const [raw, expected] of [
+      ['Approved', 'approved'],
+      ['rejected', 'rejected'],
+      ['Changes found', 'changes_found'],
+      ['Under Screening', 'under_review'],
+      ['new-screenshot', 'new'],
+      ['something else', 'other'],
+      [null, 'other'],
+    ] as const) expect(toStatus(raw), String(raw)).toBe(expected);
   });
 });
 

@@ -149,6 +149,17 @@ describe('a call the client cancelled', () => {
     expect(c.calls).toHaveLength(0);
   });
 
+  it('cancelling one of two calls that share a fetch does not fail the other', async () => {
+    const c = client(oneShot);
+    const cancel = new AbortController();
+    const cancelled = duringCall(cancel.signal, () => c.api.getBuildScreenshots('p', 'b1'));
+    const other = c.api.getBuildScreenshots('p', 'b1');
+    cancel.abort();
+    await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' });
+    expect((await other).screenshots).toHaveLength(1);
+    expect(c.to(LIST)).toBe(1);
+  });
+
   it('stops waiting for a comparison part-way', async () => {
     const BUILD_ID = '6472f03f-0275-4376-abec-2f163e8e23d1';
     const ctx = testContext();
@@ -194,13 +205,15 @@ describe('the review lock', () => {
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('stays with whoever holds it for as long as they work, however long that is', async () => {
-    const store = new FileReviewStore(dir(), { staleMs: 60, beatMs: 15, waitMs: 40 });
+    // The lock would count as abandoned after 400 ms; the holder works for 900 ms and touches it every 25 ms.
+    // Wide margins, so a busy machine that delays a beat does not decide the result.
+    const store = new FileReviewStore(dir(), { staleMs: 400, beatMs: 25, waitMs: 150 });
     let secondRan = false;
     const first = store.withLock('p', 'b', async () => {
-      await wait(250);
+      await wait(900);
       return 'first';
     });
-    await wait(120);
+    await wait(550);
     await expect(store.withLock('p', 'b', async () => (secondRan = true))).rejects.toMatchObject({ message: 'Another client is updating this review.' });
     expect(secondRan).toBe(false);
     expect(await first).toBe('first');

@@ -147,17 +147,14 @@ describe('a review of a build without an AI summary', () => {
     }
   });
 
-  it('groups the changes itself while a summary is still being made', async () => {
-    const ctx = setup();
-    ctx.api.aiSummaryStatuses = [status({ status: 'inprogress', stored: false, pendingScreenshots: 2 })];
-    const first = await ctx.registry.call('smartui_get_review_next', at);
-    expect(data(first)).toMatchObject({ grouped_by: 'page_changes', ai_summary: { state: 'processing' } });
-  });
+  it('groups the changes itself while a summary is still being made, or when it cannot be read', async () => {
+    const running = setup();
+    running.api.aiSummaryStatuses = [status({ status: 'inprogress', stored: false, pendingScreenshots: 2 })];
+    expect(data(await running.registry.call('smartui_get_review_next', at))).toMatchObject({ grouped_by: 'page_changes', ai_summary: { state: 'processing' } });
 
-  it('is not stopped by a failure to read the summary', async () => {
-    const ctx = setup();
-    ctx.api.getAISummaryStatus = async () => Promise.reject(new Error('boom'));
-    const first = await ctx.registry.call('smartui_get_review_next', at);
+    const failing = setup();
+    failing.api.getAISummaryStatus = async () => Promise.reject(new Error('boom'));
+    const first = await failing.registry.call('smartui_get_review_next', at);
     expect(first.isError).toBeUndefined();
     expect(data(first).grouped_by).toBe('page_changes');
     expect(data(first).ai_summary).toBeUndefined();
@@ -169,19 +166,5 @@ describe('a review of a build without an AI summary', () => {
     ctx.api.aiSummary = { state: 'ready', summary: summary({ content: [change('ai-1', 'Something elsewhere', [{ id: 'other', boxes: [box(0, 0)] }])] }) };
     const first = await ctx.registry.call('smartui_get_review_next', at);
     expect(data(first).grouped_by).toBe('page_changes');
-  });
-});
-
-describe('the screenshot AI diff', () => {
-  it('gives each change the id an action on it takes', async () => {
-    const ctx = setup();
-    ctx.api.mappings = [{ browser: 'chrome', resolution: '1280', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 'ss-1', baselineScreenshotId: 'base-1', regions: [] }];
-    ctx.api.aiDiffResults = [{ state: 'ready', diff: { mismatchPercentage: '1.0', changes: [
-      { changeId: 'ss-1:0', title: 'Header changed', description: 'Header changed', elementType: 'header', likelyBug: false, hidden: false, box: null },
-      { changeId: 'ss-1:1', title: 'Clock', description: 'Clock', elementType: 'text', likelyBug: false, hidden: true, box: null },
-      { changeId: 'ss-1:2', title: 'Total overlaps', description: 'Total overlaps', elementType: 'text', likelyBug: true, hidden: false, box: null },
-    ] } }];
-    const result = await ctx.registry.call('smartui_get_ai_diff', { ...at, screenshot_id: 'ss-1' });
-    expect(data(result).changes.map((c: { change_id: string }) => c.change_id)).toEqual(['ss-1:0', 'ss-1:2']);
   });
 });

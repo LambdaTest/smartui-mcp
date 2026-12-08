@@ -125,26 +125,40 @@ export class EvidenceService {
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
     const source = await this.diffSource(screenshot);
     const stored = source === 'layout' ? await this.layoutDiffBoxes(screenshot) : source === 'strict' ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
-    // A saved ignore region takes what is inside it out of the comparison, but not out of boxes found before it
-    // was saved or by the pixel compare done here.
-    const ignored = await this.ignoredRegions(screenshot);
-    const visible = (box: Box) => !ignored.some((region) => contains(region, box));
+    // Saved regions change the comparison but not boxes found before they were saved or by the pixel compare done
+    // here, so apply them to what we read: drop a box inside an ignore region, and when any select region is saved,
+    // keep only boxes inside one.
+    const { ignore, select } = await this.savedRegions(screenshot);
+    const visible = (box: Box) => (select.length === 0 || select.some((region) => contains(region, box))) && !ignore.some((region) => contains(region, box));
     const boxes = stored ? { current: stored.current.filter(visible), baseline: stored.baseline.filter(visible) } : null;
-    return { boxes, areas: toAreas(boxes?.current ?? [], boxes?.baseline ?? []), source };
+    // Number the areas from the full set so an id (a1, a2, ...) does not shift when a region is later saved; then hide
+    // the ones a region removes. Numbering the filtered set would renumber the rest and break ids the review recorded.
+    const numbered = toAreas(stored?.current ?? [], stored?.baseline ?? []);
+    return { boxes, areas: numbered.filter((area) => visible(area.rect)), source };
   }
 
-  // Regions change the comparison, so what was read for a screenshot name is dropped when its regions are saved.
-  forgetRegions(buildId: string, screenshot: Screenshot): void {
+  // Regions change the comparison, so what was read for a screenshot name is dropped when its regions are saved. The
+  // server also recomputes the screenshot's diff boxes, so the cached copies of those artefacts are invalidated too.
+  async forgetRegions(buildId: string, screenshot: Screenshot): Promise<void> {
     this.mappings.delete(`${buildId}|${screenshot.document?.name ?? screenshot.name}`);
     this.strictBoxes.delete(screenshot.id);
+    const location = screenshotLocation(screenshot.artefacts);
+    const invalidate = this.deps.artefacts.invalidate?.bind(this.deps.artefacts);
+    if (location && invalidate) {
+      const keys = [diffBoxesKey(location, screenshot.id), layoutDiffsKey(location, screenshot.id)].filter((key): key is string => key !== null);
+      await Promise.all(keys.map((key) => invalidate(key)));
+    }
   }
 
-  private async ignoredRegions(screenshot: Screenshot): Promise<Box[]> {
+  private async savedRegions(screenshot: Screenshot): Promise<{ ignore: Box[]; select: Box[] }> {
     const location = screenshotLocation(screenshot.artefacts);
-    if (!location) return [];
+    if (!location) return { ignore: [], select: [] };
     const mappings = await this.mappingsOf(location.projectId, location.buildId, screenshot.document?.name ?? screenshot.name);
-    const own = mappings.find((m) => m.currentScreenshotId === screenshot.id);
-    return (own?.regions ?? []).filter((r) => r.type === 'ignore').map((r) => r.rect);
+    const regions = mappings.find((m) => m.currentScreenshotId === screenshot.id)?.regions ?? [];
+    return {
+      ignore: regions.filter((r) => r.type === 'ignore').map((r) => r.rect),
+      select: regions.filter((r) => r.type === 'select').map((r) => r.rect),
+    };
   }
 
   private mappingsOf(projectId: string, buildId: string, name: string): Promise<ScreenshotMapping[]> {
@@ -258,10 +272,11 @@ export class EvidenceService {
     }
     const explanations = { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
     const layout = (await this.diffSource(screenshot)) === 'layout';
-    const ignored = await this.ignoredRegions(screenshot);
+    const { ignore, select } = await this.savedRegions(screenshot);
+    const compared = (box: Box) => (select.length === 0 || select.some((region) => contains(region, box))) && !ignore.some((region) => contains(region, box));
     const perArea = areas.map((area) => {
       const found = diffArea(pairs, area.rect, limits.maxChanges ? { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: limits.maxChanges } : undefined, explanations, area.side);
-      const diff = { ...found, changes: found.changes.filter((c) => !ignored.some((region) => contains(region, c.box))) };
+      const diff = { ...found, changes: found.changes.filter((c) => compared(c.box)) };
       // Nor does it count an element that was only pushed by another: the rectangles are elements it could not match.
       return { area, diff: layout ? { ...diff, changes: diff.changes.filter((c) => !CONTENT_KINDS.has(c.kind) && !c.knockOn) } : diff };
     });

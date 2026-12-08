@@ -1,7 +1,7 @@
 import { REVIEW } from '../constants/index.js';
 import type { Area, Screenshot } from '../domain/types.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
-import { NotFoundError } from '../errors.js';
+import { InvalidInputError, NotFoundError } from '../errors.js';
 import { planAIGroups, type AIPlanShot } from '../review/ai-planning.js';
 import type { ReviewFile, ReviewGroup } from '../review/model.js';
 import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
@@ -56,7 +56,17 @@ export class ReviewService {
   async next(scope: ReviewScope, restart = false): Promise<ReviewProgress> {
     return this.deps.store.withLock(scope.projectId, scope.buildId, async () => {
       const existing = restart ? null : await this.deps.store.load(scope.projectId, scope.buildId);
-      if (existing) return { file: existing, next: existing.groups.find((g) => !g.finding) ?? null, created: false, ai: null };
+      if (existing) {
+        // One review is stored per build. Resuming it for a different scope would silently ignore the requested
+        // screenshot_name/variant, so say so instead; restart discards the current findings and plans the new scope.
+        if (!sameScope(existing.scope, scope)) {
+          throw new InvalidInputError(
+            `A review of build ${scope.buildId} is already in progress for ${describeScope(existing.scope)}, but you asked for ${describeScope(scope)}.`,
+            'Finish or read that review, or pass restart: true to start one for the new scope (this discards the current findings).',
+          );
+        }
+        return { file: existing, next: existing.groups.find((g) => !g.finding) ?? null, created: false, ai: null };
+      }
       const { file, ai } = await this.plan(scope);
       await this.deps.store.save(file);
       return { file, next: file.groups.find((g) => !g.finding) ?? null, created: true, ai };
@@ -114,7 +124,20 @@ export class ReviewService {
   }
 
   private async plan(scope: ReviewScope): Promise<{ file: ReviewFile; ai: AISummaryView | null }> {
-    const { build, screenshots } = await this.deps.api.getBuildScreenshots(scope.projectId, scope.buildId, undefined, { fresh: true });
+    const [{ build, screenshots }, full] = await Promise.all([
+      this.deps.api.getBuildScreenshots(scope.projectId, scope.buildId, undefined, { fresh: true }),
+      this.deps.api.getBuild(scope.projectId, scope.buildId),
+    ]);
+    // A running build has not finished comparing, so a plan made now freezes a partial set and could pass while more
+    // screenshots are still arriving. (The screenshots endpoint does not carry build status, so the build is read.)
+    if (full?.status === 'running') {
+      throw new InvalidInputError(`Build ${full.name || build.name || scope.buildId} is still running, so its screenshots are not all compared yet.`, 'Wait until smartui_get_build shows it finished, then review.');
+    }
+    // A scope that matches no screenshot at all is a mistake (often a typo), not an empty but passing review.
+    const scoped = scope.screenshotName !== undefined || scope.variant !== undefined;
+    if (scoped && !screenshots.some((s) => matchesScope(s, scope))) {
+      throw new NotFoundError(`No screenshot in build ${scope.buildId} matches ${describeScope(scope)}.`, 'Check the name and variant with smartui_list_screenshots.');
+    }
     const inScope = screenshots.filter((s) => NEEDS_REVIEW.has(s.status) && matchesScope(s, scope));
     // Each screenshot planned costs several requests, so a review takes a bounded number and names the rest.
     const planned = inScope.slice(0, this.maxScreenshots);
@@ -201,4 +224,20 @@ function matchesScope(screenshot: Screenshot, scope: ReviewScope): boolean {
   const name = scope.screenshotName?.toLowerCase();
   const variant = scope.variant?.toLowerCase();
   return (!name || screenshot.name.toLowerCase() === name) && (!variant || variantOf(screenshot).toLowerCase().includes(variant));
+}
+
+interface ScopeLike {
+  screenshotName?: string | null | undefined;
+  variant?: string | null | undefined;
+}
+
+function sameScope(a: ScopeLike, b: ScopeLike): boolean {
+  return (a.screenshotName ?? null) === (b.screenshotName ?? null) && (a.variant ?? null) === (b.variant ?? null);
+}
+
+function describeScope(scope: ScopeLike): string {
+  const parts: string[] = [];
+  if (scope.screenshotName) parts.push(`screenshot "${scope.screenshotName}"`);
+  if (scope.variant) parts.push(`variant "${scope.variant}"`);
+  return parts.length ? parts.join(' and ') : 'the whole build';
 }

@@ -132,13 +132,11 @@ describe('document region requests', () => {
 describe('SMARTUI_API_URL', () => {
   const load = (url: string) => loadConfig({ env: { SMARTUI_API_URL: url }, homedir: '/home/me' });
 
-  it('points the server at an internal environment', () => {
+  it('points the server at an internal environment, and refuses a host credentials should never be sent to', () => {
     expect(load('https://api-color-threshold-dev.lambdatestinternal.com/').apiBaseUrl).toBe('https://api-color-threshold-dev.lambdatestinternal.com');
-  });
-
-  it('refuses a host credentials should never be sent to', () => {
     expect(() => load('https://api.lambdatest.com.evil.example')).toThrow(ConfigError);
     expect(() => load('http://api.lambdatest.com')).toThrow(ConfigError);
     expect(() => load('not a url')).toThrow(ConfigError);
   });
+
 });

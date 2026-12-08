@@ -31,8 +31,11 @@ function setup(options: Parameters<typeof testContext>[0] = {}) {
 const seenAreas = (reviewDir: string) => JSON.parse(fs.readFileSync(`${reviewDir}/p/b.json`, 'utf8')).evidence['ss-1'];
 
 describe('smartui_get_dom_changes', () => {
-  it('explains an area from the page structure and leaves the other unexplained', async () => {
-    const { registry } = setup();
+  it('explains an area from the page structure, leaves the other unexplained, and counts only the explained one as seen', async () => {
+    const ctx = setup();
+    const { registry } = ctx;
+    ctx.api.builds.set('b', build({ id: 'b' }));
+    await registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
     const result = await registry.call('smartui_get_dom_changes', REF);
     expect(data(result).areas[0].dom.changes).toEqual([
       {
@@ -43,31 +46,21 @@ describe('smartui_get_dom_changes', () => {
     expect(data(result).areas[1].dom.changes).toEqual([]);
     expect(text(result)).toContain('explain 1 of 2 area(s)');
     expect(result.content.some((c) => c.type === 'image')).toBe(false);
+    expect(seenAreas(ctx.reviewDir)).toEqual(['a1']);
   });
 
-  it('says when no page structure was captured', async () => {
-    const ctx = setup();
-    ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
-    const result = await ctx.registry.call('smartui_get_dom_changes', REF);
-    expect(data(result).dom_available).toEqual({ baseline: true, current: false });
-    expect(text(result)).toContain('no page structure was captured for the current screenshot; crops of 2 area(s) instead.');
-  });
-
-  it('falls back to crops of every area when there is no page structure, and counts them as seen', async () => {
+  it('falls back to wider crops of every area when no page structure was captured, and counts them as seen', async () => {
     const ctx = setup();
     ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
     ctx.api.builds.set('b', build({ id: 'b' }));
     await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
     const result = await ctx.registry.call('smartui_get_dom_changes', REF);
+    expect(data(result).dom_available).toEqual({ baseline: true, current: false });
+    expect(text(result)).toContain('no page structure was captured for the current screenshot; crops of 2 area(s) instead.');
     expect(data(result).areas.map((a: { crops: unknown[] | null }) => a.crops?.length)).toEqual([3, 3]);
     expect(result.content.filter((c) => c.type === 'image')).toHaveLength(6);
     expect(seenAreas(ctx.reviewDir)).toEqual(['a1', 'a2']);
-  });
-
-  it('crops with more room around the change when there is no page structure', async () => {
-    const ctx = setup();
-    ctx.api.artefacts.delete(`${BUILD_PREFIX}/elementsData/pricing.json`);
-    await ctx.registry.call('smartui_get_dom_changes', REF);
+    // More room around the change than an explained area gets.
     expect(ctx.cropper.regions[0]).toEqual({ x: 36, y: 36, width: 248, height: 158 });
   });
 
@@ -81,13 +74,6 @@ describe('smartui_get_dom_changes', () => {
     expect(fs.existsSync(`${ctx.cropDir}/ss-1`)).toBe(false);
   });
 
-  it('counts only the areas the page changes explain as seen', async () => {
-    const ctx = setup();
-    ctx.api.builds.set('b', build({ id: 'b' }));
-    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: 'b' });
-    await ctx.registry.call('smartui_get_dom_changes', REF);
-    expect(seenAreas(ctx.reviewDir)).toEqual(['a1']);
-  });
 });
 
 describe('strict builds', () => {

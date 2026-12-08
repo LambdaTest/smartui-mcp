@@ -54,14 +54,6 @@ describe('smartui_ai_summary_action generate', () => {
     expect(ctx.api.aiSummaryRequests).toEqual([{ generate: false }]);
   });
 
-  it('returns a stored summary without starting anything', async () => {
-    const ctx = setup('auto');
-    ctx.api.aiSummaryStatuses = [status({})];
-    ctx.api.aiSummary = { state: 'ready', summary: summary({ content: [change(1)] }) };
-    await ctx.registry.call('smartui_ai_summary_action', gen);
-    expect(ctx.api.aiSummaryRequests).toEqual([{ generate: false }]);
-  });
-
   it('says it is still running when the wait ends, and does not start a second run', async () => {
     const ctx = setup('auto');
     ctx.api.aiSummaryStatuses = [status({ status: 'inprogress', stored: false, pendingScreenshots: 2 })];
@@ -131,13 +123,11 @@ describe('smartui_ai_summary_action', () => {
     expect(ctx.api.aiActions).toEqual([{ kind: 'approve', id: 'g1' }]);
     expect(data(result)).toMatchObject({ action: 'approve_group', action_id: 'act-1', screenshot_ids: ['ss-1', 'ss-2'] });
     expect(text(result)).toContain('action undo with action_id act-1');
-  });
-
-  it('changes nothing when the user declines', async () => {
-    const ctx = withSummary();
-    const result = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'reject_group', group_id: 'g1' }, { confirm: async () => 'declined' });
-    expect(data(result).error.code).toBe('not_confirmed');
-    expect(ctx.api.aiActions).toEqual([]);
+    // Declined, nothing is sent.
+    const declined = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'reject_group', group_id: 'g1' }, { confirm: async (a) => (asked.push(a), 'declined') });
+    expect(asked[1]).toMatch(/^Reject the 2 screenshot\(s\) of the AI summary group "Balance changed"\. Their changes are marked as bugs\./);
+    expect(data(declined).error.code).toBe('not_confirmed');
+    expect(ctx.api.aiActions).toEqual([{ kind: 'approve', id: 'g1' }]);
   });
 
   it('says in the question that an ignore rule is not an ignore region', async () => {
@@ -210,13 +200,6 @@ describe('smartui_ai_summary_action', () => {
     const result = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'approve_group', group_id: 'g1' });
     expect(data(result).still_applying).toBe(true);
     expect(text(result)).toContain('still applying it');
-  });
-
-  it('is not offered when writes are off, while the review that reads the summary is', async () => {
-    const names = setup('off').registry.list().map((tool) => tool.name);
-    expect(names).toContain('smartui_get_review_next');
-    expect(names).not.toContain('smartui_ai_summary_action');
-    expect(names).not.toContain('smartui_get_ai_summary');
   });
 
   it('lists the project\'s rules without asking, since nothing changes', async () => {

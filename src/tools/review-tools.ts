@@ -120,10 +120,15 @@ export const finishReview = defineTool({
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
   async run(input, context) {
     const { file, summary } = await context.review.finish(input.project_id, input.build_id);
+    const scopeLabel = [file.scope.screenshotName ? `screenshot "${file.scope.screenshotName}"` : '', file.scope.variant ? `variant "${file.scope.variant}"` : '']
+      .filter(Boolean)
+      .join(' and ');
+    const scopeNote = scopeLabel ? ` Scope: ${scopeLabel}.` : '';
     return {
-      summary: `Review of ${file.buildName || input.build_id}: ${summary.outcome}. ${summary.reviewed} of ${summary.total} change group(s) judged; propose approving ${summary.approve.length}, rejecting ${summary.reject.length} and adding ${summary.regions.length} region(s).`,
+      summary: `Review of ${file.buildName || input.build_id}:${scopeNote} ${summary.outcome}. ${summary.reviewed} of ${summary.total} change group(s) judged; propose approving ${summary.approve.length}, rejecting ${summary.reject.length} and adding ${summary.regions.length} region(s).`,
       data: {
         outcome: summary.outcome,
+        scope: { screenshot_name: file.scope.screenshotName, variant: file.scope.variant },
         progress: progressCounts(file),
         grouped_by: file.groupedBy,
         changes: file.groups.map((g) => ({

@@ -72,8 +72,9 @@ export function errorResult(error: unknown): ToolResult {
   const appError = error instanceof AppError ? error : new AppError(ErrorCode.Internal, 'Unexpected error while running the tool.');
   const message = cleanString(appError.message);
   const hint = appError.hint ? cleanString(appError.hint) : undefined;
-  // A failed API call repeats what the server answered, which can include names from the account.
-  const quotesServer = appError instanceof ApiError;
+  // A failed API call, or a refusal that quotes the server's reason, repeats what the server answered, which can
+  // include names from the account.
+  const quotesServer = appError instanceof ApiError || appError.quotesServer;
   const payload = {
     ...(quotesServer ? { content_notice: CONTENT_NOTICE } : {}),
     error: {
