@@ -15,6 +15,7 @@ import { intersects, pad } from '../domain/geometry.js';
 import { explainMoves, explainResizes } from '../domain/move-causes.js';
 import type { Area, AreaSide, Box, Build, DiffBoxes, DiffSource, NetworkError, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
+import { cancelledIfAborted, detached, raceCancel } from '../mcp/cancellation.js';
 import type { ImageCropper } from '../imaging/cropper.js';
 import type { PixelDiffer } from '../imaging/pixel-diff.js';
 import { pairTextElements } from '../pdf/pair-text.js';
@@ -173,14 +174,17 @@ export class EvidenceService {
   }
 
   private mappingsOf(projectId: string, buildId: string, name: string): Promise<ScreenshotMapping[]> {
+    const aborted = cancelledIfAborted<ScreenshotMapping[]>();
+    if (aborted) return aborted;
     const key = `${buildId}|${name}`;
     let known = this.mappings.get(key);
     if (!known) {
-      known = this.deps.api.getScreenshotMappings(projectId, buildId, name);
+      // Shared between callers, so detach it from any one call's signal and race each caller against its own cancellation.
+      known = detached(() => this.deps.api.getScreenshotMappings(projectId, buildId, name));
       this.mappings.set(key, known);
       known.catch(() => this.mappings.delete(key));
     }
-    return known;
+    return raceCancel(known);
   }
 
   // Layout mode is set per screenshot when it is taken, so it is read from the screenshot, never from the build:
@@ -204,13 +208,15 @@ export class EvidenceService {
 
   // A build's strategy never changes, so the build is looked up once.
   private buildOf(projectId: string, buildId: string): Promise<Build | null> {
+    const aborted = cancelledIfAborted<Build | null>();
+    if (aborted) return aborted;
     let known = this.builds.get(buildId);
     if (!known) {
-      known = this.deps.api.getBuild(projectId, buildId);
+      known = detached(() => this.deps.api.getBuild(projectId, buildId));
       this.builds.set(buildId, known);
       known.catch(() => this.builds.delete(buildId));
     }
-    return known;
+    return raceCancel(known);
   }
 
   private async strategyOf(projectId: string, buildId: string): Promise<string | null> {
@@ -233,19 +239,21 @@ export class EvidenceService {
 
   // Both sides share pixel coordinates in a strict comparison, so the boxes stand for the current image alone.
   private strictDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
+    const aborted = cancelledIfAborted<DiffBoxes | null>();
+    if (aborted) return aborted;
     let known = this.strictBoxes.get(screenshot.id);
     if (!known) {
-      known = (async () => {
+      known = detached(async () => {
         const { baseline, current } = screenshot.artefacts;
         if (!baseline || !current) return null;
         const [a, b] = await Promise.all([this.deps.artefacts.get(baseline), this.deps.artefacts.get(current)]);
         if (!a || !b) return null;
         return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
-      })();
+      });
       this.strictBoxes.set(screenshot.id, known);
       known.catch(() => this.strictBoxes.delete(screenshot.id));
     }
-    return known;
+    return raceCancel(known);
   }
 
   // The current screenshot's page elements, in screenshot pixels; null when none were captured.

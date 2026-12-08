@@ -4,7 +4,7 @@ import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from 
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, BuildScreenshots, Project, ScreenshotNetworkErrors, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
-import { callSignal, detached, raceCancel } from '../mcp/cancellation.js';
+import { cancelledIfAborted, detached, raceCancel } from '../mcp/cancellation.js';
 import { aiDiffDto, buildErrorsDto, aiGroupActionDto, aiHiddenChangesDto, aiIgnoreRuleDto, aiIgnoreRulesDto, aiRuleDeletedDto, aiScreenshotChangesDto, aiSummaryDto, aiSummaryStatusDto, aiUndoDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
 import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
@@ -222,15 +222,18 @@ export class DesSmartUIApi implements SmartUIApi {
 
   // The project list is slow on a large account, and paging through it asks for the same list each time.
   listProjects(search?: string): Promise<Project[]> {
+    const aborted = cancelledIfAborted<Project[]>();
+    if (aborted) return aborted;
     const key = search ?? '';
     const known = this.projectLists.get(key);
-    if (known && this.now() - known.at < REUSE.PROJECT_LIST_MS) return known.value;
-    const value = this.http
-      .json('POST', API_PATH.PROJECTS, { body: search ? { Keyword: search } : {} })
-      .then((raw) => (parse(projectListDto, raw, API_PATH.PROJECTS).data ?? []).map(toProject));
+    if (known && this.now() - known.at < REUSE.PROJECT_LIST_MS) return raceCancel(known.value);
+    // Shared by every caller for this key, so run it detached from any one call's signal and race each caller against its own.
+    const value = detached(() =>
+      this.http.json('POST', API_PATH.PROJECTS, { body: search ? { Keyword: search } : {} }).then((raw) => (parse(projectListDto, raw, API_PATH.PROJECTS).data ?? []).map(toProject)),
+    );
     this.projectLists.set(key, { at: this.now(), value });
     value.catch(() => this.projectLists.delete(key));
-    return value;
+    return raceCancel(value);
   }
 
   // DES's latestBuild=true means most recently updated and drops the number and date; the list is newest-created first.
@@ -256,7 +259,8 @@ export class DesSmartUIApi implements SmartUIApi {
 
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options: { fresh?: boolean } = {}): Promise<BuildScreenshots> {
     // A call already cancelled before it reached here starts nothing of its own.
-    if (callSignal()?.aborted) return Promise.reject(new AppError(ErrorCode.Cancelled, 'The call was cancelled by the client.'));
+    const aborted = cancelledIfAborted<BuildScreenshots>();
+    if (aborted) return aborted;
     const key = `${projectId}|${buildId}|${screenshotName ?? ''}`;
     const known = this.lists.get(key);
     if (!options.fresh && known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return raceCancel(known.value);
@@ -510,9 +514,12 @@ export class DesSmartUIApi implements SmartUIApi {
 
   // One answer covers every screenshot of the build, so it is reused while a build is being read screenshot by screenshot.
   getBuildNetworkErrors(buildId: string): Promise<ScreenshotNetworkErrors[]> {
+    const aborted = cancelledIfAborted<ScreenshotNetworkErrors[]>();
+    if (aborted) return aborted;
     const known = this.buildErrors.get(buildId);
-    if (known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return known.value;
-    const value = this.http.json('GET', `${API_PATH.BUILD_ERRORS}/${encodeURIComponent(buildId)}/errors`).then((raw) =>
+    if (known && this.now() - known.at < REUSE.SCREENSHOT_LIST_MS) return raceCancel(known.value);
+    // Shared by every caller for this build, so run it detached and race each caller against its own cancellation.
+    const value = detached(() => this.http.json('GET', `${API_PATH.BUILD_ERRORS}/${encodeURIComponent(buildId)}/errors`).then((raw) =>
       (parse(buildErrorsDto, raw, API_PATH.BUILD_ERRORS).screenshots ?? []).map((shot) => ({
         screenshotName: shot.name ?? '',
         pageUrl: shot.url || null,
@@ -522,10 +529,10 @@ export class DesSmartUIApi implements SmartUIApi {
           ),
         ),
       })),
-    );
+    ));
     this.buildErrors.set(buildId, { at: this.now(), value });
     value.catch(() => this.buildErrors.delete(buildId));
-    return value;
+    return raceCancel(value);
   }
 
   async getAISummaryStatus(projectId: string, buildId: string): Promise<AISummaryStatus> {
