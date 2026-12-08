@@ -4,14 +4,14 @@ import { EVIDENCE, PDF_TEXT_TIMEOUT_MS } from '../constants/index.js';
 import { readDiffBoxes, readElements } from '../artefacts/readers.js';
 import type { ArtefactStore } from '../artefacts/artefact-store.js';
 import { safeSegment } from '../artefacts/file-names.js';
-import { toAreas } from '../domain/areas.js';
+import { boundingBox, toAreas } from '../domain/areas.js';
 import { buildLocation, diffBoxesKey, elementsKeyForImage, layoutDiffsKey, screenshotLocation, sourcePdfKey } from '../domain/artefact-path.js';
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
 import { DEFAULT_DOM_DIFF_OPTIONS, diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
 import type { PageElement } from '../domain/elements.js';
 import type { ScreenshotMapping } from '../domain/regions.js';
-import { pad } from '../domain/geometry.js';
+import { intersects, pad } from '../domain/geometry.js';
 import { explainMoves, explainResizes } from '../domain/move-causes.js';
 import type { Area, AreaSide, Box, Build, DiffBoxes, DiffSource, NetworkError, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
@@ -125,16 +125,27 @@ export class EvidenceService {
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
     const source = await this.diffSource(screenshot);
     const stored = source === 'layout' ? await this.layoutDiffBoxes(screenshot) : source === 'strict' ? await this.strictDiffBoxes(screenshot) : await this.diffBoxes(screenshot);
-    // Saved regions change the comparison but not boxes found before they were saved or by the pixel compare done
-    // here, so apply them to what we read: drop a box inside an ignore region, and when any select region is saved,
-    // keep only boxes inside one.
     const { ignore, select } = await this.savedRegions(screenshot);
-    const visible = (box: Box) => (select.length === 0 || select.some((region) => contains(region, box))) && !ignore.some((region) => contains(region, box));
-    const boxes = stored ? { current: stored.current.filter(visible), baseline: stored.baseline.filter(visible) } : null;
-    // Number the areas from the full set so an id (a1, a2, ...) does not shift when a region is later saved; then hide
-    // the ones a region removes. Numbering the filtered set would renumber the rest and break ids the review recorded.
-    const numbered = toAreas(stored?.current ?? [], stored?.baseline ?? []);
-    return { boxes, areas: numbered.filter((area) => visible(area.rect)), source };
+    // Clip a box to the saved regions: with any select region keep only the part inside one; drop a box fully inside an ignore region.
+    const clip = (box: Box): Box | null => {
+      let kept: Box = box;
+      if (select.length > 0) {
+        const region = select.find((r) => intersects(r, kept));
+        if (!region) return null;
+        kept = intersection(region, kept);
+      }
+      return ignore.some((r) => contains(r, kept)) ? null : kept;
+    };
+    const clipAll = (list: readonly Box[]): Box[] => list.map(clip).filter((b): b is Box => b !== null);
+    const boxes = stored ? { current: clipAll(stored.current), baseline: clipAll(stored.baseline) } : null;
+    // Number areas from the full set so an id stays put when a region is saved, then clip each area's boxes and drop only the empty ones.
+    const areas = toAreas(stored?.current ?? [], stored?.baseline ?? [])
+      .map((area) => {
+        const kept = clipAll(area.boxes);
+        return kept.length > 0 ? { ...area, boxes: kept, rect: boundingBox(kept) } : null;
+      })
+      .filter((a): a is Area => a !== null);
+    return { boxes, areas, source };
   }
 
   // Regions change the comparison, so what was read for a screenshot name is dropped when its regions are saved. The
@@ -273,7 +284,7 @@ export class EvidenceService {
     const explanations = { moves: explainMoves(pairs), resizes: explainResizes(pairs) };
     const layout = (await this.diffSource(screenshot)) === 'layout';
     const { ignore, select } = await this.savedRegions(screenshot);
-    const compared = (box: Box) => (select.length === 0 || select.some((region) => contains(region, box))) && !ignore.some((region) => contains(region, box));
+    const compared = (box: Box) => (select.length === 0 || select.some((region) => intersects(region, box))) && !ignore.some((region) => contains(region, box));
     const perArea = areas.map((area) => {
       const found = diffArea(pairs, area.rect, limits.maxChanges ? { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: limits.maxChanges } : undefined, explanations, area.side);
       const diff = { ...found, changes: found.changes.filter((c) => compared(c.box)) };
@@ -283,8 +294,12 @@ export class EvidenceService {
     const owner = ownerAreas(perArea.flatMap(({ area, diff }) => diff.changes.map((change) => ({ area, change }))));
     // An area with nothing in it now may be where an element was before it moved or changed; that change is reported
     // under the area the element is in, so this one points there instead of standing as an unexplained pixel change.
-    const pairOf = new Map<string, ElementPair>();
-    for (const p of pairs) pairOf.set((p.current ?? p.baseline)!.elementId, p);
+    // Keyed per side so a removed element (found by its baseline xpath) is not confused with the sibling that took that xpath on the current side.
+    const pairBySide: Record<AreaSide, Map<string, ElementPair>> = { current: new Map(), baseline: new Map() };
+    for (const p of pairs) {
+      if (p.current) pairBySide.current.set(p.current.elementId, p);
+      if (p.baseline) pairBySide.baseline.set(p.baseline.elementId, p);
+    }
     const vacatedBy = (area: Area): string[] => {
       const formerSide = area.side === 'current' ? 'baseline' : 'current';
       const former = diffArea(pairs, area.rect, { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: Number.MAX_SAFE_INTEGER }, explanations, formerSide).changes;
@@ -293,7 +308,7 @@ export class EvidenceService {
       // The content that left explains the pixels it used to cover and no others: something else that changed in
       // the same spot (an image, a chart) is still an unexplained change.
       const left = former
-        .map((c) => pairOf.get(c.elementId)?.[formerSide]?.box)
+        .map((c) => pairBySide[formerSide].get(c.elementId)?.[formerSide]?.box)
         .filter((box): box is Box => box !== undefined && box.width * box.height <= DEFAULT_DOM_DIFF_OPTIONS.wrapperRatio * area.rect.width * area.rect.height);
       const reach = screenshot.document ? VACATED_REACH_PX * DOCUMENT_SCALE : VACATED_REACH_PX;
       return covers(left, area.boxes.length > 0 ? area.boxes : [area.rect], reach) ? owners : [];
@@ -441,6 +456,13 @@ function covers(boxes: readonly Box[], changed: readonly Box[], reach: number): 
 
 function contains(outer: Box, inner: Box): boolean {
   return inner.x >= outer.x - 1 && inner.y >= outer.y - 1 && inner.x + inner.width <= outer.x + outer.width + 1 && inner.y + inner.height <= outer.y + outer.height + 1;
+}
+
+// The overlapping rectangle of two boxes; width/height are 0 when they do not overlap.
+function intersection(a: Box, b: Box): Box {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  return { x, y, width: Math.max(0, Math.min(a.x + a.width, b.x + b.width) - x), height: Math.max(0, Math.min(a.y + a.height, b.y + b.height) - y) };
 }
 
 // A change near two areas is reported once, in the area its element overlaps most.

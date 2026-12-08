@@ -116,26 +116,30 @@ export class HistoryService {
     baseline: PageElement[] | null,
     elementIds: readonly string[] | undefined,
   ): Promise<{ targets: Target[]; from: 'given' | 'changed_in_this_build'; unknown: string[] }> {
-    const find = (id: string): Target | null => {
-      const onCurrent = current?.find((e) => e.elementId === id);
-      if (onCurrent) return { element: onCurrent, side: 'current' };
-      const onBaseline = baseline?.find((e) => e.elementId === id);
-      return onBaseline ? { element: onBaseline, side: 'baseline' } : null;
+    // A removed element is looked up on the baseline side: on the current side its xpath now points at the sibling that took its place.
+    const find = (id: string, prefer: 'current' | 'baseline' = 'current'): Target | null => {
+      for (const side of prefer === 'baseline' ? (['baseline', 'current'] as const) : (['current', 'baseline'] as const)) {
+        const element = (side === 'current' ? current : baseline)?.find((e) => e.elementId === id);
+        if (element) return { element, side };
+      }
+      return null;
     };
     if (elementIds?.length) {
       const ids = [...new Set(elementIds)];
-      const targets = ids.map(find);
+      const targets = ids.map((id) => find(id));
       return { targets: targets.filter((t): t is Target => t !== null), from: 'given', unknown: ids.filter((_, i) => targets[i] === null) };
     }
     if (!current || !baseline) return { targets: [], from: 'changed_in_this_build', unknown: [] };
     // Without ids, the question is about what changed in this build: is each of those a one-off or a habit?
     const { areas } = await this.deps.evidence.areas(screenshot);
     const dom = await this.deps.evidence.domChanges(screenshot, areas);
-    const ids = new Set<string>();
+    const wanted = new Map<string, 'current' | 'baseline'>();
     for (const area of dom.byArea.values()) {
-      for (const change of area?.changes ?? []) if (OWN_CONTENT_KINDS.has(change.kind) && !change.knockOn) ids.add(change.elementId);
+      for (const change of area?.changes ?? []) {
+        if (OWN_CONTENT_KINDS.has(change.kind) && !change.knockOn && !wanted.has(change.elementId)) wanted.set(change.elementId, change.kind === 'missing' ? 'baseline' : 'current');
+      }
     }
-    const targets = [...ids].map(find).filter((t): t is Target => t !== null).slice(0, HISTORY.MAX_ELEMENTS);
+    const targets = [...wanted].map(([id, side]) => find(id, side)).filter((t): t is Target => t !== null).slice(0, HISTORY.MAX_ELEMENTS);
     return { targets, from: 'changed_in_this_build', unknown: [] };
   }
 

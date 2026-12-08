@@ -35,6 +35,8 @@ export class FakeSmartUIApi implements SmartUIApi {
   readonly updates: ScreenshotUpdate[] = [];
   // Applies each update to the stored screenshots, like DES does, unless set to false to simulate a write that did not land.
   applyUpdates = true;
+  // When true, approve-move stops at approved (the move to the baseline is still pending), to test that case.
+  movePending = false;
   aiDiffResults: AIDiffResult[] = [];
   readonly aiDiffRequests: AIDiffRequest[] = [];
   readonly createdProjects: CreateProjectRequest[] = [];
@@ -87,7 +89,7 @@ export class FakeSmartUIApi implements SmartUIApi {
   async updateScreenshots(update: ScreenshotUpdate): Promise<string> {
     this.updates.push(update);
     if (this.applyUpdates) {
-      const status = update.activity === 'reject' ? 'rejected' : 'approved';
+      const status = update.activity === 'reject' ? 'rejected' : update.activity === 'approve-move' ? (this.movePending ? 'approved' : 'moved') : 'approved';
       for (const shot of this.screenshots.screenshots) if (update.screenshotIds.includes(shot.id)) shot.status = status;
     }
     return 'ok';

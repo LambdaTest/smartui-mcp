@@ -124,6 +124,48 @@ describe('diff areas and regions (#7, #8)', () => {
   });
 });
 
+describe('round 2', () => {
+  it('#2 reports approve_and_move as not-moved when only the approval landed', async () => {
+    const ctx = testContext({ writes: 'auto' });
+    ctx.api.movePending = true;
+    ctx.api.builds.set(BID, build({ id: BID, baselineBuildId: 'base-b' }));
+    ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account', status: 'changes_found', artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } })] };
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { project_id: 'p', build_id: BID, decision: 'approve_and_move', screenshot_ids: ['ss-1'] });
+    expect(data(result).changed).toEqual([]);
+    expect(data(result).unchanged.map((s: { screenshot_id: string }) => s.screenshot_id)).toEqual(['ss-1']);
+    expect(data(result).incomplete).toContain('move to the baseline has not completed');
+  });
+
+  it('#9 refuses approve_group as a bulk change when no confirmation can be shown', async () => {
+    const ctx = testContext({ writes: 'confirm' });
+    ctx.api.builds.set(BID, build({ id: BID, name: 'release-42' }));
+    ctx.api.screenshots = { build: { id: BID, name: 'release-42' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account' })] };
+    ctx.api.aiSummaryStatuses = [{ status: 'generated', reason: null, stored: true, pendingScreenshots: 0, screenshots: 1, changes: 1, likelyBugs: 0, changesByCategory: {} }];
+    ctx.api.aiSummary = {
+      state: 'ready',
+      summary: {
+        text: 't', riskScore: 10, riskBand: 'low', classifiedScreenshots: 1, likelyBugScreenshots: 0, totalScreenshots: 1, hiddenChanges: 0, creditsUsed: 1,
+        categories: {
+          content: [{ groupId: 'ai-1', title: 'Balance', description: 'd', changeType: 'TEXT_CHANGED', elementType: 'text', likelyBug: false, bugSignals: [], action: '', actionId: '', ignoredChanges: [], likelyBugs: [], screenshotCount: 1, screenshots: [{ id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', boxes: [] }] }],
+        },
+      },
+    };
+    const result = await ctx.registry.call('smartui_ai_summary_action', { project_id: 'p', build_id: BID, action: 'approve_group', group_id: 'ai-1' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('cannot show the user a confirmation');
+    expect(ctx.api.updates).toEqual([]);
+  });
+
+  it('#3 keeps an area that merges a box inside the select region with one outside', async () => {
+    const ctx = testContext({ writes: 'auto' });
+    ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'pricing', artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } })] };
+    ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, { baselineDiffs: [], capturedDiffs: [{ x: 100, y: 100, width: 50, height: 20 }, { x: 160, y: 100, width: 40, height: 20 }] });
+    ctx.api.mappings = [mapping([region('select', { x: 90, y: 90, width: 80, height: 40 })])];
+    const result = await ctx.registry.call('smartui_get_diff_areas', { project_id: 'p', build_id: BID, screenshot_id: 'ss-1' });
+    expect(data(result).areas.map((a: { area_id: string }) => a.area_id)).toEqual(['a1']);
+  });
+});
+
 describe('#10 a refusal that quotes the server carries the data-not-instructions notice', () => {
   it('adds content_notice for a server-quoting AppError, not for a plain one', () => {
     const quoting = errorResult(new AppError(ErrorCode.InvalidInput, 'SmartUI did not apply the action: it already has one', { quotesServer: true }));
