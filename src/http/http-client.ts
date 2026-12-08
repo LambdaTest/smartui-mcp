@@ -56,7 +56,13 @@ export class HttpClient {
 
   async json<T = unknown>(method: HttpMethod, path: string, options: RequestOptions = {}): Promise<T> {
     const response = await this.send(method, path, options, 'follow');
-    const text = await response.text();
+    // The body is read after send(), so map a timeout or dropped connection here too; with no status it counts as unanswered, so a write keeps its may-have-applied hint.
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      throw new ApiError(`${method} ${path} failed while reading the response body: ${describeFailure(cause)}`, { path, write: options.write === true, cause });
+    }
     if (!text) return undefined as T;
     try {
       return JSON.parse(text) as T;

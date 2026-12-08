@@ -19,6 +19,13 @@ describe('HttpClient.json', () => {
     expect((init?.headers as Record<string, string>).authorization).toBe(AUTH);
   });
 
+  it('maps a failure while reading the body and keeps the write may-have-applied hint', async () => {
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, text: () => Promise.reject(new Error('connection reset')) }) as unknown as Response);
+    const error = await client(fetchImpl as unknown as typeof fetch).json('POST', '/create/project', { write: true }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: ErrorCode.Upstream, retryable: false });
+    expect((error as { hint?: string }).hint).toContain('may have been applied');
+  });
+
   it('maps 401 to an auth error with a hint and does not retry', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response('no', { status: 401 }));
     const error = await client(fetchImpl).json('GET', '/x').catch((e: unknown) => e);
