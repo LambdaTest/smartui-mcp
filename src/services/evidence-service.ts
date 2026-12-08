@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { EVIDENCE, PDF_TEXT_TIMEOUT_MS } from '../constants/index.js';
+import { EVIDENCE, PDF_TEXT_TIMEOUT_MS, REUSE } from '../constants/index.js';
 import { readDiffBoxes, readElements } from '../artefacts/readers.js';
 import type { ArtefactStore } from '../artefacts/artefact-store.js';
 import { safeSegment } from '../artefacts/file-names.js';
@@ -100,9 +100,9 @@ const CONTENT_KINDS = new Set(['text', 'style', 'state']);
 
 export class EvidenceService {
   private readonly budget: EvidenceBudget;
-  private readonly builds = new Map<string, Promise<Build | null>>();
-  private readonly strictBoxes = new Map<string, Promise<DiffBoxes | null>>();
-  private readonly mappings = new Map<string, Promise<ScreenshotMapping[]>>();
+  private readonly builds = new Map<string, { at: number; value: Promise<Build | null> }>();
+  private readonly strictBoxes = new Map<string, { at: number; value: Promise<DiffBoxes | null> }>();
+  private readonly mappings = new Map<string, { at: number; value: Promise<ScreenshotMapping[]> }>();
 
   constructor(private readonly deps: EvidenceServiceDeps) {
     this.budget = { textChars: EVIDENCE.TEXT_BUDGET_CHARS, images: EVIDENCE.IMAGE_BUDGET, ...deps.budget };
@@ -177,14 +177,13 @@ export class EvidenceService {
     const aborted = cancelledIfAborted<ScreenshotMapping[]>();
     if (aborted) return aborted;
     const key = `${buildId}|${name}`;
-    let known = this.mappings.get(key);
-    if (!known) {
-      // Shared between callers, so detach it from any one call's signal and race each caller against its own cancellation.
-      known = detached(() => this.deps.api.getScreenshotMappings(projectId, buildId, name));
-      this.mappings.set(key, known);
-      known.catch(() => this.mappings.delete(key));
-    }
-    return raceCancel(known);
+    const known = this.mappings.get(key);
+    if (known && Date.now() - known.at < REUSE.EVIDENCE_CACHE_MS) return raceCancel(known.value);
+    // Shared between callers, so detach it from any one call's signal and race each caller against its own cancellation.
+    const value = detached(() => this.deps.api.getScreenshotMappings(projectId, buildId, name));
+    this.mappings.set(key, { at: Date.now(), value });
+    value.catch(() => this.mappings.delete(key));
+    return raceCancel(value);
   }
 
   // Layout mode is set per screenshot when it is taken, so it is read from the screenshot, never from the build:
@@ -210,13 +209,12 @@ export class EvidenceService {
   private buildOf(projectId: string, buildId: string): Promise<Build | null> {
     const aborted = cancelledIfAborted<Build | null>();
     if (aborted) return aborted;
-    let known = this.builds.get(buildId);
-    if (!known) {
-      known = detached(() => this.deps.api.getBuild(projectId, buildId));
-      this.builds.set(buildId, known);
-      known.catch(() => this.builds.delete(buildId));
-    }
-    return raceCancel(known);
+    const known = this.builds.get(buildId);
+    if (known && Date.now() - known.at < REUSE.EVIDENCE_CACHE_MS) return raceCancel(known.value);
+    const value = detached(() => this.deps.api.getBuild(projectId, buildId));
+    this.builds.set(buildId, { at: Date.now(), value });
+    value.catch(() => this.builds.delete(buildId));
+    return raceCancel(value);
   }
 
   private async strategyOf(projectId: string, buildId: string): Promise<string | null> {
@@ -241,19 +239,18 @@ export class EvidenceService {
   private strictDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
     const aborted = cancelledIfAborted<DiffBoxes | null>();
     if (aborted) return aborted;
-    let known = this.strictBoxes.get(screenshot.id);
-    if (!known) {
-      known = detached(async () => {
-        const { baseline, current } = screenshot.artefacts;
-        if (!baseline || !current) return null;
-        const [a, b] = await Promise.all([this.deps.artefacts.get(baseline), this.deps.artefacts.get(current)]);
-        if (!a || !b) return null;
-        return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
-      });
-      this.strictBoxes.set(screenshot.id, known);
-      known.catch(() => this.strictBoxes.delete(screenshot.id));
-    }
-    return raceCancel(known);
+    const known = this.strictBoxes.get(screenshot.id);
+    if (known && Date.now() - known.at < REUSE.EVIDENCE_CACHE_MS) return raceCancel(known.value);
+    const value = detached(async () => {
+      const { baseline, current } = screenshot.artefacts;
+      if (!baseline || !current) return null;
+      const [a, b] = await Promise.all([this.deps.artefacts.get(baseline), this.deps.artefacts.get(current)]);
+      if (!a || !b) return null;
+      return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
+    });
+    this.strictBoxes.set(screenshot.id, { at: Date.now(), value });
+    value.catch(() => this.strictBoxes.delete(screenshot.id));
+    return raceCancel(value);
   }
 
   // The current screenshot's page elements, in screenshot pixels; null when none were captured.
