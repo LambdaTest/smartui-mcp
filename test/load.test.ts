@@ -160,6 +160,19 @@ describe('a call the client cancelled', () => {
     expect(c.to(LIST)).toBe(1);
   });
 
+  it('the same holds for other shared fetches, such as listProjects', async () => {
+    const projects: Reply = (url) =>
+      url.pathname === PROJECTS ? json({ data: [{ projectId: 'p1', name: 'Shop', platform: 'web', projectType: 'web', projectCategory: 'web', total: 0 }], total: 1 }) : undefined;
+    const c = client(projects);
+    const cancel = new AbortController();
+    const cancelled = duringCall(cancel.signal, () => c.api.listProjects());
+    const other = c.api.listProjects();
+    cancel.abort();
+    await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' });
+    expect(await other).toHaveLength(1);
+    expect(c.to(PROJECTS)).toBe(1);
+  });
+
   it('stops waiting for a comparison part-way', async () => {
     const BUILD_ID = '6472f03f-0275-4376-abec-2f163e8e23d1';
     const ctx = testContext();

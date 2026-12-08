@@ -17,6 +17,11 @@ export function stopIfCancelled(): void {
   if (current.getStore()?.aborted) throw new AppError(ErrorCode.Cancelled, 'The call was cancelled by the client.');
 }
 
+// A rejected promise when this caller's call is already cancelled, else null: a shared/deduped fetch checks this before starting.
+export function cancelledIfAborted<T>(): Promise<T> | null {
+  return current.getStore()?.aborted ? Promise.reject(new AppError(ErrorCode.Cancelled, 'The call was cancelled by the client.')) : null;
+}
+
 // Run work with no call signal in scope. Used for a fetch shared between several calls (a deduped cache): it must
 // not be tied to one caller's cancellation, or cancelling that caller would abort the others' fetch too.
 export function detached<T>(work: () => T): T {

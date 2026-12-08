@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { CACHE } from '../constants/index.js';
 import { silentLogger, type Logger } from '../logging/logger.js';
+import { cancelledIfAborted, detached, raceCancel } from '../mcp/cancellation.js';
 
 export interface ArtefactStore {
   get(key: string): Promise<Buffer | null>;
@@ -47,11 +48,14 @@ export class CachedArtefactStore implements ArtefactStore {
   }
 
   get(key: string): Promise<Buffer | null> {
+    const aborted = cancelledIfAborted<Buffer | null>();
+    if (aborted) return aborted;
     const pending = this.inFlight.get(key);
-    if (pending) return pending;
-    const request = this.load(key).finally(() => this.inFlight.delete(key));
+    if (pending) return raceCancel(pending);
+    // One download is shared between concurrent callers, so detach it from any one call's signal and race each caller against its own.
+    const request = detached(() => this.load(key)).finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, request);
-    return request;
+    return raceCancel(request);
   }
 
   async invalidate(key: string): Promise<void> {
