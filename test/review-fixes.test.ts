@@ -4,7 +4,7 @@ import { z } from 'zod/v4';
 import type { Region, ScreenshotMapping } from '../src/domain/regions.js';
 import type { Box } from '../src/domain/types.js';
 import { ApiError, AppError, ErrorCode } from '../src/errors.js';
-import { errorResult } from '../src/mcp/results.js';
+import { errorResult, successResult } from '../src/mcp/results.js';
 import { parse } from '../src/smartui/parse.js';
 import { data, testContext, text } from './helpers/context.js';
 import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
@@ -154,6 +154,16 @@ describe('round 2', () => {
     expect(result.isError).toBe(true);
     expect(text(result)).toContain('cannot show the user a confirmation');
     expect(ctx.api.updates).toEqual([]);
+  });
+
+  it('keeps element ids whole and drops whole items when a result is too big', () => {
+    const longId = `/html/body/${'div[1]/'.repeat(30)}span`;
+    const areas = Array.from({ length: 3000 }, () => ({ element_id: longId, text: 'x'.repeat(300) }));
+    const out = successResult({ summary: 's', data: { areas } }).structuredContent as { areas: { element_id: string }[]; content_cut?: string };
+    expect(out.areas.length).toBeLessThan(3000);
+    expect(out.areas[0]!.element_id).toBe(longId);
+    expect(out.content_cut).toContain('dropped');
+    expect(JSON.stringify(out).length).toBeLessThanOrEqual(100_000);
   });
 
   it('#3 keeps an area that merges a box inside the select region with one outside', async () => {

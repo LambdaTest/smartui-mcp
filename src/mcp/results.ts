@@ -28,24 +28,57 @@ export function cleanString(value: string, limit: number = STRING_LIMITS[0]): st
   return visible.length > limit ? `${visible.slice(0, limit)}… (${visible.length - limit} more characters cut)` : visible;
 }
 
-function clean<T>(value: T, limit: number): T {
-  if (typeof value === 'string') return cleanString(value, limit) as T;
-  if (Array.isArray(value)) return value.map((item) => clean(item, limit)) as T;
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, clean(v, limit)])) as T;
+// Identifiers and paths (element ids, xpaths, urls, the snippet to paste) are kept whole: a cut id or selector is useless to the tool the agent passes it back to.
+function isIdOrPath(key: string): boolean {
+  return /(^|_)(id|ids|url|urls|xpath|path|key)$/i.test(key) || /[a-z]Id$/.test(key) || key === 'snippet';
+}
+
+function clean<T>(value: T, limit: number, exempt = false): T {
+  if (typeof value === 'string') return cleanString(value, exempt ? Number.MAX_SAFE_INTEGER : limit) as T;
+  if (Array.isArray(value)) return value.map((item) => clean(item, limit, exempt)) as T;
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, clean(v, limit, isIdOrPath(key))])) as T;
   return value;
 }
 
-// One long value is cut on its own; many long values together are cut harder, so the result as a whole has a bound.
+// One long value is cut on its own; many together are cut harder; if it is still too big with the shortest strings, whole list items are dropped rather than ids or paths cut.
 function bounded(data: Record<string, unknown>): Record<string, unknown> {
   for (const limit of STRING_LIMITS) {
     const cleaned = clean(data, limit);
-    const fits = JSON.stringify(cleaned).length <= MAX_RESULT_CHARS;
-    if (fits && limit === STRING_LIMITS[0]) return cleaned;
-    if (fits || limit === STRING_LIMITS[STRING_LIMITS.length - 1]) {
-      return { ...cleaned, content_cut: `Text values were shortened to ${limit} characters to keep this result within its size limit.` };
+    if (JSON.stringify(cleaned).length <= MAX_RESULT_CHARS) {
+      return limit === STRING_LIMITS[0] ? cleaned : { ...cleaned, content_cut: `Text values were shortened to ${limit} characters to keep this result within its size limit.` };
     }
   }
-  return data;
+  const smallest = STRING_LIMITS[STRING_LIMITS.length - 1]!;
+  const { data: trimmed, dropped } = dropItems(clean(data, smallest));
+  const note = dropped > 0 ? ` and ${dropped} list item(s) were dropped` : '';
+  return { ...trimmed, content_cut: `Text values were shortened to ${smallest} characters${note} to keep this result within its size limit.` };
+}
+
+// Removes the last item of the largest array, repeatedly, until the result fits — never touching ids or paths.
+function dropItems(data: Record<string, unknown>): { data: Record<string, unknown>; dropped: number } {
+  const copy = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
+  let dropped = 0;
+  while (JSON.stringify(copy).length > MAX_RESULT_CHARS) {
+    const largest = largestArray(copy);
+    if (!largest || largest.length === 0) break;
+    largest.pop();
+    dropped += 1;
+  }
+  return { data: copy, dropped };
+}
+
+function largestArray(root: unknown): unknown[] | null {
+  let best: unknown[] | null = null;
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      if (!best || value.length > best.length) best = value;
+      value.forEach(visit);
+    } else if (value && typeof value === 'object') {
+      Object.values(value).forEach(visit);
+    }
+  };
+  visit(root);
+  return best;
 }
 
 // Some clients read only the text block, so the JSON is repeated there after the summary.

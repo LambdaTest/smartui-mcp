@@ -58,6 +58,8 @@ export const CACHE = {
 export const REUSE = {
   SCREENSHOT_LIST_MS: 30_000,
   PROJECT_LIST_MS: 60_000,
+  // Regions, build and diff-box caches expire after this so a change made in the dashboard is picked up on the next read.
+  EVIDENCE_CACHE_MS: 60_000,
 } as const;
 
 export const LOCAL_FILES = {
