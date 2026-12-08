@@ -130,7 +130,9 @@ function snapshotSnippet(name: string, options: Record<string, Record<string, st
 }
 
 function addIfSized(proposals: RegionProposal[], skipped: SkippedProposal[], context: ProposalContext, proposal: RegionProposal): void {
-  const size = areaOf(proposal.rect);
+  // Clamp to the image so a proposal never extends past it, which smartui_edit_region refuses.
+  const rect = clampToImage(proposal.rect, context.image);
+  const size = areaOf(rect);
   const reason =
     size > MAX_REGION_FRACTION * context.image.width * context.image.height
       ? 'covers more than half of the screenshot'
@@ -138,7 +140,13 @@ function addIfSized(proposals: RegionProposal[], skipped: SkippedProposal[], con
         ? `smaller than ${MIN_REGION_AREA_PX} square pixels`
         : null;
   if (reason) skipped.push({ areaId: proposal.areaId, elementId: proposal.element?.elementId ?? null, reason });
-  else proposals.push(proposal);
+  else proposals.push({ ...proposal, rect });
+}
+
+function clampToImage(box: Box, image: { width: number; height: number }): Box {
+  const x = Math.max(0, Math.min(box.x, image.width));
+  const y = Math.max(0, Math.min(box.y, image.height));
+  return { x, y, width: Math.max(0, Math.min(box.x + box.width, image.width) - x), height: Math.max(0, Math.min(box.y + box.height, image.height) - y) };
 }
 
 function roundBox(box: Box): Box {
@@ -148,5 +156,9 @@ function roundBox(box: Box): Box {
 }
 
 function cssEscape(name: string): string {
-  return name.replace(/([^A-Za-z0-9_-])/g, '\\$1');
+  const escaped = name.replace(/([^A-Za-z0-9_-])/g, '\\$1');
+  // A CSS identifier may not start with a digit (or a hyphen then a digit), so that leading digit is escaped as a code point.
+  if (/^\d/.test(escaped)) return `\\3${escaped[0]} ${escaped.slice(1)}`;
+  if (/^-\d/.test(escaped)) return `-\\3${escaped[1]} ${escaped.slice(2)}`;
+  return escaped;
 }

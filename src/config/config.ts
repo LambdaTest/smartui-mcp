@@ -23,8 +23,9 @@ export interface Config {
 }
 
 const envSchema = z.object({
-  [ENV_VAR.USERNAME]: z.string().trim().min(1).optional(),
-  [ENV_VAR.ACCESS_KEY]: z.string().trim().min(1).optional(),
+  // An empty or whitespace value is treated as unset, so the documented setup error is shown on the first tool call rather than a schema error at startup.
+  [ENV_VAR.USERNAME]: z.string().trim().min(1).optional().catch(undefined),
+  [ENV_VAR.ACCESS_KEY]: z.string().trim().min(1).optional().catch(undefined),
   [ENV_VAR.ENVIRONMENT]: z.enum(ENVIRONMENTS).default('prod'),
   [ENV_VAR.HOME]: z.string().trim().min(1).optional(),
   [ENV_VAR.LOG_LEVEL]: z.enum(LOG_LEVELS).default('info'),
