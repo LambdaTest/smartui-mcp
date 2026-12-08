@@ -1,6 +1,6 @@
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
-import type { Build, BuildCliErrors, BuildScreenshots, Project, Screenshot, ScreenshotNetworkErrors } from '../../src/domain/types.js';
+import type { Build, BuildIssues, BuildScreenshots, Project, Screenshot, ScreenshotNetworkErrors } from '../../src/domain/types.js';
 import type {
   AIDiffRequest,
   AIDiffResult,
@@ -125,12 +125,12 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.networkErrors;
   }
 
-  cliErrors: BuildCliErrors = { total: 0, errorCount: 0, warningCount: 0, issues: [] };
-  cliErrorReads = 0;
+  buildIssues: BuildIssues = { total: 0, errorCount: 0, warningCount: 0, issues: [] };
+  buildIssueReads = 0;
 
-  async getBuildCliErrors(): Promise<BuildCliErrors> {
-    this.cliErrorReads += 1;
-    return this.cliErrors;
+  async getBuildIssues(_buildId: string, limit: number): Promise<BuildIssues> {
+    this.buildIssueReads += 1;
+    return { ...this.buildIssues, issues: this.buildIssues.issues.slice(0, limit) };
   }
 
   aiHidden: AIHiddenByRule[] = [];

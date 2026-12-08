@@ -48,8 +48,8 @@ export const buildErrorsDto = z.object({
     .nullish(),
 });
 
-// GET /build/{id}/errors?source=cli&view=grouped: CLI run errors grouped by stage, reason and message.
-export const cliErrorIssuesDto = z.object({
+// GET /build/{id}/errors?source=all&view=grouped: every error and warning recorded for the run, grouped by type, reason, status code and message.
+export const buildIssuesDto = z.object({
   data: z
     .object({
       total: num,
@@ -63,6 +63,8 @@ export const cliErrorIssuesDto = z.object({
             reason: str,
             statusCode: str,
             message: str,
+            trace: str,
+            firstSeenAt: str,
             screenshotCount: num,
             occurrences: num,
             screenshots: z.array(z.object({ screenshotName: str, screenshotId: str })).nullish(),

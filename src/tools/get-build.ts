@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
-import { InvalidInputError } from '../errors.js';
+import { normalizeText } from '../domain/elements.js';
+import { AppError, ErrorCode, InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { requireFound } from '../smartui/smartui-api.js';
 import { buildId, projectId } from './inputs.js';
@@ -7,8 +8,8 @@ import { countByStatus, presentBuild, presentNetworkErrors } from './present.js'
 
 const RECENT_BUILDS_MAX = 20;
 const MAX_ERROR_PAGES = 20;
-const MAX_CLI_ISSUES = 20;
-const MAX_CLI_ISSUE_SCREENSHOTS = 10;
+const MAX_BUILD_ISSUES = 20;
+const MAX_ISSUE_SCREENSHOTS = 10;
 
 export const getBuild = defineTool({
   name: 'smartui_get_build',
@@ -17,8 +18,10 @@ export const getBuild = defineTool({
     'Get one build of a SmartUI project with how many screenshots are in each status. Leave out build_id to get the ' +
     'latest build of the project. Set last to list the most recent builds instead, newest first, without the ' +
     'per-status counts. When resources (stylesheets, images, fonts) failed to load while the pages were captured, ' +
-    'it lists them per screenshot as network_errors. Errors from the SmartUI CLI run itself (upload, discovery, ' +
-    'comparison) are grouped under cli_errors. Read-only.',
+    'it lists them per screenshot as network_errors. Errors and warnings recorded for the run itself, whether the ' +
+    'SmartUI CLI reported them or SmartUI hit them while rendering or processing a snapshot, are grouped under ' +
+    'build_issues: one entry per issue with its type (where it came from), reason, how often it occurred and the ' +
+    'screenshots it affected. build_issues_unavailable means they could not be read, not that there were none. Read-only.',
   input: z.object({
     project_id: projectId,
     build_id: buildId.optional().describe('Build id; leave out for the latest build'),
@@ -37,15 +40,24 @@ export const getBuild = defineTool({
     const { screenshots } = await api.getBuildScreenshots(input.project_id, build.id, undefined, { fresh: true });
     const counts = countByStatus(screenshots);
     const needsReview = counts.changes_found + counts.under_review + counts.new;
-    // Asked for only when the build recorded any, so a clean build costs no extra request.
-    const failed = build.networkErrors > 0 ? await api.getBuildNetworkErrors(build.id).catch(() => []) : [];
+    // Network errors are asked for only when the build recorded any; a build carries no such count for its issues, so those are always asked for.
+    const [failed, issues] = await Promise.all([
+      build.networkErrors > 0 ? api.getBuildNetworkErrors(build.id).catch(() => []) : [],
+      api.getBuildIssues(build.id, MAX_BUILD_ISSUES).catch((error: unknown) => {
+        if (error instanceof AppError && error.code === ErrorCode.Cancelled) throw error;
+        return null;
+      }),
+    ]);
     const pages = failed.filter((entry) => entry.errors.length > 0);
     const errors = pages.reduce((sum, entry) => sum + entry.errors.length, 0);
-    const cli = await api.getBuildCliErrors(build.id).catch(() => null);
-    const cliIssues = cli?.issues ?? [];
-    const cliNote = cli && cli.total > 0 ? ` ${cli.errorCount} CLI error(s) and ${cli.warningCount} warning(s) in ${cliIssues.length} issue(s).` : '';
+    const shownIssues = (issues?.issues ?? []).slice(0, MAX_BUILD_ISSUES);
+    const issuesNote = !issues
+      ? ' The issues of this build could not be read.'
+      : issues.total > 0
+        ? ` The run recorded ${issues.total} issue(s): ${issues.errorCount} error(s), ${issues.warningCount} warning(s).`
+        : '';
     return {
-      summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}${cliNote}`,
+      summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}${issuesNote}`,
       data: {
         build: presentBuild(build),
         screenshot_count: screenshots.length,
@@ -56,23 +68,26 @@ export const getBuild = defineTool({
               ...(pages.length > MAX_ERROR_PAGES ? { more_pages_with_network_errors: pages.length - MAX_ERROR_PAGES } : {}),
             }
           : {}),
-        ...(cli && cli.total > 0
+        ...(!issues ? { build_issues_unavailable: true } : {}),
+        ...(issues && issues.total > 0
           ? {
-              cli_errors: {
-                total: cli.total,
-                errors: cli.errorCount,
-                warnings: cli.warningCount,
-                issues: cliIssues.slice(0, MAX_CLI_ISSUES).map((issue) => ({
-                  stage: issue.stage,
+              build_issues: {
+                issue_count: issues.total,
+                error_issues: issues.errorCount,
+                warning_issues: issues.warningCount,
+                issues: shownIssues.map((issue) => ({
+                  type: issue.type,
                   severity: issue.severity,
                   reason: issue.reason,
                   ...(issue.statusCode ? { status_code: issue.statusCode } : {}),
-                  message: issue.message,
+                  message: normalizeText(issue.message),
+                  ...(issue.trace ? { trace: normalizeText(issue.trace) } : {}),
+                  ...(issue.firstSeenAt ? { first_seen_at: issue.firstSeenAt } : {}),
                   occurrences: issue.occurrences,
                   screenshot_count: issue.screenshotCount,
-                  screenshots: issue.screenshots.slice(0, MAX_CLI_ISSUE_SCREENSHOTS).map((shot) => ({ name: shot.name, screenshot_id: shot.id })),
+                  screenshots: issue.screenshots.slice(0, MAX_ISSUE_SCREENSHOTS).map((shot) => ({ name: shot.name, screenshot_id: shot.id })),
                 })),
-                ...(cliIssues.length > MAX_CLI_ISSUES ? { more_cli_issues: cliIssues.length - MAX_CLI_ISSUES } : {}),
+                ...(issues.total > shownIssues.length ? { more_build_issues: issues.total - shownIssues.length } : {}),
               },
             }
           : {}),
