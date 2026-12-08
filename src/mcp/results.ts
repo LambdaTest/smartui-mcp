@@ -18,6 +18,8 @@ export const CONTENT_NOTICE =
 // Longest text value kept, tried in turn until the whole result fits.
 const STRING_LIMITS = [2_000, 500, 200, 80] as const;
 const MAX_RESULT_CHARS = 100_000;
+// The content_cut note is added after a result has been cut to size, so room is kept for it.
+const CUT_NOTE_ROOM = 200;
 
 // Characters a person cannot see and a model reads: controls, format characters (zero-width, direction marks, tag
 // characters), variation selectors, which can carry hidden bytes after an emoji, and blank filler letters.
@@ -44,8 +46,9 @@ function clean<T>(value: T, limit: number, exempt = false): T {
 function bounded(data: Record<string, unknown>): Record<string, unknown> {
   for (const limit of STRING_LIMITS) {
     const cleaned = clean(data, limit);
-    if (JSON.stringify(cleaned).length <= MAX_RESULT_CHARS) {
-      return limit === STRING_LIMITS[0] ? cleaned : { ...cleaned, content_cut: `Text values were shortened to ${limit} characters to keep this result within its size limit.` };
+    const uncut = limit === STRING_LIMITS[0];
+    if (JSON.stringify(cleaned).length <= MAX_RESULT_CHARS - (uncut ? 0 : CUT_NOTE_ROOM)) {
+      return uncut ? cleaned : { ...cleaned, content_cut: `Text values were shortened to ${limit} characters to keep this result within its size limit.` };
     }
   }
   const smallest = STRING_LIMITS[STRING_LIMITS.length - 1]!;
@@ -54,15 +57,23 @@ function bounded(data: Record<string, unknown>): Record<string, unknown> {
   return { ...trimmed, content_cut: `Text values were shortened to ${smallest} characters${note} to keep this result within its size limit.` };
 }
 
-// Removes the last item of the largest array, repeatedly, until the result fits — never touching ids or paths.
+// Removes items from the end of the largest array until the result fits, never touching ids or paths.
+// The size is kept by subtraction: serialising the whole result again for every dropped item took seconds on a large one.
 function dropItems(data: Record<string, unknown>): { data: Record<string, unknown>; dropped: number } {
   const copy = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
+  const budget = MAX_RESULT_CHARS - CUT_NOTE_ROOM;
+  let size = JSON.stringify(copy).length;
   let dropped = 0;
-  while (JSON.stringify(copy).length > MAX_RESULT_CHARS) {
+  while (size > budget) {
     const largest = largestArray(copy);
     if (!largest || largest.length === 0) break;
-    largest.pop();
-    dropped += 1;
+    // Another array may be the largest once this one has lost half its items, so it is looked for again then.
+    const stopAt = Math.floor(largest.length / 2);
+    while (size > budget && largest.length > stopAt) {
+      const item = largest.pop();
+      size -= JSON.stringify(item).length + (largest.length > 0 ? 1 : 0);
+      dropped += 1;
+    }
   }
   return { data: copy, dropped };
 }

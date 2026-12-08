@@ -48,6 +48,33 @@ export const buildErrorsDto = z.object({
     .nullish(),
 });
 
+// GET /build/{id}/errors?source=all&view=grouped: every error and warning recorded for the run, grouped by type, reason, status code and message.
+export const buildIssuesDto = z.object({
+  data: z
+    .object({
+      total: num,
+      errorCount: num,
+      warningCount: num,
+      issues: z
+        .array(
+          z.object({
+            stage: str,
+            severity: str,
+            reason: str,
+            statusCode: str,
+            message: str,
+            trace: str,
+            firstSeenAt: str,
+            screenshotCount: num,
+            occurrences: num,
+            screenshots: z.array(z.object({ screenshotName: str, screenshotId: str })).nullish(),
+          }),
+        )
+        .nullish(),
+    })
+    .nullish(),
+});
+
 export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num });
 
 export const screenshotDto = z.object({

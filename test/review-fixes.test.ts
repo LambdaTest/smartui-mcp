@@ -166,6 +166,16 @@ describe('round 2', () => {
     expect(JSON.stringify(out).length).toBeLessThanOrEqual(100_000);
   });
 
+  it('drops from more than one list, and no more items than the size limit needs', () => {
+    const item = (i: number) => ({ element_id: `/html/body/div[${i}]`, text: 'x'.repeat(300), boxes: [{ x: i, y: i }] });
+    const out = successResult({ summary: 's', data: { areas: Array.from({ length: 2000 }, (_, i) => item(i)), changes: Array.from({ length: 1500 }, (_, i) => item(i)) } }).structuredContent as { areas: unknown[]; changes: unknown[] };
+    const size = JSON.stringify(out).length;
+    expect(size).toBeLessThanOrEqual(100_000);
+    expect(size).toBeGreaterThan(99_000);
+    expect(out.areas.length).toBeLessThan(2000);
+    expect(out.changes.length).toBeLessThan(1500);
+  });
+
   it('#3 keeps an area that merges a box inside the select region with one outside', async () => {
     const ctx = testContext({ writes: 'auto' });
     ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'pricing', artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } })] };
