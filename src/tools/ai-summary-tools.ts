@@ -1,7 +1,7 @@
 import { z } from 'zod/v4';
 import { ID_PATTERN } from '../constants/index.js';
 import { InvalidInputError, NotFoundError } from '../errors.js';
-import { defineTool, READ_ONLY, type ToolContext } from '../mcp/tool.js';
+import { defineTool, READ_ONLY, type Described, type ToolContext } from '../mcp/tool.js';
 import type { AISummaryView } from '../services/actions-service.js';
 import { requireFound, type AIIgnoreRule, type AISummaryChange } from '../smartui/smartui-api.js';
 import { quoted } from './action-tools.js';
@@ -188,7 +188,7 @@ function shotsOf(group: AISummaryChange): string {
   return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
 
-async function describeAction(input: ActionInput, context: ToolContext): Promise<string | null> {
+async function describeAction(input: ActionInput, context: ToolContext): Promise<string | Described | null> {
   const id = idFor(input);
   const { api, actions } = context;
   const at = [input.project_id, input.build_id] as const;
@@ -204,7 +204,12 @@ async function describeAction(input: ActionInput, context: ToolContext): Promise
     case 'reject_group': {
       const { build, group } = await actions.aiGroup(...at, id);
       const approve = input.action === 'approve_group';
-      return `${approve ? 'Approve' : 'Reject'} the ${group.screenshots.length} screenshot(s) of the AI summary group ${quoted(group.title)}. ${approve ? 'Their changes are accepted.' : 'Their changes are marked as bugs.'} A screenshot is approved or rejected as a whole, with every change on it, not only this group's. Build: ${quoted(build.name || build.id)}. Screenshots: ${shotsOf(group)}.`;
+      // A group can cover every changed screenshot, so it is a bulk change: a no-confirmation client may not self-confirm it, and the question is bound to these screenshot ids.
+      return {
+        action: `${approve ? 'Approve' : 'Reject'} the ${group.screenshots.length} screenshot(s) of the AI summary group ${quoted(group.title)}. ${approve ? 'Their changes are accepted.' : 'Their changes are marked as bugs.'} A screenshot is approved or rejected as a whole, with every change on it, not only this group's. Build: ${quoted(build.name || build.id)}. Screenshots: ${shotsOf(group)}.`,
+        plan: { screenshotIds: group.screenshots.map((s) => s.id) },
+        bulk: true,
+      };
     }
     case 'ignore_group': {
       const { build, category, group } = await actions.aiGroup(...at, id);

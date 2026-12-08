@@ -85,15 +85,7 @@ export interface ActionsServiceDeps {
 export type Decision = 'approve' | 'reject' | 'approve-move';
 
 const OPEN_STATUSES = new Set<ScreenshotStatus>(['changes_found', 'under_review', 'new']);
-// Statuses that count as a successful result when read back after the change. approve-move accepts approved as
-// well as moved because SmartUI may report either while the move settles.
-const EXPECTED_STATUS: Record<Decision, ScreenshotStatus[]> = {
-  approve: ['approved'],
-  reject: ['rejected'],
-  'approve-move': ['moved', 'approved'],
-};
-// The single status that means the decision is already fully applied. Not the same as EXPECTED_STATUS: an
-// approved-not-moved screenshot is not done under approve-move, it still has to be moved to the baseline.
+// The status that means the decision is fully applied (polled for, counted as changed); for approve-move that is moved alone, so approved-not-moved reads as not done.
 const DONE_STATUS: Record<Decision, ScreenshotStatus> = {
   approve: 'approved',
   reject: 'rejected',
@@ -124,6 +116,10 @@ export class ActionsService {
     const build = requireFound(await this.deps.api.getBuild(projectId, buildId), `Build ${buildId} was not found in project ${projectId}.`);
     if (build.status === 'running') {
       throw new InvalidInputError(`Build ${build.name || buildId} is still running, so its screenshots are not all compared yet.`, 'Wait until smartui_get_build shows it finished, then decide.');
+    }
+    // Checked during planning, before any confirmation, so the user is not asked to approve a move the build cannot do.
+    if (decision === 'approve-move' && !build.baselineBuildId) {
+      throw new InvalidInputError(`Build ${build.name || buildId} has no baseline build to move screenshots into.`, 'Approve the screenshots instead, or set a baseline for the project first.');
     }
     const before = (await this.deps.api.getBuildScreenshots(projectId, buildId, undefined, { fresh: true })).screenshots;
     if (targets.document && !before.some((s) => s.document?.name === targets.document)) {
@@ -177,16 +173,22 @@ export class ActionsService {
         break;
       }
     }
+    const done = DONE_STATUS[decision];
     let after: Screenshot[];
     try {
-      after = await this.readBack(projectId, buildId, known, EXPECTED_STATUS[decision]);
+      after = await this.readBack(projectId, buildId, known, [done]);
     } catch (error) {
       // The change was sent; only the check failed. Reporting an error here would get it sent again.
       return { ...nothing, unchanged: [], incomplete: `The change was sent for ${sent} screenshot(s), but their new status could not be read back (${error instanceof Error ? error.message : String(error)}). Read it with smartui_list_screenshots before doing anything else.` };
     }
+    // approve-move settles the move after the approval, so a screenshot read back as approved (not moved) is reported as unchanged with a note, never as moved.
+    const pendingMove = decision === 'approve-move' ? after.filter((s) => s.status === 'approved') : [];
+    if (pendingMove.length > 0 && !incomplete) {
+      incomplete = `${pendingMove.length} screenshot(s) were approved, but the move to the baseline has not completed yet. Read smartui_list_screenshots to confirm they show as moved before relying on it; do not repeat this call.`;
+    }
     return {
-      changed: after.filter((s) => EXPECTED_STATUS[decision].includes(s.status)),
-      unchanged: after.filter((s) => !EXPECTED_STATUS[decision].includes(s.status)),
+      changed: after.filter((s) => s.status === done),
+      unchanged: after.filter((s) => s.status !== done),
       notFound,
       alreadyDone,
       decidedOtherwise,

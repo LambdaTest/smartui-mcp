@@ -36,7 +36,14 @@ export class FileReviewStore implements ReviewStore {
   async load(projectId: string, buildId: string): Promise<ReviewFile | null> {
     const text = await fs.readFile(this.fileFor(projectId, buildId), 'utf8').catch(() => null);
     if (text === null) return null;
-    const parsed = reviewFileSchema.safeParse(JSON.parse(text));
+    // Corrupt JSON must give the same "start it again" guidance, not a raw SyntaxError that loses the restart hint.
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    const parsed = reviewFileSchema.safeParse(json);
     if (!parsed.success) {
       throw new AppError(ErrorCode.Internal, `The saved review of build ${buildId} is unreadable.`, {
         hint: 'Start it again with restart set to true.',

@@ -36,25 +36,25 @@ export function isNear(a: Box, b: Box, gap: number): boolean {
   return a.x - gap <= b.x + b.width && b.x - gap <= a.x + a.width && a.y - gap <= b.y + b.height && b.y - gap <= a.y + a.height;
 }
 
+// Groups boxes whose bounding boxes are near, transitively; one cluster at a time (O(n^2), not the earlier restart-on-each-merge scan).
 function mergeNearby(boxes: readonly Box[], gap: number): Box[][] {
-  const groups: Box[][] = boxes.map((box) => [box]);
-  let merged = true;
-  while (merged) {
-    merged = false;
-    outer: for (let i = 0; i < groups.length; i++) {
-      for (let j = i + 1; j < groups.length; j++) {
-        const left = groups[i];
-        const right = groups[j];
-        if (left && right && isNear(boundingBox(left), boundingBox(right), gap)) {
-          groups[i] = [...left, ...right];
-          groups.splice(j, 1);
-          merged = true;
-          break outer;
+  const pending = boxes.map((box) => ({ boxes: [box], rect: box }));
+  const clusters: Box[][] = [];
+  while (pending.length > 0) {
+    let cluster = pending.pop()!;
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (let k = pending.length - 1; k >= 0; k--) {
+        if (isNear(cluster.rect, pending[k]!.rect, gap)) {
+          cluster = { boxes: [...cluster.boxes, ...pending[k]!.boxes], rect: boundingBox([cluster.rect, pending[k]!.rect]) };
+          pending.splice(k, 1);
+          grew = true;
         }
       }
     }
+    clusters.push(cluster.boxes);
   }
-  return groups;
+  return clusters;
 }
 
 function hasSize(box: Box): boolean {
