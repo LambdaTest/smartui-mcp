@@ -209,7 +209,7 @@ function round(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-const WRAP_TOLERANCE_PX = 2;
+const UNION_TOLERANCE_PX = 2;
 
 // Heights flow up (a container grows with what is inserted into it) and widths flow down (children take their
 // parent's width), so a resize is explained by a same-direction change of a child for height, of the parent for
@@ -225,44 +225,21 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
     const parent = parentOf(p.current.elementId);
     currentChildren.set(parent, [...(currentChildren.get(parent) ?? []), p.current]);
   }
-  const baselineChildren = new Map<string, PageElement[]>();
-  for (const p of pairs) {
-    if (!p.baseline) continue;
-    const parent = parentOf(p.baseline.elementId);
-    baselineChildren.set(parent, [...(baselineChildren.get(parent) ?? []), p.baseline]);
-  }
-  const childPairs = new Map<string, Matched[]>();
-  for (const p of matched) {
-    const parent = parentOf(p.current.elementId);
-    childPairs.set(parent, [...(childPairs.get(parent) ?? []), p]);
-  }
-  const widthOf = (pair: Matched) => pair.current.box.width - pair.baseline.box.width;
-
-  // The children whose own change sets the width of a container that is only as wide as they make it, or null when
-  // its width does not come from them. A child that covers part of the children's stretch sets the width: a narrower
-  // sidebar narrows its row. A child that covers all of it passes a change up only if its own width comes from below
-  // in the same way, so a chain of wrappers around that row leads down to the sidebar. When every part changed in
-  // the same direction, they were squeezed together from outside and none of them started it.
+  // The children whose own change sets the width of a container that takes its width from its content, or null
+  // when its width does not come from them: a narrower sidebar narrows the inline row around it, and that narrows a
+  // wrapper around the row.
   const below = new Map<Matched, WidthSource | null>();
   const fromBelow = (pair: Matched): WidthSource | null => {
     const known = below.get(pair);
     if (known !== undefined) return known;
-    const dw = widthOf(pair);
+    const dw = pair.current.box.width - pair.baseline.box.width;
     const found = ((): WidthSource | null => {
-      if (Math.abs(dw) < MIN_PX) return null;
-      const before = extentOf(baselineChildren.get(pair.baseline.elementId) ?? []);
-      const after = extentOf(currentChildren.get(pair.current.elementId) ?? []);
-      if (!before || !after || !wraps(pair, before, after)) return null;
+      if (Math.abs(dw) < MIN_PX || !widthComesFromChildren(pair, currentChildren.get(pair.current.elementId) ?? [])) return null;
       const scale = pair.current.tag === TEXT_RUN_TAG ? DOCUMENT_SCALE : 1;
       const kids = (children.get(pair.current.elementId) ?? []).filter((c) => c.pair !== pair);
-      const spans = (child: Matched) => Math.abs(child.baseline.box.width - before.width) <= WRAP_TOLERANCE_PX && Math.abs(child.current.box.width - after.width) <= WRAP_TOLERANCE_PX;
-      const fills = (kid: Candidate) => isMatched(kid.pair) && spans(kid.pair);
-      const parts = (childPairs.get(pair.current.elementId) ?? []).filter((child) => !spans(child));
-      const squeezed = parts.length > 1 && parts.every((child) => Math.abs(widthOf(child)) >= MIN_PX && Math.sign(widthOf(child)) === Math.sign(dw));
-      const setting = kids.filter((kid) => (fills(kid) ? isMatched(kid.pair) && fromBelow(kid.pair) !== null : !squeezed));
-      const account = accountFor(dw, setting, 'x', scale);
+      const account = accountFor(dw, kids, 'x', scale);
       if (!account.accountsForIt) return null;
-      const drivers = setting.filter((kid) => pushOf(kid, 'x', scale).direction === Math.sign(dw)).flatMap((kid) => (isMatched(kid.pair) ? [kid.pair] : []));
+      const drivers = kids.filter((kid) => pushOf(kid, 'x', scale).direction === Math.sign(dw)).flatMap((kid) => (isMatched(kid.pair) ? [kid.pair] : []));
       return { causes: account.causes, drivers };
     })();
     below.set(pair, found);
@@ -272,16 +249,15 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
   // Each width change gets one source, and the two directions are never read at once: a container whose width comes
   // from a child follows that child, so the child does not also follow the container. Read both ways, a narrower
   // sidebar and the row around it would each be the other's cause, and no change would be left to start it. A width
-  // that can come from above does: the container is asked first, and only a container with no such source of its
-  // own is read from below.
+  // that can come from above does: the parent is asked first.
   const widthSources = new Map<Matched, WidthSource>();
   const widthSource = (pair: Matched): WidthSource => {
     const known = widthSources.get(pair);
     if (known) return known;
-    const dw = widthOf(pair);
+    const dw = pair.current.box.width - pair.baseline.box.width;
     const found = ((): WidthSource => {
       const parent = nearestMatchedAncestor(pair.current.elementId, byCurrentId);
-      const parentDw = parent ? widthOf(parent) : 0;
+      const parentDw = parent ? parent.current.box.width - parent.baseline.box.width : 0;
       // A child takes its width from its parent, so it changes by no more than the parent did.
       if (parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw) && Math.abs(dw) <= Math.abs(parentDw) + DRIFT_PX && !widthSource(parent).drivers.includes(pair)) {
         return { causes: [{ kind: 'resized', ...describe(parent.current), dw: round(parentDw), dh: round(parent.current.box.height - parent.baseline.box.height) }], drivers: [] };
@@ -356,26 +332,32 @@ function strip(candidate: Candidate): MoveCause {
   return cause;
 }
 
-interface Extent {
-  left: number;
-  right: number;
-  width: number;
-}
+// Kinds of box CSS sizes to their content: these are as wide as what is inside them.
+const SHRINK_TO_FIT_DISPLAYS: ReadonlySet<string> = new Set(['inline', 'inline-block', 'inline-flex', 'inline-grid', 'inline-table', 'table', 'table-cell']);
+const OUT_OF_FLOW_POSITIONS: ReadonlySet<string> = new Set(['absolute', 'fixed']);
 
-// The horizontal stretch a set of children covers together.
-function extentOf(kids: readonly PageElement[]): Extent | null {
-  if (kids.length === 0) return null;
+// Whether a container's captured width is set by its children. Boxes alone cannot tell a container that wraps its
+// content from one with a width of its own whose children fill it, so the page's own styles decide:
+// - CSS sizes an inline or table box, or one taken out of the flow, to its content;
+// - a wrapper that paints nothing is captured as the union of its children, not as its CSS box, which shows when
+//   its box changed by a different amount than its CSS width did (a full-width flex row whose box grew with a child);
+// - anything else has a width of its own, and a change of it comes from above or starts there.
+// A capture without styles has only the boxes, and counts a container as a wrapper when its box is exactly that union.
+function widthComesFromChildren(pair: Matched, kids: readonly PageElement[]): boolean {
+  const { display, position } = pair.current.styles;
+  if (display !== undefined && (SHRINK_TO_FIT_DISPLAYS.has(display) || OUT_OF_FLOW_POSITIONS.has(position ?? ''))) return true;
+  const before = pixels(pair.baseline.styles.width);
+  const after = pixels(pair.current.styles.width);
+  if (before !== null && after !== null) {
+    return Math.abs(pair.current.box.width - pair.baseline.box.width - (after - before)) > UNION_TOLERANCE_PX;
+  }
+  if (kids.length === 0) return false;
   const left = Math.min(...kids.map((k) => k.box.x));
   const right = Math.max(...kids.map((k) => k.box.x + k.box.width));
-  return { left, right, width: right - left };
+  return Math.abs(left - pair.current.box.x) <= UNION_TOLERANCE_PX && Math.abs(right - (pair.current.box.x + pair.current.box.width)) <= UNION_TOLERANCE_PX;
 }
 
-// A container wraps its children when the space between its edges and theirs is the same before and after: no space
-// for a wrapper that paints nothing, its padding for one that does. A container of a fixed size does not keep it,
-// because its children do not grow or shrink with it.
-function wraps(pair: Matched, before: Extent, after: Extent): boolean {
-  const space = (box: Box, extent: Extent) => ({ left: extent.left - box.x, right: box.x + box.width - extent.right });
-  const was = space(pair.baseline.box, before);
-  const is = space(pair.current.box, after);
-  return Math.abs(was.left - is.left) <= WRAP_TOLERANCE_PX && Math.abs(was.right - is.right) <= WRAP_TOLERANCE_PX;
+function pixels(value: string | undefined): number | null {
+  const match = value?.match(/^(-?\d+(\.\d+)?)px$/);
+  return match ? Number(match[1]) : null;
 }

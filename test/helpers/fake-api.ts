@@ -62,11 +62,15 @@ export class FakeSmartUIApi implements SmartUIApi {
   buildList: Build[] = [];
   readonly screenshotListRequests: { buildId: string; screenshotName: string | undefined }[] = [];
 
+  // The clock rows are stamped with, as the real client stamps each row with when it was read.
+  now: () => number = Date.now;
+
   async getBuildScreenshots(_projectId?: string, buildId?: string, screenshotName?: string): Promise<BuildScreenshots> {
     if (buildId) this.screenshotListRequests.push({ buildId, screenshotName });
     const other = buildId ? this.screenshotsByBuild.get(buildId) : undefined;
-    if (!other) return this.screenshots;
-    return { build: { id: buildId!, name: '' }, screenshots: other.filter((s) => !screenshotName || s.name === screenshotName) };
+    const listed = other ? { build: { id: buildId!, name: '' }, screenshots: other.filter((s) => !screenshotName || s.name === screenshotName) } : this.screenshots;
+    const listedAt = this.now();
+    return { ...listed, screenshots: listed.screenshots.map((s) => ({ ...s, listedAt })) };
   }
 
   async listBuilds(_projectId: string, limit: number, offset: number): Promise<Build[]> {

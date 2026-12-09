@@ -1,8 +1,7 @@
 import { DRIFT_LIMIT_PX } from '../domain/classify.js';
 import type { Box } from '../domain/types.js';
 import { InvalidInputError } from '../errors.js';
-import { intersects } from '../domain/geometry.js';
-import type { Finding, ReviewFile, ReviewGroup, ReviewMember, Verdict } from './model.js';
+import type { ElementHistoryRead, Finding, ReviewFile, ReviewGroup, ReviewMember, Verdict } from './model.js';
 
 export interface FindingInput {
   verdict: Verdict;
@@ -78,61 +77,76 @@ export function checkFinding(file: ReviewFile, group: ReviewGroup, input: Findin
   }
 }
 
-// Content that varies on every run differed between builds more than once. Content that differed in none or one of
-// the comparisons changed once, at some build, and has stayed: that is an edit, however recent. With too few earlier
-// builds nothing shows variation either, and a verdict that ends in a permanent ignore region is not taken on a guess.
+// Content that varies on every run differs between most builds. Content that differed in none or a few of the
+// comparisons was edited, once or twice, and has stayed: that is an edit, however recent. With too few earlier builds
+// nothing shows variation either, and a verdict that ends in a permanent ignore region is not taken on a guess.
 const MIN_DIFFERENCES = 2;
-// The history follows an element's text and presence, so only these kinds of change can be checked against it.
+const varies = (element: ElementHistoryRead) => element.differentIn >= MIN_DIFFERENCES && element.differentIn * 2 > element.compared;
+// The history follows an element's text and presence, so only these kinds of change can be checked against it; an
+// image or a restyle that differs on every run shows no difference there.
 const FOLLOWED_KINDS: ReadonlySet<string> = new Set(['text', 'new', 'missing']);
+const MOSTLY = 0.5;
+
+// The changed elements a group stands for on one of its screenshots, among those the history read followed. A group
+// the review made itself names its elements. A group from the AI summary, or a pixel change, names none: its
+// elements are the ones that lie mostly inside its rectangles, so a neighbour its box only touches is not counted.
+export function groupElements(file: ReviewFile, group: ReviewGroup, member: ReviewMember): string[] {
+  const read = file.history[member.screenshotId];
+  if (group.kind === 'page_change') {
+    const prefix = `${member.screenshotName}|`;
+    return group.elements.filter((element) => element.startsWith(prefix)).map((element) => element.slice(prefix.length));
+  }
+  if (!read) return [];
+  return Object.entries(read.elements).filter(([, element]) => shareInside(element.box, member.rects) >= MOSTLY).map(([id]) => id);
+}
+
+function shareInside(box: Box, rects: readonly Box[]): number {
+  const area = box.width * box.height;
+  if (area <= 0) return 0;
+  const covered = rects.reduce((sum, rect) => {
+    const width = Math.min(box.x + box.width, rect.x + rect.width) - Math.max(box.x, rect.x);
+    const height = Math.min(box.y + box.height, rect.y + rect.height) - Math.max(box.y, rect.y);
+    return sum + (width > 0 && height > 0 ? width * height : 0);
+  }, 0);
+  return covered / area;
+}
 
 // One build cannot tell content that differs on every run from a change made once, so dynamic is taken only after the
 // history of the group's screenshots was read during this review, and only when every changed text of the group is
-// shown to vary. A group the review made itself names its elements. A group from the AI summary, or a pixel change,
-// names none: its elements are the changed ones the history followed inside the group's rectangles.
+// shown to vary.
 function checkHistory(file: ReviewFile, group: ReviewGroup): void {
   for (const member of representatives(group)) {
     const read = file.history[member.screenshotId];
     const where = `screenshot ${member.screenshotId} ("${member.screenshotName}")`;
-    const named = group.kind === 'page_change';
-    let own: string[];
-    if (named) {
-      const prefix = `${member.screenshotName}|`;
-      own = group.kinds.some((kind) => FOLLOWED_KINDS.has(kind)) ? group.elements.filter((element) => element.startsWith(prefix)).map((element) => element.slice(prefix.length)) : [];
-      const unread = own.filter((id) => !read || !(id in read.elements));
-      if (!read || unread.length > 0) {
-        const ids = unread.length > 0 ? ` and element_ids ${JSON.stringify(unread.slice(0, MAX_IDS_IN_HINT))}` : '';
-        throw new InvalidInputError(
-          read ? `The history read for ${where} does not cover the changed element(s) of this group.` : `The history of ${where} has not been read in this review.`,
-          `Call smartui_get_screenshot_history with screenshot_id ${member.screenshotId}${ids} first: it shows whether the content differs in every build or changed only once.`,
-        );
-      }
-    } else {
-      if (!read?.changedRead) {
-        throw new InvalidInputError(
-          `The history of ${where} has not been read in this review.`,
-          `Call smartui_get_screenshot_history with screenshot_id ${member.screenshotId} and without element_ids first: it follows every element whose content changed in this build.`,
-        );
-      }
-      if (!read.complete) {
-        throw new InvalidInputError(
-          `More elements changed on ${where} than one history read follows, so this group cannot be shown to be dynamic.`,
-          'Leave the group unjudged for a person, or use bug, or expected with a cited reason.',
-        );
-      }
-      own = Object.entries(read.elements).filter(([, element]) => member.rects.some((rect) => intersects(rect, element.box))).map(([id]) => id);
+    if (!read) {
+      throw new InvalidInputError(
+        `The history of ${where} has not been read in this review.`,
+        `Call smartui_get_screenshot_history with screenshot_id ${member.screenshotId} and no element_ids first: it follows every element whose content changed in this build and shows whether each differs in every build or changed only once.`,
+      );
     }
-    const steady = own.filter((id) => read.elements[id]!.differentIn < MIN_DIFFERENCES);
+    const own = groupElements(file, group, member);
+    // An element the read did not follow is one whose text and presence did not change, unless the read was cut short.
+    if (!read.complete && (group.kind !== 'page_change' || own.some((id) => !(id in read.elements)))) {
+      throw new InvalidInputError(
+        `More elements changed on ${where} than a history read follows, so this group cannot be shown to be dynamic.`,
+        'Leave the group unjudged for a person, or use bug, or expected with a cited reason.',
+      );
+    }
+    const steady = own.filter((id) => {
+      const element = read.elements[id];
+      return element !== undefined && FOLLOWED_KINDS.has(element.kind) && !varies(element);
+    });
     if (steady.length === 0) continue;
     const worst = read.elements[steady[0]!]!;
     const ids = steady.slice(0, MAX_IDS_IN_HINT).join(', ');
     if (worst.compared < MIN_DIFFERENCES) {
       throw new InvalidInputError(
         `There are too few earlier builds to show that the content on ${where} varies: ${worst.compared} build-to-build comparison(s) for ${ids}.`,
-        'Leave the group unjudged for a person, or use bug, or expected with a cited reason. dynamic needs the content to have differed between builds at least twice.',
+        'Leave the group unjudged for a person, or use bug, or expected with a cited reason. dynamic needs the content to have differed between most of the builds looked at, and at least twice.',
       );
     }
     throw new InvalidInputError(
-      `History shows the content on ${where} differed in ${worst.differentIn} of ${worst.compared} build-to-build comparisons (${ids}): ${worst.differentIn === 0 ? 'it has not varied between builds' : 'it changed once'}, which is not dynamic content.`,
+      `History shows the content on ${where} differed in ${worst.differentIn} of ${worst.compared} build-to-build comparisons (${ids}): that is ${worst.differentIn === 0 ? 'content that has not varied between builds' : 'an edit'}, not content that varies on every run.`,
       'Use bug, or expected with a cited reason.',
     );
   }
@@ -169,7 +183,7 @@ export interface ReviewSummary {
 
 // Screenshots of the build that are not what the review was planned from.
 export interface BuildChange {
-  // Still open, and uploaded again, compared again or given another baseline since the plan; or no longer in the build.
+  // Uploaded again, compared again or given another baseline since the plan, or no longer in the build.
   changedScreenshotIds: string[];
   // Open now and in no group of the plan.
   newOpenScreenshotIds: string[];
@@ -195,9 +209,7 @@ export function summarize(file: ReviewFile, changed: BuildChange | null = null):
       // With no explicit region the changed areas are named, not masked as raw pixel boxes: a region belongs on the
       // element that varies, which smartui_propose_regions finds on each screenshot.
       if (group.finding?.verdict === 'dynamic' && !group.finding.region && member.areaIds.length > 0) {
-        const prefix = `${member.screenshotName}|`;
-        const elementIds = group.elements.filter((element) => element.startsWith(prefix)).map((element) => element.slice(prefix.length));
-        regionAreas.push({ screenshotId: member.screenshotId, areaIds: member.areaIds, elementIds, groupId: group.id });
+        regionAreas.push({ screenshotId: member.screenshotId, areaIds: member.areaIds, elementIds: groupElements(file, group, member), groupId: group.id });
       }
     }
     // An explicit region was given in the representative screenshot's pixels, so emit it once for that screenshot only;
@@ -248,7 +260,7 @@ export function summarize(file: ReviewFile, changed: BuildChange | null = null):
 
 export function describeChange(changed: BuildChange): string {
   const parts: string[] = [];
-  if (changed.changedScreenshotIds.length > 0) parts.push(`${changed.changedScreenshotIds.length} open screenshot(s) were uploaded again, compared again, given another baseline or removed`);
+  if (changed.changedScreenshotIds.length > 0) parts.push(`${changed.changedScreenshotIds.length} screenshot(s) were uploaded again, compared again, given another baseline or removed`);
   if (changed.newOpenScreenshotIds.length > 0) parts.push(`${changed.newOpenScreenshotIds.length} screenshot(s) now need review and are in no group`);
   return `The build changed after this review was planned: ${parts.join(', and ')}.`;
 }

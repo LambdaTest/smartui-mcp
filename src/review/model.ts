@@ -9,14 +9,13 @@ export type GroupKind = (typeof GROUP_KINDS)[number];
 
 const box = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
 
-// One element's history: in how many of the build-to-build comparisons looked at its text or presence differed, and
-// where it is on the screenshot.
-const elementHistorySchema = z.object({ differentIn: z.number(), compared: z.number(), box });
+// One changed element's history: the kind of its change, in how many of the build-to-build comparisons looked at its
+// text or presence differed, and where it is on the screenshot.
+const elementHistorySchema = z.object({ kind: z.string(), differentIn: z.number(), compared: z.number(), box });
 
+// What a history read without element ids found for one screenshot: every element whose content changed in this build.
 export const historyReadSchema = z.object({
-  // True once the elements whose content changed in this build were followed, which a read with no element_ids does.
-  changedRead: z.boolean(),
-  // False when that read left changed elements out, because one read follows a limited number.
+  // False when more elements changed than one read follows.
   complete: z.boolean(),
   elements: z.record(z.string(), elementHistorySchema),
 });
@@ -47,8 +46,6 @@ export const groupSchema = z.object({
   largestPushPx: z.number().default(0),
   // "<screenshot name>|<element id>" of the elements this group's own changes are on, and of the changes that pushed it.
   elements: z.array(z.string()).default([]),
-  // The kinds of this group's own changes (text, new, missing, state, style, moved, resized).
-  kinds: z.array(z.string()).default([]),
   causes: z.array(z.string()).default([]),
   members: z.array(memberSchema),
   finding: findingSchema.nullable(),

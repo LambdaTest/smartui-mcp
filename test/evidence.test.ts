@@ -171,13 +171,28 @@ describe('files kept on disk', () => {
     expect(ctx.api.artefactRequests.filter((key) => /\.png$/.test(key))).toHaveLength(firstRead);
     // The same screenshot id and the same key, with a new image behind them and a new revision on the row.
     ctx.api.artefacts.set(CURRENT, Buffer.from('uploaded again'));
-    ctx.api.screenshots = { ...ctx.api.screenshots, screenshots: ctx.api.screenshots.screenshots.map((s) => ({ ...s, revision: 'r2' })) };
     now += 60_000;
+    ctx.api.screenshots = { ...ctx.api.screenshots, screenshots: ctx.api.screenshots.screenshots.map((s) => ({ ...s, revision: 'r2' })) };
     ctx.api.artefactDownloads.length = 0;
     await ctx.registry.call('smartui_get_crops', crop);
     expect(current(ctx)).toContain('uploaded again@');
     // The baseline and diff images did not change, so they were asked about and not downloaded again.
     expect(ctx.api.artefactDownloads).toEqual([CURRENT]);
+  });
+
+  it('give a strict build its changed areas as soon as the row shows the new upload', async () => {
+    let now = 1_000_000;
+    const ctx = setup({ keptFiles: true, now: () => now });
+    ctx.api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'p2p' }));
+    // The areas of a strict build are the pixels that differ between the two kept images.
+    ctx.differ.compare = (baseline, current) => (String(current) === 'uploaded again' && String(baseline) === 'baseline' ? [{ x: 40, y: 240, width: 96, height: 40 }] : []);
+    expect(data(await ctx.registry.call('smartui_get_diff_areas', REF)).areas).toEqual([]);
+    // Ten seconds later it is uploaded again, and five seconds after that the row is read with its new revision.
+    now += 10_000;
+    ctx.api.artefacts.set(CURRENT, Buffer.from('uploaded again'));
+    ctx.api.screenshots = { ...ctx.api.screenshots, screenshots: ctx.api.screenshots.screenshots.map((s) => ({ ...s, revision: 'r2' })) };
+    now += 5_000;
+    expect(data(await ctx.registry.call('smartui_get_diff_areas', REF)).areas).toMatchObject([{ area_id: 'a1', rect: { x: 40, y: 240, width: 96, height: 40 } }]);
   });
 });
 

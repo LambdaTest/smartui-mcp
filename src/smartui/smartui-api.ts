@@ -297,9 +297,10 @@ export class DesSmartUIApi implements SmartUIApi {
       return { build: { id: buildId, name: '' }, screenshots: [] };
     }
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
+    const listedAt = this.now();
     return {
       build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '' },
-      screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null)),
+      screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null, listedAt)),
     };
   }
 

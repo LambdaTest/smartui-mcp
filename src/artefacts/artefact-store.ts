@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { CACHE, REUSE } from '../constants/index.js';
+import { CACHE } from '../constants/index.js';
+import type { Screenshot } from '../domain/types.js';
 import { silentLogger, type Logger } from '../logging/logger.js';
 import { cancelledIfAborted, detached, raceCancel } from '../mcp/cancellation.js';
 
+// The row of the screenshot a file is read for: its revision, and when the row was read from SmartUI.
+export type RowVersion = Pick<Screenshot, 'revision' | 'listedAt'>;
+
 export interface ArtefactStore {
-  // revision is the screenshot's (Screenshot.revision): a copy kept under another revision is checked again before it is served.
-  get(key: string, revision: string): Promise<Buffer | null>;
+  // A copy kept under another revision of the row is checked again before it is served.
+  get(key: string, row: RowVersion): Promise<Buffer | null>;
   // Drop any cached copy of this key so the next get fetches it again. Used after this package itself changes what
   // SmartUI stores (a saved region), without waiting for the next screenshot list to show it. Optional so a plain
   // { get } store still satisfies the interface.
@@ -40,10 +44,11 @@ interface Kept {
 
 // A file can be rewritten under the same key: a screenshot uploaded again under the same build name, an image moved
 // to the baseline, diff boxes recomputed after a region change. Each of those changes the row of a screenshot that
-// uses the file, so a kept copy is served without a request to a caller whose screenshot revision it was already
+// uses the file, so a kept copy is served without a request to a caller whose row has a revision it was already
 // confirmed under. One file serves several rows (a baseline image, a PDF, a build that is another's baseline), so
-// every revision it was confirmed under is remembered. For a revision not seen before, SmartUI is asked whether the
-// file changed, and it is downloaded only if it did. The size and age limits only bound disk use.
+// every revision it was confirmed under is remembered, and a row read before the copy was last confirmed needs no
+// request either: the copy is at least as new as that row. Otherwise SmartUI is asked whether the file changed, and
+// it is downloaded only if it did. The size and age limits only bound disk use.
 export class CachedArtefactStore implements ArtefactStore {
   private readonly dir: string;
   private readonly maxBytes: number;
@@ -51,9 +56,7 @@ export class CachedArtefactStore implements ArtefactStore {
   private readonly recheckMs: number;
   private readonly log: Logger;
   private readonly now: () => number;
-  private readonly inFlight = new Map<string, Promise<Buffer | null>>();
-  // When each key was last confirmed by this process, so a burst of readers with different revisions asks once.
-  private readonly confirmedAt = new Map<string, number>();
+  private readonly inFlight = new Map<string, Promise<unknown>>();
   private writtenSincePrune = Number.POSITIVE_INFINITY;
 
   constructor(
@@ -68,55 +71,59 @@ export class CachedArtefactStore implements ArtefactStore {
     this.now = options.now ?? Date.now;
   }
 
-  get(key: string, revision: string): Promise<Buffer | null> {
+  get(key: string, row: RowVersion): Promise<Buffer | null> {
     const aborted = cancelledIfAborted<Buffer | null>();
     if (aborted) return aborted;
-    const pending = this.inFlight.get(key);
-    if (pending) return raceCancel(pending);
-    // One read is shared between concurrent callers, whatever their revisions, so it is detached from any one call's
-    // signal and each caller is raced against its own. A caller that joined under another revision asks again later.
-    const request = detached(() => this.load(key, revision)).finally(() => this.inFlight.delete(key));
-    this.inFlight.set(key, request);
-    return raceCancel(request);
+    // The read goes on for the next caller of this key, so it is detached from this call's signal and the call is raced against its own.
+    return raceCancel(detached(() => this.oneAtATime(key, () => this.load(key, row))));
+  }
+
+  // Readers of one key take turns. The first downloads or confirms the file, and each one after it finds the copy
+  // confirmed and decides for its own row, so callers with different revisions never answer for each other.
+  private async oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
+    for (let ahead = this.inFlight.get(key); ahead; ahead = this.inFlight.get(key)) await ahead.catch(() => undefined);
+    const mine = work();
+    this.inFlight.set(key, mine);
+    try {
+      return await mine;
+    } finally {
+      if (this.inFlight.get(key) === mine) this.inFlight.delete(key);
+    }
   }
 
   async invalidate(key: string): Promise<void> {
-    this.inFlight.delete(key);
-    this.confirmedAt.delete(key);
-    await this.remove(this.fileFor(key));
+    await this.oneAtATime(key, () => this.remove(this.fileFor(key)));
   }
 
-  private async load(key: string, revision: string): Promise<Buffer | null> {
+  private async load(key: string, row: RowVersion): Promise<Buffer | null> {
     const file = this.fileFor(key);
     const cached = await fs.readFile(file).catch(() => null);
     // A copy with nothing recorded beside it (one kept by an earlier release) cannot be checked, so it is downloaded again.
     const kept = cached ? await this.readKept(file) : null;
-    const due = kept ? this.now() - kept.checkedAt >= this.recheckMs : true;
-    if (cached && kept && !due) {
-      if (kept.revisions.includes(revision)) return cached;
-      // The row that gave this revision was read no longer ago than this, so a copy confirmed within it is as current as the revision is.
-      if (this.now() - (this.confirmedAt.get(key) ?? Number.NEGATIVE_INFINITY) < REUSE.SCREENSHOT_LIST_MS) return cached;
+    const known = kept?.revisions.includes(row.revision) === true;
+    if (cached && kept && this.now() - kept.checkedAt < this.recheckMs && (known || kept.checkedAt >= row.listedAt)) {
+      if (!known) await this.writeKept(file, { ...kept, revisions: remember(row.revision, kept.revisions) });
+      return cached;
     }
     let read: ArtefactRead;
     try {
       read = await this.source.readArtefact(key, kept?.version ?? null);
     } catch (error) {
       // The routine check of a copy whose row has not changed must not fail a call that has the file on disk.
-      if (cached && kept?.revisions.includes(revision)) return cached;
+      if (cached && known) return cached;
       throw error;
     }
     if (read.status === 'missing') {
-      this.confirmedAt.delete(key);
       await this.remove(file);
       return null;
     }
-    this.confirmedAt.set(key, this.now());
-    if (read.status === 'unchanged') {
-      const revisions = [revision, ...(kept?.revisions ?? []).filter((r) => r !== revision)].slice(0, CACHE.MAX_REVISIONS);
-      await this.writeKept(file, { version: kept?.version ?? null, revisions, checkedAt: this.now() });
+    // Storage that gives no version sends the file every time; the same bytes are the same file.
+    if (read.status === 'unchanged' || (cached && read.bytes.equals(cached))) {
+      const version = read.status === 'fresh' ? read.version : (kept?.version ?? null);
+      await this.writeKept(file, { version, revisions: remember(row.revision, kept?.revisions ?? []), checkedAt: this.now() });
       return cached;
     }
-    await this.write(file, read.bytes, { version: read.version, revisions: [revision], checkedAt: this.now() });
+    await this.write(file, read.bytes, { version: read.version, revisions: [row.revision], checkedAt: this.now() });
     return read.bytes;
   }
 
@@ -168,7 +175,6 @@ export class CachedArtefactStore implements ArtefactStore {
   }
 
   async prune(): Promise<void> {
-    for (const [key, at] of this.confirmedAt) if (this.now() - at >= REUSE.SCREENSHOT_LIST_MS) this.confirmedAt.delete(key);
     const names = await fs.readdir(this.dir).catch(() => [] as string[]);
     const entries = await Promise.all(
       names.map(async (name) => {
@@ -195,4 +201,8 @@ export const KEPT_SUFFIX = '.kept.json';
 // What is known of a cached file is kept beside it.
 function keptFile(file: string): string {
   return `${file}${KEPT_SUFFIX}`;
+}
+
+function remember(revision: string, revisions: readonly string[]): string[] {
+  return [revision, ...revisions.filter((r) => r !== revision)].slice(0, CACHE.MAX_REVISIONS);
 }

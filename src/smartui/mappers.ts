@@ -34,7 +34,7 @@ export function toBuild(dto: BuildDto): Build {
   };
 }
 
-export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null): Screenshot {
+export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null, listedAt = 0): Screenshot {
   // Smart Ignore comparisons have no compared_image; their diff image is captured_diff.
   const diffKey = artefactKeyFromUrl(dto.compared_image) ?? artefactKeyFromUrl(dto.captured_diff);
   return {
@@ -55,6 +55,7 @@ export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null
     document: toDocumentPage(dto.screenshot_name ?? '', dto.browser_name ?? null, buildType),
     currentUrl: dto.captured_image ?? null,
     revision: revisionOf(dto),
+    listedAt,
   };
 }
 

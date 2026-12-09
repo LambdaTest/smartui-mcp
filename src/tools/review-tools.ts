@@ -76,9 +76,9 @@ export const submitReviewFinding = defineTool({
     'every run; reason must say what it is and why it varies, with an optional region to mask). Refused until the ' +
     'evidence the review asks for was fetched with smartui_get_change_evidence; a group from the AI summary needs it ' +
     'for one screenshot of every page in the group. dynamic is also refused until smartui_get_screenshot_history ' +
-    'was read for those screenshots, unless that history shows the changed text differed between builds at least ' +
-    'twice (a text that changed once, or a project with too few earlier builds, is not dynamic), and for moves over ' +
-    '3px. Saved in the local review file only.',
+    'was read for those screenshots without element_ids, unless that history shows the changed text differed ' +
+    'between most of the builds looked at and at least twice (a text that was edited, or a project with too few ' +
+    'earlier builds, is not dynamic), and for moves over 3px. Saved in the local review file only.',
   input: z
     .object({
       project_id: projectId,

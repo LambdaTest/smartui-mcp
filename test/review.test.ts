@@ -87,7 +87,7 @@ function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}, hi
 
 function group(overrides: Partial<ReviewGroup> = {}): ReviewGroup {
   return {
-    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, largestPushPx: 0, elements: [], kinds: [], causes: [], finding: null, ai: null,
+    id: 'g1', kind: 'page_change', summary: 's', labels: [], largestMovePx: 0, largestPushPx: 0, elements: [], causes: [], finding: null, ai: null,
     members: [{ screenshotId: 'chrome', screenshotName: 'Account', variant: 'chrome', areaIds: ['a1', 'a2'], rects: [rect, rect] }],
     ...overrides,
   };
@@ -117,37 +117,49 @@ describe('checkFinding', () => {
     const dynamic = { verdict: 'dynamic' as const, description: 'clock in the header', reason: 'a clock that shows the time of the run' };
     const text = '/html/body/p';
     const at = (x: number, y: number) => ({ x, y, width: 50, height: 10 });
-    const followed = (differentIn: number, compared: number, box = at(0, 0)) => ({ differentIn, compared, box });
-    const read = (elements: Record<string, ReturnType<typeof followed>>, more: { changedRead?: boolean; complete?: boolean } = {}) => ({ changedRead: true, complete: true, ...more, elements });
-    const edit = (more: Partial<ReviewGroup> = {}) => group({ elements: [`Account|${text}`], kinds: ['text'], ...more });
+    // One element as a history read records it: the kind of its change, and in how many comparisons it differed.
+    const followed = (differentIn: number, compared: number, more: { kind?: string; box?: ReturnType<typeof at> } = {}) => ({ kind: 'text', differentIn, compared, box: at(0, 0), ...more });
+    const read = (elements: Record<string, ReturnType<typeof followed>>, complete = true) => ({ complete, elements });
+    const edit = (more: Partial<ReviewGroup> = {}) => group({ elements: [`Account|${text}`], ...more });
 
     it('needs a reason', () => {
       const g = edit();
       expect(() => checkFinding(file([g], seen, { chrome: read({ [text]: followed(3, 3) }) }), g, { verdict: 'dynamic', description: 'clock in the header' })).toThrow(/needs a reason/);
     });
 
-    it('is refused until the history of its changed element was read in this review', () => {
+    it('is refused until the history of the screenshot was read in this review', () => {
       const g = edit();
-      expect(() => checkFinding(file([g], seen), g, dynamic)).toThrow(/has not been read/);
-      expect(() => checkFinding(file([g], seen, { chrome: read({ '/html/body/h1': followed(3, 3) }) }), g, dynamic)).toThrow(/does not cover the changed element/);
+      expect(() => checkFinding(file([g], seen), g, dynamic)).toThrow(expect.objectContaining({ message: expect.stringContaining('has not been read'), hint: expect.stringContaining('no element_ids') }));
       expect(() => checkFinding(file([g], seen, { chrome: read({ [text]: followed(3, 3) }) }), g, dynamic)).not.toThrow();
     });
 
-    it('is refused unless history shows the text differed between builds at least twice', () => {
+    it('is refused unless history shows the text differed between most builds, and at least twice', () => {
       const g = edit();
       const withHistory = (differentIn: number, compared: number) => file([g], seen, { chrome: read({ [text]: followed(differentIn, compared) }) });
-      expect(() => checkFinding(withHistory(1, 3), g, dynamic)).toThrow(/differed in 1 of 3 build-to-build comparisons.*it changed once, which is not dynamic content/);
-      expect(() => checkFinding(withHistory(0, 3), g, dynamic)).toThrow(/it has not varied between builds/);
+      expect(() => checkFinding(withHistory(1, 3), g, dynamic)).toThrow(/differed in 1 of 3 build-to-build comparisons.*an edit, not content that varies on every run/);
+      expect(() => checkFinding(withHistory(0, 3), g, dynamic)).toThrow(/has not varied between builds/);
+      // Renamed twice in five builds: two edits, not a value that changes on every run.
+      expect(() => checkFinding(withHistory(2, 5), g, dynamic)).toThrow(/differed in 2 of 5/);
       expect(() => checkFinding(withHistory(2, 3), g, dynamic)).not.toThrow();
+      expect(() => checkFinding(withHistory(5, 5), g, dynamic)).not.toThrow();
       // One earlier build cannot show variation, so a one-off edit there is not let through on the reason alone.
       expect(() => checkFinding(withHistory(1, 1), g, dynamic)).toThrow(/too few earlier builds/);
       expect(() => checkFinding(withHistory(0, 0), g, dynamic)).toThrow(/too few earlier builds/);
     });
 
     it('is not held to a text history for a change the history cannot follow, such as an image', () => {
-      const image = group({ elements: ['Account|/html/body/img'], kinds: ['state'] });
+      const image = group({ elements: ['Account|/html/body/img'] });
       expect(() => checkFinding(file([image], seen), image, dynamic)).toThrow(/has not been read/);
+      // An image that differs on every run shows the same (empty) text in every build.
+      expect(() => checkFinding(file([image], seen, { chrome: read({ '/html/body/img': followed(0, 3, { kind: 'state' }) }) }), image, dynamic)).not.toThrow();
+      // A restyle is not followed at all.
       expect(() => checkFinding(file([image], seen, { chrome: read({}) }), image, dynamic)).not.toThrow();
+    });
+
+    it('is refused when more elements changed than the read followed and its own element is among those left out', () => {
+      const g = edit();
+      expect(() => checkFinding(file([g], seen, { chrome: read({}, false) }), g, dynamic)).toThrow(/More elements changed/);
+      expect(() => checkFinding(file([g], seen, { chrome: read({ [text]: followed(3, 3) }, false) }), g, dynamic)).not.toThrow();
     });
 
     describe('for a group of the AI summary', () => {
@@ -162,20 +174,21 @@ describe('checkFinding', () => {
         expect(() => checkFinding(file([g], both), g, bug)).not.toThrow();
       });
 
-      it('needs the changed elements of every such screenshot followed, which a read given element ids is not', () => {
+      it('needs the history of every such screenshot, complete', () => {
         expect(() => checkFinding(file([g], both, { 'assets-chrome': varies }), g, dynamic)).toThrow(/history of screenshot notes-chrome/);
-        const named = read({}, { changedRead: false });
-        expect(() => checkFinding(file([g], both, { 'assets-chrome': varies, 'notes-chrome': named }), g, dynamic)).toThrow(expect.objectContaining({ hint: expect.stringContaining('without element_ids') }));
-        const cut = read({ '/p': followed(3, 3) }, { complete: false });
-        expect(() => checkFinding(file([g], both, { 'assets-chrome': varies, 'notes-chrome': cut }), g, dynamic)).toThrow(/More elements changed/);
+        expect(() => checkFinding(file([g], both, { 'assets-chrome': varies, 'notes-chrome': read({ '/p': followed(3, 3) }, false) }), g, dynamic)).toThrow(/More elements changed/);
       });
 
-      it('is refused when any changed text inside its rectangles changed once, whatever else on the page varies', () => {
-        const mixed = read({ '/p[1]': followed(1, 3), '/clock': followed(3, 3, at(500, 500)) });
-        expect(() => checkFinding(file([g], both, { 'assets-chrome': varies, 'notes-chrome': mixed }), g, dynamic)).toThrow(/"Notes"\) differed in 1 of 3/);
-        // The one-off edit is elsewhere on the page, outside this group's rectangles.
-        const elsewhere = read({ '/p[1]': followed(1, 3, at(500, 500)), '/clock': followed(3, 3) });
-        expect(() => checkFinding(file([g], both, { 'assets-chrome': varies, 'notes-chrome': elsewhere }), g, dynamic)).not.toThrow();
+      it('answers for the changed text that lies mostly inside its rectangles, and for no other', () => {
+        const history = (elements: Record<string, ReturnType<typeof followed>>) => file([g], both, { 'assets-chrome': varies, 'notes-chrome': read(elements) });
+        // An edited line inside the group's rectangle is refused, whatever else on the page varies.
+        expect(() => checkFinding(history({ '/p[1]': followed(1, 3), '/clock': followed(3, 3, { box: at(500, 500) }) }), g, dynamic)).toThrow(/"Notes"\) differed in 1 of 3/);
+        // The edited line is elsewhere on the page.
+        expect(() => checkFinding(history({ '/p[1]': followed(1, 3, { box: at(500, 500) }), '/clock': followed(3, 3) }), g, dynamic)).not.toThrow();
+        // A rectangle drawn a little too generously touches the heading above the clock; the heading is not the group's.
+        expect(() => checkFinding(history({ '/h1': followed(1, 3, { box: { x: 0, y: -26, width: 300, height: 30 } }), '/clock': followed(3, 3) }), g, dynamic)).not.toThrow();
+        // An image in the rectangle that differs on every run does not count against it.
+        expect(() => checkFinding(history({ '/img': followed(0, 3, { kind: 'state' }), '/clock': followed(3, 3) }), g, dynamic)).not.toThrow();
       });
     });
   });
@@ -247,9 +260,15 @@ describe('summarize', () => {
   });
 
   it('names the dynamic element with its area, since the area can hold a change judged otherwise', () => {
-    const clock = group({ id: 'g1', finding: finding('dynamic'), elements: ['n|/html/body/span'], kinds: ['text'], members: [member('x')] });
-    const heading = group({ id: 'g2', finding: finding('expected'), elements: ['n|/html/body/h1'], kinds: ['text'], members: [member('x')] });
+    const clock = group({ id: 'g1', finding: finding('dynamic'), elements: ['n|/html/body/span'], members: [member('x')] });
+    const heading = group({ id: 'g2', finding: finding('expected'), elements: ['n|/html/body/h1'], members: [member('x')] });
     expect(summarize(file([clock, heading])).regionAreas).toEqual([{ screenshotId: 'x', areaIds: ['a1'], elementIds: ['/html/body/span'], groupId: 'g1' }]);
+    // A group from the AI summary names no elements; the ones the history followed inside its rectangles are named.
+    const inside = { kind: 'text', differentIn: 3, compared: 3, box: rect };
+    const outside = { kind: 'text', differentIn: 1, compared: 3, box: { x: rect.x + 900, y: rect.y + 900, width: 10, height: 10 } };
+    const ai = group({ id: 'g1', kind: 'ai_change', finding: finding('dynamic'), members: [member('x')] });
+    const withHistory = file([ai], {}, { x: { complete: true, elements: { '/html/body/span': inside, '/html/body/h1': outside } } });
+    expect(summarize(withHistory).regionAreas).toEqual([{ screenshotId: 'x', areaIds: ['a1'], elementIds: ['/html/body/span'], groupId: 'g1' }]);
   });
 });
 
@@ -352,8 +371,20 @@ describe('review tools, end to end', () => {
     expect(data(history).elements.map((e: { pattern: string }) => e.pattern)).toContain('new_in_this_build');
     const refused = await registry.call('smartui_submit_review_finding', reasoned);
     expect(data(refused).error.message).toContain('differed in 1 of 2 build-to-build comparisons');
-    expect(data(refused).error.message).toContain('it changed once');
+    expect(data(refused).error.message).toContain('that is an edit');
     expect(data(await registry.call('smartui_get_review_next', REF)).progress.reviewed).toBe(0);
+  });
+
+  it('does not fail a build on a bug whose screenshot was fixed and uploaded again', async () => {
+    const { api, registry } = setup();
+    await registry.call('smartui_get_review_next', REF);
+    await registry.call('smartui_get_change_evidence', { ...REF, screenshot_id: 'ss-chrome', area_ids: ['a1'] });
+    await registry.call('smartui_submit_review_finding', { ...REF, group_id: 'g1', verdict: 'bug', description: 'Heading is wrong' });
+    expect(data(await registry.call('smartui_finish_review', REF))).toMatchObject({ outcome: 'fail', proposed_actions: { reject_screenshot_ids: ['ss-chrome', 'ss-firefox'] } });
+    // The fix is uploaded under the same build name: the rows have a new revision and, with no difference left, are approved.
+    api.screenshots = { ...api.screenshots, screenshots: api.screenshots.screenshots.map((s) => (s.name === 'Account' ? { ...s, status: 'approved' as const, revision: 'fixed' } : s)) };
+    const finished = await registry.call('smartui_finish_review', REF);
+    expect(data(finished)).toMatchObject({ outcome: 'needs_person', build_changed: { screenshots_changed: 2 }, proposed_actions: { reject_screenshot_ids: [], approve_screenshot_ids: [] } });
   });
 
   it('says on resume and on finish that the build changed after the review was planned', async () => {
@@ -361,8 +392,11 @@ describe('review tools, end to end', () => {
     await registry.call('smartui_get_review_next', REF);
     await registry.call('smartui_get_change_evidence', { ...REF, screenshot_id: 'ss-chrome', area_ids: ['a1'] });
     await registry.call('smartui_submit_review_finding', { ...REF, group_id: 'g1', verdict: 'expected', description: 'Heading renamed', reason: 'PR #4012 renames it' });
-    // Acting on the review does not make its plan out of date: an approval, or a move to the baseline, which also gives the row a new revision.
-    api.screenshots = { ...api.screenshots, screenshots: api.screenshots.screenshots.map((s) => (s.id === 'ss-firefox' ? { ...s, status: 'moved' as const, revision: 'after-move' } : s)) };
+    // Acting on the review does not make its plan out of date: an approval leaves the revision alone, and a move to the baseline has its own status.
+    const acted = api.screenshots.screenshots;
+    api.screenshots = { ...api.screenshots, screenshots: acted.map((s) => (s.id === 'ss-firefox' ? { ...s, status: 'approved' as const } : s)) };
+    expect(data(await registry.call('smartui_get_review_next', REF)).build_changed).toBeUndefined();
+    api.screenshots = { ...api.screenshots, screenshots: acted.map((s) => (s.id === 'ss-firefox' ? { ...s, status: 'moved' as const, revision: 'after-move' } : s)) };
     expect(data(await registry.call('smartui_get_review_next', REF)).build_changed).toBeUndefined();
     // "Login" was approved when the review was planned; it is uploaded again and now differs. "Account" on chrome is compared again.
     const login = screenshot({ id: 'ss-login', name: 'Login', status: 'changes_found', revision: 'r2' });

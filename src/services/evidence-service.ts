@@ -120,7 +120,7 @@ export class EvidenceService {
   async diffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
     const location = screenshotLocation(screenshot.artefacts);
     const key = location ? diffBoxesKey(location, screenshot.id) : null;
-    return key ? readDiffBoxes(this.deps.artefacts, key, screenshot.revision) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key, screenshot) : null;
   }
 
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
@@ -210,7 +210,7 @@ export class EvidenceService {
   private async layoutDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
     const location = screenshotLocation(screenshot.artefacts);
     const key = location ? layoutDiffsKey(location, screenshot.id) : null;
-    return key ? readDiffBoxes(this.deps.artefacts, key, screenshot.revision) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key, screenshot) : null;
   }
 
   // A build's strategy never changes, so the build is looked up once.
@@ -254,7 +254,7 @@ export class EvidenceService {
     const value = detached(async () => {
       const { baseline, current } = screenshot.artefacts;
       if (!baseline || !current) return null;
-      const [a, b] = await Promise.all([this.deps.artefacts.get(baseline, screenshot.revision), this.deps.artefacts.get(current, screenshot.revision)]);
+      const [a, b] = await Promise.all([this.deps.artefacts.get(baseline, screenshot), this.deps.artefacts.get(current, screenshot)]);
       if (!a || !b) return null;
       return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
     });
@@ -272,12 +272,12 @@ export class EvidenceService {
   // Web screenshots carry the page structure captured with them; a PDF page's elements are its text, read from the PDF.
   async elementsOf(screenshot: Screenshot, side: 'baseline' | 'current'): Promise<PageElement[] | null> {
     const imageKey = screenshot.artefacts[side];
-    if (!screenshot.document) return (await readElements(this.deps.artefacts, elementsKeyForImage(imageKey), screenshot.revision))?.elements ?? null;
+    if (!screenshot.document) return (await readElements(this.deps.artefacts, elementsKeyForImage(imageKey), screenshot))?.elements ?? null;
     const image = imageKey ? buildLocation(imageKey) : null;
     const orgPrefix = screenshotLocation(screenshot.artefacts)?.orgPrefix;
     if (!image || !orgPrefix) return null;
     const documentId = await this.documentId(image.projectId, image.buildId, screenshot.document.name);
-    const pdf = documentId ? await this.deps.artefacts.get(sourcePdfKey(orgPrefix, image.projectId, image.buildId, documentId), screenshot.revision) : null;
+    const pdf = documentId ? await this.deps.artefacts.get(sourcePdfKey(orgPrefix, image.projectId, image.buildId, documentId), screenshot) : null;
     // A PDF that cannot be read in time is treated like one with no text: the areas get image crops instead.
     return pdf ? withTimeout(this.deps.pdfText.pageElements(pdf, screenshot.document.page), PDF_TEXT_TIMEOUT_MS).catch(() => null) : null;
   }
@@ -380,7 +380,7 @@ export class EvidenceService {
   }
 
   async imageSize(screenshot: Screenshot): Promise<{ width: number; height: number } | null> {
-    const image = screenshot.artefacts.current ? await this.deps.artefacts.get(screenshot.artefacts.current, screenshot.revision) : null;
+    const image = screenshot.artefacts.current ? await this.deps.artefacts.get(screenshot.artefacts.current, screenshot) : null;
     return image ? this.deps.cropper.size(image) : null;
   }
 
@@ -408,7 +408,7 @@ export class EvidenceService {
       diff: side === 'baseline' ? (screenshot.artefacts.baselineDiff ?? screenshot.artefacts.diff) : screenshot.artefacts.diff,
     };
     const entries = await Promise.all(
-      CROP_ROLES.map(async (role) => [role, keys[role] ? await this.deps.artefacts.get(keys[role], screenshot.revision) : null] as const),
+      CROP_ROLES.map(async (role) => [role, keys[role] ? await this.deps.artefacts.get(keys[role], screenshot) : null] as const),
     );
     return Object.fromEntries(entries.filter((entry): entry is [CropRole, Buffer] => entry[1] !== null));
   }

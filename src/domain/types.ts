@@ -99,6 +99,8 @@ export interface Screenshot {
   // name, a new comparison (also after a region change), a baseline that was replaced. Files kept for one revision
   // are not trusted for another. Never returned to the agent.
   revision: string;
+  // When this row was read from SmartUI: a file confirmed after that is at least as new as the row.
+  listedAt: number;
 }
 
 export interface DocumentPage {

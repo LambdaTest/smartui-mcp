@@ -47,7 +47,7 @@ export const getScreenshotHistory = defineTool({
     'for each element its text in every build with a count of how often it differed. Use it before calling a change ' +
     'dynamic (content that varies on every run) or before proposing an ignore region: one build cannot tell a value ' +
     'that always changes from one that changed once. Leave element_ids out to follow the elements whose content ' +
-    `changed in this build. Looks at ${HISTORY.DEFAULT_BUILDS} earlier builds on the same branch by default, ${HISTORY.MAX_BUILDS} at most. Read-only.`,
+    `changed in this build (the first ${HISTORY.MAX_ELEMENTS} are listed; a review checks a dynamic verdict against all of them). Looks at ${HISTORY.DEFAULT_BUILDS} earlier builds on the same branch by default, ${HISTORY.MAX_BUILDS} at most. Read-only.`,
   input: z
     .object({
       project_id: projectId,
@@ -68,14 +68,15 @@ export const getScreenshotHistory = defineTool({
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
       { builds: input.builds, elementIds: input.element_ids },
     );
-    // An open review of this build checks a dynamic verdict against what was read here. The history follows text and
-    // presence, so an element with neither (an image, an empty box) says nothing either way and is left out.
-    const followed = result.elements.filter((element) => element.values.some((value) => value.state === 'absent' || (value.state === 'present' && value.text)));
-    await review.recordHistory(input.project_id, input.build_id, input.screenshot_id, {
-      changedRead: input.element_ids === undefined,
-      complete: result.changedElementsLeftOut === 0,
-      elements: Object.fromEntries(followed.map((element) => [element.elementId, { differentIn: element.differentIn, compared: element.compared, box: element.box }])),
-    });
+    // An open review of this build checks a dynamic verdict against the read that follows everything that changed.
+    if (input.element_ids === undefined) {
+      await review.recordHistory(input.project_id, input.build_id, input.screenshot_id, {
+        complete: result.changedElementsLeftOut === 0,
+        elements: Object.fromEntries(result.elements.map((element) => [element.elementId, { kind: element.change ?? '', differentIn: element.differentIn, compared: element.compared, box: element.box }])),
+      });
+    }
+    const shown = result.elements.slice(0, HISTORY.MAX_ELEMENTS);
+    const notShown = result.elements.length - shown.length + result.changedElementsLeftOut;
     return {
       summary: summary(result),
       data: {
@@ -88,9 +89,9 @@ export const getScreenshotHistory = defineTool({
           ...(entry.screenshot ? { screenshot_id: entry.screenshot.id, status: entry.screenshot.status, mismatch_percentage: entry.screenshot.mismatchPercentage } : {}),
         })),
         elements_from: result.elementsFrom,
-        elements: result.elements.map(presentElement),
+        elements: shown.map(presentElement),
         ...(result.unknownElementIds.length ? { element_ids_not_found: result.unknownElementIds } : {}),
-        ...(result.changedElementsLeftOut > 0 ? { more_changed_elements: result.changedElementsLeftOut } : {}),
+        ...(notShown > 0 ? { more_changed_elements: notShown } : {}),
       },
     };
   },

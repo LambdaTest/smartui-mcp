@@ -1,4 +1,4 @@
-import type { ElementPair } from '../domain/dom-diff.js';
+import type { ChangeKind, ElementPair } from '../domain/dom-diff.js';
 import { pairElements } from '../domain/dom-diff.js';
 import type { PageElement } from '../domain/elements.js';
 import type { Box, Build, Screenshot } from '../domain/types.js';
@@ -11,6 +11,8 @@ export const HISTORY = {
   DEFAULT_BUILDS: 3,
   MAX_BUILDS: 5,
   MAX_ELEMENTS: 10,
+  // How many changed elements a read without ids follows. Following one costs no request, so the limit is only on what a review keeps.
+  MAX_FOLLOWED: 200,
   BUILD_PAGE: 25,
   // How far down the build list the given build is looked for.
   MAX_BUILDS_SCANNED: 200,
@@ -36,6 +38,8 @@ export interface ElementHistory {
   tag: string;
   // Where the element is on the screenshot of the build asked about (on its baseline, for one removed in this build).
   box: Box;
+  // The kind of change that made a read without ids follow it; null for an element asked for by id.
+  change: ChangeKind | null;
   // Newest first; the first entry is the build asked about.
   values: ElementValue[];
   differentIn: number;
@@ -57,7 +61,7 @@ export interface ScreenshotHistory {
   elementsFrom: 'given' | 'changed_in_this_build' | 'none';
   unknownElementIds: string[];
   pageDataAvailable: boolean;
-  // Changed elements left out of a read that was not given ids, because one read follows a limited number.
+  // Changed elements a read without ids did not follow, because it follows a limited number.
   changedElementsLeftOut: number;
 }
 
@@ -68,6 +72,7 @@ export interface HistoryServiceDeps {
 
 interface Target {
   element: PageElement;
+  change: ChangeKind | null;
   // The side of this build's comparison the element was found on; an element removed in this build exists only in its baseline.
   side: 'current' | 'baseline';
 }
@@ -124,7 +129,7 @@ export class HistoryService {
     const find = (id: string, prefer: 'current' | 'baseline' = 'current'): Target | null => {
       for (const side of prefer === 'baseline' ? (['baseline', 'current'] as const) : (['current', 'baseline'] as const)) {
         const element = (side === 'current' ? current : baseline)?.find((e) => e.elementId === id);
-        if (element) return { element, side };
+        if (element) return { element, side, change: null };
       }
       return null;
     };
@@ -136,15 +141,19 @@ export class HistoryService {
     if (!current || !baseline) return { targets: [], from: 'changed_in_this_build', unknown: [], leftOut: 0 };
     // Without ids, the question is about what changed in this build: is each of those a one-off or a habit?
     const { areas } = await this.deps.evidence.areas(screenshot);
-    const dom = await this.deps.evidence.domChanges(screenshot, areas);
-    const wanted = new Map<string, 'current' | 'baseline'>();
+    // Every change is followed, not the first few of each area: a review checks its verdicts against this read.
+    const dom = await this.deps.evidence.domChanges(screenshot, areas, { maxChanges: Number.MAX_SAFE_INTEGER });
+    const wanted = new Map<string, ChangeKind>();
     for (const area of dom.byArea.values()) {
       for (const change of area?.changes ?? []) {
-        if (OWN_CONTENT_KINDS.has(change.kind) && !change.knockOn && !wanted.has(change.elementId)) wanted.set(change.elementId, change.kind === 'missing' ? 'baseline' : 'current');
+        if (OWN_CONTENT_KINDS.has(change.kind) && !change.knockOn && !wanted.has(change.elementId)) wanted.set(change.elementId, change.kind);
       }
     }
-    const found = [...wanted].map(([id, side]) => find(id, side)).filter((t): t is Target => t !== null);
-    return { targets: found.slice(0, HISTORY.MAX_ELEMENTS), from: 'changed_in_this_build', unknown: [], leftOut: Math.max(0, found.length - HISTORY.MAX_ELEMENTS) };
+    const found = [...wanted].flatMap(([id, kind]) => {
+      const target = find(id, kind === 'missing' ? 'baseline' : 'current');
+      return target ? [{ ...target, change: kind }] : [];
+    });
+    return { targets: found.slice(0, HISTORY.MAX_FOLLOWED), from: 'changed_in_this_build', unknown: [], leftOut: Math.max(0, found.length - HISTORY.MAX_FOLLOWED) };
   }
 
   private async elementHistories(
@@ -173,7 +182,7 @@ export class HistoryService {
         values.get(target)!.push(valueOf(entry.build, pairs.find((p) => p.current === target.element)?.baseline ?? null));
       }
     }
-    return targets.map((target) => summarise(target.element, values.get(target)!));
+    return targets.map((target) => ({ ...summarise(target.element, values.get(target)!), change: target.change }));
   }
 }
 
@@ -202,5 +211,5 @@ export function summarise(element: Pick<PageElement, 'elementId' | 'tag' | 'box'
           : differentIn === 1 && differs[0] === true && values[0] === known[0]
             ? 'new_in_this_build'
             : 'changes_sometimes';
-  return { elementId: element.elementId, tag: element.tag, box: element.box, values, differentIn, compared, pattern };
+  return { elementId: element.elementId, tag: element.tag, box: element.box, change: null, values, differentIn, compared, pattern };
 }

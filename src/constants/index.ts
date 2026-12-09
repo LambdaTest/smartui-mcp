@@ -54,8 +54,9 @@ export const CACHE = {
   PRUNE_EVERY_BYTES: 64 * 1024 * 1024,
   // A kept file is checked against SmartUI once it has gone this long unconfirmed, whatever its screenshot's row says.
   RECHECK_MS: 24 * 60 * 60 * 1000,
-  // How many screenshot revisions a kept file remembers being confirmed under; one file serves several rows.
-  MAX_REVISIONS: 32,
+  // How many screenshot revisions a kept file remembers being confirmed under; one file serves several rows (a
+  // PDF, every page of it).
+  MAX_REVISIONS: 1024,
 } as const;
 
 // How long an answer from SmartUI is reused instead of asked for again.

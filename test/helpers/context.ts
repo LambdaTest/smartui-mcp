@@ -39,9 +39,12 @@ export class FakeDiffer implements PixelDiffer {
   boxes: Box[] = [];
   calls = 0;
 
-  async diffBoxes(): Promise<Box[]> {
+  // Set to work the boxes out from the two images, as the real one does; otherwise boxes is returned.
+  compare: ((baseline: Buffer, current: Buffer) => Box[]) | null = null;
+
+  async diffBoxes(baseline: Buffer, current: Buffer): Promise<Box[]> {
     this.calls += 1;
-    return this.boxes;
+    return this.compare ? this.compare(baseline, current) : this.boxes;
   }
 }
 
@@ -55,6 +58,7 @@ export class FakePdfText implements PdfTextReader {
 // keptFiles puts the real download cache between the tools and the fake API, as the server has it.
 export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; maxScreenshots?: number; writes?: WriteMode; now?: () => number; keptFiles?: boolean } = {}) {
   const api = new FakeSmartUIApi();
+  if (options.now) api.now = options.now;
   const cropper = new FakeCropper();
   const differ = new FakeDiffer();
   const pdfText = new FakePdfText();
