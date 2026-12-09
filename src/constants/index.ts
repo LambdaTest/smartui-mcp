@@ -72,6 +72,9 @@ export const REUSE = {
   PROJECT_LIST_MS: 60_000,
   // Regions, build and diff-box caches expire after this so a change made in the dashboard is picked up on the next read.
   EVIDENCE_CACHE_MS: 60_000,
+  // A project's GDPR flag that could not be read is not asked for again before this, so a failing build endpoint
+  // does not hold up every tool call that gives links.
+  UNKNOWN_GDPR_MS: 60_000,
 } as const;
 
 export const LOCAL_FILES = {

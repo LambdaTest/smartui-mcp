@@ -9,15 +9,17 @@ import { build, screenshot } from './helpers/fixtures.js';
 const P = '01M8XDBAG6Q1BF5WB57J9RPFFV';
 const BID = '505fe274-0308-4c04-af66-4bda3d7e30bf';
 
-function apiAnswering(project: unknown) {
+function apiAnswering(project: unknown, status = 200) {
   const urls: URL[] = [];
+  const clock = { at: 1_000_000 };
   const fetchImpl = vi.fn(async (input: string | URL | Request) => {
     const url = new URL(String(input));
     urls.push(url);
+    if (status !== 200) return new Response('bad request', { status });
     return new Response(JSON.stringify({ data: [{ buildId: BID, projectId: P, name: 'b1', buildNumber: 1 }], total: 1, ...(project === undefined ? {} : { project }) }));
   });
   const http = new HttpClient({ baseUrl: 'https://api.example.com', authorization: () => basicAuthorization('u', 'k'), fetchImpl: fetchImpl as unknown as typeof fetch, sleep: async () => {} });
-  return { api: new DesSmartUIApi(http), urls };
+  return { api: new DesSmartUIApi(http, () => clock.at), urls, clock };
 }
 
 describe('the GDPR flag of a project', () => {
@@ -37,11 +39,28 @@ describe('the GDPR flag of a project', () => {
     expect(urls[0]!.searchParams.get('limit')).toBe('1');
   });
 
-  it('is unknown when the response does not carry it, and is asked for again next time', async () => {
-    const { api, urls } = apiAnswering(undefined);
+  it('is asked for once by callers that ask at the same time', async () => {
+    const { api, urls } = apiAnswering({ gdprCompliance: true });
+    expect(await Promise.all([api.projectGdpr(P), api.projectGdpr(P), api.projectGdpr(P)])).toEqual([true, true, true]);
+    expect(urls).toHaveLength(1);
+  });
+
+  it('is unknown when the response does not carry it, and is not asked for again for a minute', async () => {
+    const { api, urls, clock } = apiAnswering(undefined);
     expect(await api.projectGdpr(P)).toBeNull();
+    clock.at += 59_000;
+    expect(await api.projectGdpr(P)).toBeNull();
+    expect(urls).toHaveLength(1);
+    clock.at += 2_000;
     expect(await api.projectGdpr(P)).toBeNull();
     expect(urls).toHaveLength(2);
+  });
+
+  it('is unknown, without failing the caller, when the build endpoint fails', async () => {
+    const { api, urls } = apiAnswering(undefined, 400);
+    await expect(api.projectGdpr(P)).resolves.toBeNull();
+    await expect(api.projectGdpr(P)).resolves.toBeNull();
+    expect(urls).toHaveLength(1);
   });
 });
 

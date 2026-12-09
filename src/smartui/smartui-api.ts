@@ -241,6 +241,9 @@ export class DesSmartUIApi implements SmartUIApi {
   private readonly projectLists = new Map<string, { at: number; value: Promise<Project[]> }>();
   // Set when the project is created and never changed, so it is kept for the life of the process.
   private readonly gdpr = new Map<string, boolean>();
+  // Lookups under way, shared by every caller, and the time each project's flag last could not be read.
+  private readonly gdprLookups = new Map<string, Promise<boolean | null>>();
+  private readonly gdprUnknownAt = new Map<string, number>();
 
   // The project list is slow on a large account, and paging through it asks for the same list each time.
   listProjects(search?: string): Promise<Project[]> {
@@ -290,16 +293,29 @@ export class DesSmartUIApi implements SmartUIApi {
     return { builds, total: builds.length > 0 ? Math.max(total, page.offset + builds.length) : total };
   }
 
-  async projectGdpr(projectId: string): Promise<boolean | null> {
+  projectGdpr(projectId: string): Promise<boolean | null> {
     const known = this.gdpr.get(projectId);
-    if (known !== undefined) return known;
-    try {
-      this.builds(projectId, await this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } }));
-    } catch (error) {
-      if (error instanceof AppError && error.code === ErrorCode.Cancelled) throw error;
-      return null;
+    if (known !== undefined) return Promise.resolve(known);
+    const aborted = cancelledIfAborted<boolean | null>();
+    if (aborted) return aborted;
+    const unknownAt = this.gdprUnknownAt.get(projectId);
+    if (unknownAt !== undefined && this.now() - unknownAt < REUSE.UNKNOWN_GDPR_MS) return Promise.resolve(null);
+    let lookup = this.gdprLookups.get(projectId);
+    if (!lookup) {
+      // Shared by every caller, so run it detached from any one call's signal and race each caller against its own.
+      lookup = detached(async () => {
+        try {
+          this.builds(projectId, await this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } }));
+        } catch {
+          // Without the flag there are no links; the tool itself goes on.
+        }
+        const flag = this.gdpr.get(projectId) ?? null;
+        if (flag === null) this.gdprUnknownAt.set(projectId, this.now());
+        return flag;
+      }).finally(() => this.gdprLookups.delete(projectId));
+      this.gdprLookups.set(projectId, lookup);
     }
-    return this.gdpr.get(projectId) ?? null;
+    return raceCancel(lookup);
   }
 
   // Every build response also names its project, so the project's GDPR flag is noted from it on the way.
