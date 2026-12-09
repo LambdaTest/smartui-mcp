@@ -110,6 +110,19 @@ describe('CachedArtefactStore', () => {
     expect(String(second)).toBe('new');
   });
 
+  it('does not take a file for current when it was uploaded again while it was being read', async () => {
+    const time = clock();
+    let stored = 'green button';
+    // The read takes two seconds; the answer is what storage held when it was asked.
+    const source = { readArtefact: vi.fn(async (): Promise<Read> => { const sent = stored; time.later(2_000); return fresh(sent, `"${sent}"`); }) };
+    const store = new CachedArtefactStore(source, { dir: tempDir(), now: time.now });
+    const reading = store.get('k.png', time.row('r1'));
+    stored = 'red button';
+    await reading;
+    // The row read after the upload has a new revision, and the copy was asked for before that row was read.
+    expect(String(await store.get('k.png', time.row('r2')))).toBe('red button');
+  });
+
   it('serves one file to all the screenshot rows that use it for one download and nothing more', async () => {
     const dir = tempDir();
     const time = clock();

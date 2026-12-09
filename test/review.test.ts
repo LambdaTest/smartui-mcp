@@ -187,6 +187,8 @@ describe('checkFinding', () => {
         expect(() => checkFinding(history({ '/p[1]': followed(1, 3, { box: at(500, 500) }), '/clock': followed(3, 3) }), g, dynamic)).not.toThrow();
         // A rectangle drawn a little too generously touches the heading above the clock; the heading is not the group's.
         expect(() => checkFinding(history({ '/h1': followed(1, 3, { box: { x: 0, y: -26, width: 300, height: 30 } }), '/clock': followed(3, 3) }), g, dynamic)).not.toThrow();
+        // A rectangle drawn round the few changed words of a full-width line stands for that line.
+        expect(() => checkFinding(history({ '/h1': followed(1, 3, { box: { x: -5, y: -6, width: 1216, height: 28 } }) }), g, dynamic)).toThrow(/differed in 1 of 3/);
         // An image in the rectangle that differs on every run does not count against it.
         expect(() => checkFinding(history({ '/img': followed(0, 3, { kind: 'state' }), '/clock': followed(3, 3) }), g, dynamic)).not.toThrow();
       });

@@ -89,7 +89,9 @@ const MOSTLY = 0.5;
 
 // The changed elements a group stands for on one of its screenshots, among those the history read followed. A group
 // the review made itself names its elements. A group from the AI summary, or a pixel change, names none: its
-// elements are the ones that lie mostly inside its rectangles, so a neighbour its box only touches is not counted.
+// elements are the ones a rectangle of it mostly covers, or that mostly cover a rectangle. The first is a box drawn
+// round an element, the second a box drawn round the changed pixels inside one (a few words of a full-width line);
+// a neighbour the box only touches is neither.
 export function groupElements(file: ReviewFile, group: ReviewGroup, member: ReviewMember): string[] {
   const read = file.history[member.screenshotId];
   if (group.kind === 'page_change') {
@@ -97,18 +99,14 @@ export function groupElements(file: ReviewFile, group: ReviewGroup, member: Revi
     return group.elements.filter((element) => element.startsWith(prefix)).map((element) => element.slice(prefix.length));
   }
   if (!read) return [];
-  return Object.entries(read.elements).filter(([, element]) => shareInside(element.box, member.rects) >= MOSTLY).map(([id]) => id);
+  return Object.entries(read.elements).filter(([, element]) => member.rects.some((rect) => mostlyOverlap(element.box, rect))).map(([id]) => id);
 }
 
-function shareInside(box: Box, rects: readonly Box[]): number {
-  const area = box.width * box.height;
-  if (area <= 0) return 0;
-  const covered = rects.reduce((sum, rect) => {
-    const width = Math.min(box.x + box.width, rect.x + rect.width) - Math.max(box.x, rect.x);
-    const height = Math.min(box.y + box.height, rect.y + rect.height) - Math.max(box.y, rect.y);
-    return sum + (width > 0 && height > 0 ? width * height : 0);
-  }, 0);
-  return covered / area;
+function mostlyOverlap(a: Box, b: Box): boolean {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  const smaller = Math.min(a.width * a.height, b.width * b.height);
+  return width > 0 && height > 0 && smaller > 0 && (width * height) / smaller >= MOSTLY;
 }
 
 // One build cannot tell content that differs on every run from a change made once, so dynamic is taken only after the

@@ -105,6 +105,8 @@ export class CachedArtefactStore implements ArtefactStore {
       if (!known) await this.writeKept(file, { ...kept, revisions: remember(row.revision, kept.revisions) });
       return cached;
     }
+    // What comes back is the file as it was when it was asked for, so that is the moment it is confirmed at.
+    const askedAt = this.now();
     let read: ArtefactRead;
     try {
       read = await this.source.readArtefact(key, kept?.version ?? null);
@@ -120,10 +122,10 @@ export class CachedArtefactStore implements ArtefactStore {
     // Storage that gives no version sends the file every time; the same bytes are the same file.
     if (read.status === 'unchanged' || (cached && read.bytes.equals(cached))) {
       const version = read.status === 'fresh' ? read.version : (kept?.version ?? null);
-      await this.writeKept(file, { version, revisions: remember(row.revision, kept?.revisions ?? []), checkedAt: this.now() });
+      await this.writeKept(file, { version, revisions: remember(row.revision, kept?.revisions ?? []), checkedAt: askedAt });
       return cached;
     }
-    await this.write(file, read.bytes, { version: read.version, revisions: [row.revision], checkedAt: this.now() });
+    await this.write(file, read.bytes, { version: read.version, revisions: [row.revision], checkedAt: askedAt });
     return read.bytes;
   }
 

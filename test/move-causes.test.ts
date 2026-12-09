@@ -172,6 +172,20 @@ describe('explainResizes', () => {
     expect(changes.get('resized /html/body/div')).toEqual(follows('/html/body/div/main'));
   });
 
+  it('takes a dialog, a table cell or a flex item narrowed with a flexible child inside as the start, since their styles do not say they wrap it', () => {
+    const box = (display: string, position: string, width: number) => [
+      as('block', el(main, 0, 0, 1000, 600)),
+      { ...as(display, el(row, 100, 100, width, 200)), styles: { display, position, width: `${width}px` } },
+      as('block', el(`${row}/img`, 100, 100, 40, 40)),
+      as('block', el(`${row}/p`, 140, 100, width - 40, 40, 'A long line of text')),
+    ];
+    for (const [display, position] of [['block', 'fixed'], ['block', 'absolute'], ['table-cell', 'static'], ['flex', 'static']] as const) {
+      const changes = changesIn(box(display, position, 300), box(display, position, 240));
+      expect(changes.get(`resized ${row}`), `${display} ${position}`).toEqual(origin);
+      expect(changes.get(`resized ${row}/p`), `${display} ${position}`).toEqual(follows(row));
+    }
+  });
+
   it('reads an inline wrapper around one child as following the child', () => {
     const pair = (width: number) => [as('block', el(main, 0, 0, 1000, 600)), as('inline-block', el(row, 100, 100, width, 50)), as('inline', el(`${row}/span`, 100, 100, width, 50, 'Label'))];
     const changes = changesIn(pair(400), pair(350));

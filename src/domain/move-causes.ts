@@ -332,25 +332,23 @@ function strip(candidate: Candidate): MoveCause {
   return cause;
 }
 
-// Kinds of box CSS sizes to their content: these are as wide as what is inside them.
-const SHRINK_TO_FIT_DISPLAYS: ReadonlySet<string> = new Set(['inline', 'inline-block', 'inline-flex', 'inline-grid', 'inline-table', 'table', 'table-cell']);
-const OUT_OF_FLOW_POSITIONS: ReadonlySet<string> = new Set(['absolute', 'fixed']);
+// Inline boxes are as wide as what is inside them unless given a width, which is why a page uses one.
+const INLINE_DISPLAYS: ReadonlySet<string> = new Set(['inline', 'inline-block', 'inline-flex', 'inline-grid', 'inline-table']);
 
 // Whether a container's captured width is set by its children. Boxes alone cannot tell a container that wraps its
 // content from one with a width of its own whose children fill it, so the page's own styles decide:
-// - CSS sizes an inline or table box, or one taken out of the flow, to its content;
 // - a wrapper that paints nothing is captured as the union of its children, not as its CSS box, which shows when
 //   its box changed by a different amount than its CSS width did (a full-width flex row whose box grew with a child);
-// - anything else has a width of its own, and a change of it comes from above or starts there.
+// - an inline box wraps its content;
+// - anything else is taken to have a width of its own, so a change of it comes from above or starts there. That is
+//   the smaller claim where the styles do not say (a dialog, a table cell, a flex item): the container did change.
 // A capture without styles has only the boxes, and counts a container as a wrapper when its box is exactly that union.
 function widthComesFromChildren(pair: Matched, kids: readonly PageElement[]): boolean {
-  const { display, position } = pair.current.styles;
-  if (display !== undefined && (SHRINK_TO_FIT_DISPLAYS.has(display) || OUT_OF_FLOW_POSITIONS.has(position ?? ''))) return true;
   const before = pixels(pair.baseline.styles.width);
   const after = pixels(pair.current.styles.width);
-  if (before !== null && after !== null) {
-    return Math.abs(pair.current.box.width - pair.baseline.box.width - (after - before)) > UNION_TOLERANCE_PX;
-  }
+  if (before !== null && after !== null && Math.abs(pair.current.box.width - pair.baseline.box.width - (after - before)) > UNION_TOLERANCE_PX) return true;
+  const display = pair.current.styles.display;
+  if (display !== undefined) return INLINE_DISPLAYS.has(display);
   if (kids.length === 0) return false;
   const left = Math.min(...kids.map((k) => k.box.x));
   const right = Math.max(...kids.map((k) => k.box.x + k.box.width));
