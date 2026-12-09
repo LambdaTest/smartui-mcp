@@ -3,7 +3,8 @@ import type { ElementChange } from './dom-diff.js';
 export const CHANGE_LABELS = ['bug_candidate', 'dynamic_candidate', 'minor_drift', 'needs_verdict', 'knock_on'] as const;
 export type ChangeLabel = (typeof CHANGE_LABELS)[number];
 
-// Moves and size changes over this many pixels are visible layout breaks, the same bar Applitools' review uses.
+// Moves and size changes over this many pixels are visible layout breaks; up to this, sub-pixel rounding and
+// anti-aliasing shift elements between runs without anyone seeing it.
 export const DRIFT_LIMIT_PX = 3;
 
 export function labelChange(change: ElementChange): ChangeLabel {

@@ -40,7 +40,8 @@ export interface ProposalContext {
   isDocument?: boolean;
 }
 
-// The same bounds Applitools enforces: a region over half the screenshot hides too much, a tiny one is noise.
+// A region over half the screenshot hides more than it protects (a real change inside it goes unseen), and one under
+// 16 square pixels is noise.
 export const MAX_REGION_FRACTION = 0.5;
 export const MIN_REGION_AREA_PX = 16;
 
