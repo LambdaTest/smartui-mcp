@@ -79,7 +79,7 @@ export const getBuild = defineTool({
       }),
     ]);
     // comparison_strategy is what SmartUI stores for the build; layout mode is per screenshot, so the build may mix.
-    const comparison = modes
+    const comparison = modes?.complete
       ? {
           comparison: buildComparison(build.comparisonStrategy, modes),
           ...(modes.layout.length > 0

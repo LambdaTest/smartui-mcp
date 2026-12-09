@@ -131,6 +131,8 @@ const mappingSide = z.object({ screenshotId: str, rectangles: z.array(rawRegion)
 export const testinfoDto = z.object({
   data: z
     .object({
+      // How many screenshot names the build has, whatever page was asked for.
+      total: num,
       Screenshots: z
         .array(
           z.object({

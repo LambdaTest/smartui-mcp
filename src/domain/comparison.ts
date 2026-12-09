@@ -3,11 +3,10 @@
 // Ignore build can still hold layout snapshots.
 export type Comparison = 'strict' | 'smart_ignore' | 'layout';
 
-// The comparison a screenshot gets when it is not in layout mode, from the build's stored strategy.
+// The comparison a screenshot gets when it is not in layout mode, from the build's stored strategy, as the diff tools
+// decide it. A stored "layout" only means every name has some ignore type (images, text, ...), not layout itself.
 export function defaultComparison(strategy: string | null | undefined): Comparison {
-  if (strategy === 'p2p' || strategy === 'strict') return 'strict';
-  if (strategy === 'layout') return 'layout';
-  return 'smart_ignore';
+  return strategy === 'p2p' || strategy === 'strict' ? 'strict' : 'smart_ignore';
 }
 
 // The build as a whole: mixed when only some of its screenshot names are in layout mode.

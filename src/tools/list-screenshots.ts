@@ -45,7 +45,9 @@ export const listScreenshots = defineTool({
         return null;
       }),
     ]);
-    const layoutNames = new Set(modes?.layout ?? []);
+    // Read in part (a very large build), the modes are left out rather than guessed.
+    const known = modes?.complete ? modes : null;
+    const layoutNames = new Set(known?.layout ?? []);
     // A page of a PDF is never compared in layout mode.
     const comparisonOf = (screenshot: Screenshot) => (!screenshot.document && layoutNames.has(screenshot.name) ? 'layout' : defaultComparison(build.comparisonStrategy));
     // An omni build is in an omni project, which keeps its links should a response not name the project.
@@ -61,7 +63,7 @@ export const listScreenshots = defineTool({
         ...(buildUrl ? { build_dashboard_url: buildUrl } : {}),
         screenshots: items.map((screenshot) => {
           const url = links.screenshot(at, screenshot);
-          return { ...presentScreenshot(screenshot), ...(modes ? { comparison: comparisonOf(screenshot) } : {}), ...(url ? { dashboard_url: url } : {}) };
+          return { ...presentScreenshot(screenshot), ...(known ? { comparison: comparisonOf(screenshot) } : {}), ...(url ? { dashboard_url: url } : {}) };
         }),
         page: pageInfo,
       },
