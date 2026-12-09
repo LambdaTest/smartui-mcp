@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { buildComparison } from '../domain/comparison.js';
 import { normalizeText } from '../domain/elements.js';
 import type { Build, BuildIssue, Screenshot } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
@@ -6,6 +7,9 @@ import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { requireFound, type SmartUIApi } from '../smartui/smartui-api.js';
 import { buildId, projectId } from './inputs.js';
 import { countByStatus, presentBuild, presentNetworkErrors } from './present.js';
+
+// Names of layout-mode screenshots shown with a build; the count covers all of them.
+const MAX_LAYOUT_NAMES = 20;
 
 const RECENT_BUILDS_MAX = 20;
 const MAX_ERROR_PAGES = 20;
@@ -22,7 +26,9 @@ export const getBuild = defineTool({
     'the total. A build is always looked up inside a project; SmartUI has no lookup by build id alone. overall_status ' +
     'is the build\'s result as the dashboard shows it (approved, pending-approval, partially-rejected, rejected, error); ' +
     'use it to say whether a run passed or failed. status only says whether SmartUI finished processing (completed, ' +
-    'running): an errored build is completed too. With one build, ' +
+    'running): an errored build is completed too. comparison_strategy is the strategy SmartUI stores for the build; ' +
+    'with one build, comparison says how its screenshots are compared: strict, smart_ignore, layout, or mixed when ' +
+    'only some screenshots were taken in layout mode (layout_mode_screenshots names them). With one build, ' +
     'it lists per-status counts. When resources (stylesheets, images, fonts) failed to load while the pages were captured, ' +
     'it lists them per screenshot as network_errors. Errors and warnings recorded for the run itself, whether the ' +
     'SmartUI CLI reported them or SmartUI hit them while rendering or processing a snapshot, are grouped under ' +
@@ -64,7 +70,23 @@ export const getBuild = defineTool({
               'A build is looked up inside its project: if it belongs to another project, pass that project_id. smartui_list_projects lists the projects.',
             )
           : requireFound(await api.getLatestBuild(input.project_id), `Project ${input.project_id} has no builds.`);
-    const { screenshots } = await api.getBuildScreenshots(input.project_id, build.id, undefined, { fresh: true });
+    const [{ screenshots }, modes] = await Promise.all([
+      api.getBuildScreenshots(input.project_id, build.id, undefined, { fresh: true }),
+      // Without it the build has no comparison field; nothing else depends on it.
+      api.getLayoutModeNames(input.project_id, build.id).catch((error: unknown) => {
+        if (error instanceof AppError && error.code === ErrorCode.Cancelled) throw error;
+        return null;
+      }),
+    ]);
+    // comparison_strategy is what SmartUI stores for the build; layout mode is per screenshot, so the build may mix.
+    const comparison = modes
+      ? {
+          comparison: buildComparison(build.comparisonStrategy, modes),
+          ...(modes.layout.length > 0
+            ? { layout_mode_screenshots: { count: modes.layout.length, of: modes.names.length, names: modes.layout.slice(0, MAX_LAYOUT_NAMES) } }
+            : {}),
+        }
+      : {};
     const counts = countByStatus(screenshots);
     const needsReview = counts.changes_found + counts.under_review + counts.new;
     // Network errors are asked for only when the build recorded any; a build carries no such count for its issues, so those are always asked for.
@@ -86,7 +108,7 @@ export const getBuild = defineTool({
     return {
       summary: `Build ${build.number ?? build.name} (${build.overallStatus ?? 'unknown status'}${build.status && build.status !== build.overallStatus ? `; processing ${build.status}` : ''}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}${issuesNote}`,
       data: {
-        build: await present(build),
+        build: { ...(await present(build)), ...comparison },
         screenshot_count: screenshots.length,
         screenshot_status_counts: counts,
         ...(pages.length > 0

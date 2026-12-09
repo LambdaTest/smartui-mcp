@@ -102,7 +102,7 @@ export const screenshotDto = z.object({
 
 export const buildScreenshotsDto = z.object({
   screenshots: z.array(screenshotDto).nullish(),
-  build: z.object({ build_id: str, name: str, build_type: str }).nullish(),
+  build: z.object({ build_id: str, name: str, build_type: str, comparisonStrategy: str }).nullish(),
   project: z.object({ projectCategory: str }).nullish(),
 });
 
