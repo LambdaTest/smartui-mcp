@@ -72,8 +72,8 @@ describe('a review of a build with a stored AI summary', () => {
     const ctx = setup();
     ctx.api.aiSummaryStatuses = [status()];
     ctx.api.aiSummary = { state: 'ready', summary: summary({ content: [change('ai-1', 'Balance changed', [{ id: 'ss-1', boxes: [box(40, 30), box(40, 400)] }])] }) };
-    await ctx.registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account', variant: 'chrome' });
-    const early = await ctx.registry.call('smartui_submit_review_finding', { ...at, group_id: 'g1', verdict: 'bug', description: 'Balance is wrong' });
+    const started = await ctx.registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account', variant: 'chrome' });
+    const early = await ctx.registry.call('smartui_submit_review_finding', { ...at, group_id: data(started).next_group.group_id, verdict: 'bug', description: 'Balance is wrong' });
     expect(data(early).error.message).toContain('No evidence has been fetched for a1, a2 of screenshot ss-1.');
   });
 

@@ -11,7 +11,7 @@ import { buildId, projectId } from './inputs.js';
 // Starting a review writes a local review file, so these tools are not read-only; nothing in SmartUI changes.
 const WRITES_LOCAL_FILE = { readOnly: false, destructive: false, idempotent: true, openWorld: false };
 
-const groupId = z.string().regex(/^g\d{1,4}$/).describe('Group id such as g2, from smartui_get_review_next');
+const groupId = z.string().regex(/^g\d{1,4}(-[0-9a-f]{6})?$/).describe('Group id such as g2 or g2-5f3a1c, exactly as smartui_get_review_next returned it; it also says which review of the build the group is in');
 
 // Which review of the build a call is about: the one of the whole build when both are left out.
 const reviewScope = {
@@ -37,8 +37,9 @@ export const getReviewNext = defineTool({
     'Returns the overview, the next unjudged group and the screenshot areas whose evidence is needed before a ' +
     'finding is accepted. Progress is kept in a local file, so a review can be resumed. screenshot_name or variant ' +
     'reviews that page on its own, beside the review of the whole build: each has its own groups, findings and ' +
-    'result, and neither discards the other. Give the same screenshot_name and variant to ' +
-    'smartui_submit_review_finding and smartui_finish_review (scope in the result repeats them). A resumed review ' +
+    'result, and neither discards the other. Its group ids say which review they belong to, so ' +
+    'smartui_submit_review_finding needs only the group_id; give the same screenshot_name and variant to ' +
+    'smartui_finish_review (scope in the result repeats them). A resumed review ' +
     'whose build was uploaded or compared again since it was planned says so in ' +
     'build_changed: its groups are out of date, and restart: true plans it again. restart discards the findings ' +
     'recorded so far, and asks the user first when there are any. Nothing in SmartUI is changed, and no AI credits are spent.',
@@ -117,7 +118,6 @@ export const submitReviewFinding = defineTool({
     .object({
       project_id: projectId,
       build_id: buildId,
-      ...reviewScope,
       group_id: groupId,
       verdict: z.enum(VERDICTS).describe('bug, expected or dynamic'),
       description: z.string().trim().min(5).max(1000).describe('What changed, in plain words'),
@@ -137,7 +137,7 @@ export const submitReviewFinding = defineTool({
     const region = parts.every((p) => p !== undefined)
       ? { x: input.region_x!, y: input.region_y!, width: input.region_width!, height: input.region_height! }
       : undefined;
-    const progress = await context.review.submit(input.project_id, input.build_id, scopeOf(input), input.group_id, {
+    const progress = await context.review.submit(input.project_id, input.build_id, input.group_id, {
       verdict: input.verdict,
       description: input.description,
       reason: input.reason,

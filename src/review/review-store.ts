@@ -107,7 +107,8 @@ export class FileReviewStore implements ReviewStore {
 
 const SCOPE_TAG_CHARS = 12;
 
-function scopeTag(scope: ReviewScopeKey): string {
+// Names a scope in file names and in the group ids of its review; empty for the whole build.
+export function scopeTag(scope: ReviewScopeKey): string {
   if (!scope.screenshotName && !scope.variant) return '';
   return createHash('sha256').update(`${(scope.screenshotName ?? '').toLowerCase()}\n${(scope.variant ?? '').toLowerCase()}`).digest('hex').slice(0, SCOPE_TAG_CHARS);
 }

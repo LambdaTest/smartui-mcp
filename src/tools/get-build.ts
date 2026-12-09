@@ -150,15 +150,16 @@ async function findBuild(api: SmartUIApi, projectId: string, wanted: { number?: 
 }
 
 // Builds are listed newest first and numbered in the order they were made, so a number is found by its place in the
-// list: the first window says how far down to look, and each window after it halves what is left. SmartUI's search
-// is no use here, since it also matches the digits inside names, branches and commit ids and returns the newest of those.
+// list: the first window says about how far down to look, and each window after that halves what is left, which
+// also copes with numbers that have gaps. Should the list not be in number order after all, the place means
+// nothing, so a miss is confirmed by SmartUI's own search before it is reported. The search alone would not do: it
+// also matches the digits inside names, branches and commit ids, and returns the newest of those first.
 async function findBuildByNumber(api: SmartUIApi, projectId: string, number: number): Promise<Build> {
-  const missing = new NotFoundError(`Project ${projectId} has no build number ${number}.`, 'List its builds with last and page to see the numbers there are.');
   const tried = new Set<number>();
   let offset = 0;
   let low = 0;
   let high = Number.POSITIVE_INFINITY;
-  for (let step = 0; step < NUMBER_STEPS; step++) {
+  for (let step = 0; step < NUMBER_STEPS && !tried.has(offset); step++) {
     tried.add(offset);
     const { builds, total } = await api.findBuilds(projectId, { limit: NUMBER_WINDOW, offset });
     const match = builds.find((build) => build.number === number);
@@ -170,15 +171,19 @@ async function findBuildByNumber(api: SmartUIApi, projectId: string, number: num
     high = Math.min(high, total);
     if (number > newest) high = Math.min(high, offset);
     else if (number < oldest) low = Math.max(low, offset + builds.length);
-    // Between the newest and the oldest of this window, and not in it: a build that was deleted.
-    else throw missing;
-    if (low >= high) throw missing;
+    // Between the newest and the oldest of this window and not in it.
+    else break;
+    if (low >= high) break;
     const byDistance = offset + (newest - number) - Math.floor(NUMBER_WINDOW / 2);
-    const inRange = Math.min(Math.max(byDistance, low), high - 1);
-    offset = tried.has(inRange) ? Math.floor((low + high) / 2) : inRange;
-    if (tried.has(offset)) break;
+    offset = step === 0 ? Math.min(Math.max(byDistance, low), high - 1) : Math.floor((low + high) / 2);
   }
-  throw new NotFoundError(`Build number ${number} of project ${projectId} could not be found by its place in the build list.`, 'List the builds with last and page and take its build_id from there.');
+  for (let page = 0; page < SEARCH_PAGES; page++) {
+    const { builds, total } = await api.findBuilds(projectId, { limit: SEARCH_PAGE, offset: page * SEARCH_PAGE, search: String(number) });
+    const match = builds.find((build) => build.number === number);
+    if (match) return match;
+    if (builds.length < SEARCH_PAGE || (page + 1) * SEARCH_PAGE >= total) break;
+  }
+  throw new NotFoundError(`Project ${projectId} has no build number ${number} that could be found.`, 'List its builds with last and page to see the numbers there are.');
 }
 
 // SmartUI searches builds by a word their name, number, branch or commit contains, so the builds it returns are
