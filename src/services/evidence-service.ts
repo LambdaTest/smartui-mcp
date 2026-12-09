@@ -9,7 +9,7 @@ import { buildLocation, diffBoxesKey, elementsKeyForImage, layoutDiffsKey, scree
 import { labelChange, type ChangeLabel } from '../domain/classify.js';
 import { comparisonHints, type ComparisonHint } from '../domain/comparison-hints.js';
 import { DEFAULT_DOM_DIFF_OPTIONS, diffArea, pairElements, type ElementChange, type ElementPair } from '../domain/dom-diff.js';
-import type { PageElement } from '../domain/elements.js';
+import { isAncestor, type PageElement } from '../domain/elements.js';
 import type { ScreenshotMapping } from '../domain/regions.js';
 import { intersects, pad } from '../domain/geometry.js';
 import { explainMoves, explainResizes } from '../domain/move-causes.js';
@@ -322,10 +322,22 @@ export class EvidenceService {
       const owners = [...new Set(former.map((c) => owner.get(changeKey(c))).filter((id): id is string => id !== undefined && id !== area.id))];
       if (owners.length === 0) return [];
       // The content that left explains the pixels it used to cover and no others: something else that changed in
-      // the same spot (an image, a chart) is still an unexplained change.
+      // the same spot (an image, a chart) is still an unexplained change. A change stands for the descendants that
+      // moved with it, so where they were counts too: a form much larger than the spot still left its inputs' pixels.
+      const otherSide = area.side;
+      // Descendants count only where they really left: an element that stayed put still covers its pixels.
+      const departed = [...pairBySide[formerSide].values()].flatMap((p) => {
+        const was = p[formerSide];
+        const now = p[otherSide];
+        return was && (!now || !sameBox(was.box, now.box)) ? [was] : [];
+      });
       const left = former
-        .map((c) => pairBySide[formerSide].get(c.elementId)?.[formerSide]?.box)
-        .filter((box): box is Box => box !== undefined && box.width * box.height <= DEFAULT_DOM_DIFF_OPTIONS.wrapperRatio * area.rect.width * area.rect.height);
+        .flatMap((c) => {
+          const root = pairBySide[formerSide].get(c.elementId)?.[formerSide];
+          return root ? [root, ...departed.filter((e) => isAncestor(root.elementId, e.elementId))] : [];
+        })
+        .map((element) => element.box)
+        .filter((box) => box.width * box.height <= DEFAULT_DOM_DIFF_OPTIONS.wrapperRatio * area.rect.width * area.rect.height);
       const reach = screenshot.document ? VACATED_REACH_PX * DOCUMENT_SCALE : VACATED_REACH_PX;
       return covers(left, area.boxes.length > 0 ? area.boxes : [area.rect], reach) ? owners : [];
     };
@@ -468,6 +480,11 @@ function covers(boxes: readonly Box[], changed: readonly Box[], reach: number): 
     }
   }
   return points > 0 && inside / points >= VACATED_COVERED_SHARE;
+}
+
+// Within a pixel: capture rounding does not make an element move.
+function sameBox(a: Box, b: Box): boolean {
+  return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 }
 
 function contains(outer: Box, inner: Box): boolean {

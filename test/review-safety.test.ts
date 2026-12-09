@@ -324,6 +324,55 @@ describe('the spot content moved away from', () => {
     expect(old.dom.explained_by_areas).toHaveLength(1);
   });
 
+  it('is explained by a moved form whose inputs covered it, though the form itself is larger than the spot', async () => {
+    // TE-39627: the Checkout form moved 100px left; the strip its inputs left behind on the right is an area of its own.
+    const ctx = testContext();
+    const shot = screenshot({ id: 'ss-1', name: 'Checkout', artefacts: { current: `${BUILD_PREFIX}/base-screenshots/checkout.png`, baseline: `${BASE}/base-screenshots/checkout.png`, diff: null, baselineDiff: null } });
+    ctx.api.builds.set(BUILD_ID, build({ id: BUILD_ID, comparisonStrategy: 'smart-ignore' }));
+    ctx.api.screenshots = { build: { id: BUILD_ID, name: 'checkout' }, screenshots: [shot] };
+    ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, { baselineDiffs: [], capturedDiffs: [{ x: 300, y: 155, width: 250, height: 135 }, { x: 592, y: 160, width: 104, height: 80 }] });
+    const page = (x: number) => ({
+      version: 1,
+      capture: { rect: { x: 0, y: 0, width: 1280, height: 800 } },
+      elements: [
+        { elementId: '/html/body/form', tagName: 'FORM', textContent: '', box: { x, y: 160, width: 280, height: 124 } },
+        { elementId: '/html/body/form/input[1]', tagName: 'INPUT', textContent: '', box: { x, y: 170, width: 280, height: 32 } },
+        { elementId: '/html/body/form/input[2]', tagName: 'INPUT', textContent: '', box: { x, y: 210, width: 280, height: 32 } },
+      ],
+    });
+    ctx.api.setJson(`${BASE}/elementsData/checkout.json`, page(416));
+    ctx.api.setJson(`${BUILD_PREFIX}/elementsData/checkout.json`, page(316));
+    const result = await ctx.registry.call('smartui_get_dom_changes', { project_id: 'p', build_id: BUILD_ID, screenshot_id: 'ss-1' });
+    const areas = data(result).areas as { area_id: string; rect: { x: number }; dom: { changes: { kind: string }[]; explained_by_areas?: string[] } }[];
+    const moved = areas.find((a) => a.rect.x === 300)!;
+    const strip = areas.find((a) => a.rect.x === 592)!;
+    expect(moved.dom.changes.map((c) => c.kind)).toContain('moved');
+    expect(strip.dom.changes).toEqual([]);
+    expect(strip.dom.explained_by_areas).toEqual([moved.area_id]);
+  });
+
+  it('is not explained by the children of a container that only changed colour, which stayed where they were', async () => {
+    const ctx = testContext();
+    const shot = screenshot({ id: 'ss-1', name: 'Home', artefacts: { current: `${BUILD_PREFIX}/base-screenshots/home.png`, baseline: `${BASE}/base-screenshots/home.png`, diff: null, baselineDiff: null } });
+    ctx.api.builds.set(BUILD_ID, build({ id: BUILD_ID, comparisonStrategy: 'smart-ignore' }));
+    ctx.api.screenshots = { build: { id: BUILD_ID, name: 'home' }, screenshots: [shot] };
+    // One area over the recoloured panel's heading, one over the picture inside it, which changed with no page change.
+    ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, { baselineDiffs: [], capturedDiffs: [{ x: 100, y: 100, width: 600, height: 40 }, { x: 300, y: 300, width: 100, height: 80 }] });
+    const page = (colour: string) => ({
+      version: 1,
+      capture: { rect: { x: 0, y: 0, width: 1280, height: 800 } },
+      elements: [
+        { elementId: '/html/body/div', tagName: 'DIV', textContent: '', box: { x: 100, y: 100, width: 600, height: 400 }, styles: { relevant: { 'background-color': colour } } },
+        { elementId: '/html/body/div/img', tagName: 'IMG', textContent: '', box: { x: 300, y: 300, width: 100, height: 80 } },
+      ],
+    });
+    ctx.api.setJson(`${BASE}/elementsData/home.json`, page('white'));
+    ctx.api.setJson(`${BUILD_PREFIX}/elementsData/home.json`, page('grey'));
+    const result = await ctx.registry.call('smartui_get_dom_changes', { project_id: 'p', build_id: BUILD_ID, screenshot_id: 'ss-1' });
+    const areas = data(result).areas as { rect: { y: number }; dom: { changes: unknown[]; explained_by_areas?: string[] } }[];
+    expect(areas.find((a) => a.rect.y === 300)!.dom.explained_by_areas).toBeUndefined();
+  });
+
   it('is left unexplained when more changed there than the content that left', async () => {
     const areas = await areasFor({ x: 100, y: 100, width: 600, height: 300 });
     const old = areas.find((a) => a.rect.y === 100)!;
