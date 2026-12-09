@@ -120,7 +120,7 @@ export class EvidenceService {
   async diffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
     const location = screenshotLocation(screenshot.artefacts);
     const key = location ? diffBoxesKey(location, screenshot.id) : null;
-    return key ? readDiffBoxes(this.deps.artefacts, key) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key, screenshot.revision) : null;
   }
 
   async areas(screenshot: Screenshot): Promise<{ boxes: DiffBoxes | null; areas: Area[]; source: DiffSource }> {
@@ -153,7 +153,7 @@ export class EvidenceService {
   // server also recomputes the screenshot's diff boxes, so the cached copies of those artefacts are invalidated too.
   async forgetRegions(buildId: string, screenshot: Screenshot): Promise<void> {
     this.mappings.delete(`${buildId}|${screenshot.document?.name ?? screenshot.name}`);
-    this.strictBoxes.delete(screenshot.id);
+    for (const key of this.strictBoxes.keys()) if (key.startsWith(`${screenshot.id}|`)) this.strictBoxes.delete(key);
     const location = screenshotLocation(screenshot.artefacts);
     const invalidate = this.deps.artefacts.invalidate?.bind(this.deps.artefacts);
     if (location && invalidate) {
@@ -202,7 +202,7 @@ export class EvidenceService {
   private async layoutDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
     const location = screenshotLocation(screenshot.artefacts);
     const key = location ? layoutDiffsKey(location, screenshot.id) : null;
-    return key ? readDiffBoxes(this.deps.artefacts, key) : null;
+    return key ? readDiffBoxes(this.deps.artefacts, key, screenshot.revision) : null;
   }
 
   // A build's strategy never changes, so the build is looked up once.
@@ -239,17 +239,19 @@ export class EvidenceService {
   private strictDiffBoxes(screenshot: Screenshot): Promise<DiffBoxes | null> {
     const aborted = cancelledIfAborted<DiffBoxes | null>();
     if (aborted) return aborted;
-    const known = this.strictBoxes.get(screenshot.id);
+    // A screenshot uploaded again keeps its id, so boxes worked out from its earlier images are not reused.
+    const cacheKey = `${screenshot.id}|${screenshot.revision}`;
+    const known = this.strictBoxes.get(cacheKey);
     if (known && Date.now() - known.at < REUSE.EVIDENCE_CACHE_MS) return raceCancel(known.value);
     const value = detached(async () => {
       const { baseline, current } = screenshot.artefacts;
       if (!baseline || !current) return null;
-      const [a, b] = await Promise.all([this.deps.artefacts.get(baseline), this.deps.artefacts.get(current)]);
+      const [a, b] = await Promise.all([this.deps.artefacts.get(baseline, screenshot.revision), this.deps.artefacts.get(current, screenshot.revision)]);
       if (!a || !b) return null;
       return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
     });
-    this.strictBoxes.set(screenshot.id, { at: Date.now(), value });
-    value.catch(() => this.strictBoxes.delete(screenshot.id));
+    this.strictBoxes.set(cacheKey, { at: Date.now(), value });
+    value.catch(() => this.strictBoxes.delete(cacheKey));
     return raceCancel(value);
   }
 
@@ -261,12 +263,12 @@ export class EvidenceService {
   // Web screenshots carry the page structure captured with them; a PDF page's elements are its text, read from the PDF.
   async elementsOf(screenshot: Screenshot, side: 'baseline' | 'current'): Promise<PageElement[] | null> {
     const imageKey = screenshot.artefacts[side];
-    if (!screenshot.document) return (await readElements(this.deps.artefacts, elementsKeyForImage(imageKey)))?.elements ?? null;
+    if (!screenshot.document) return (await readElements(this.deps.artefacts, elementsKeyForImage(imageKey), screenshot.revision))?.elements ?? null;
     const image = imageKey ? buildLocation(imageKey) : null;
     const orgPrefix = screenshotLocation(screenshot.artefacts)?.orgPrefix;
     if (!image || !orgPrefix) return null;
     const documentId = await this.documentId(image.projectId, image.buildId, screenshot.document.name);
-    const pdf = documentId ? await this.deps.artefacts.get(sourcePdfKey(orgPrefix, image.projectId, image.buildId, documentId)) : null;
+    const pdf = documentId ? await this.deps.artefacts.get(sourcePdfKey(orgPrefix, image.projectId, image.buildId, documentId), screenshot.revision) : null;
     // A PDF that cannot be read in time is treated like one with no text: the areas get image crops instead.
     return pdf ? withTimeout(this.deps.pdfText.pageElements(pdf, screenshot.document.page), PDF_TEXT_TIMEOUT_MS).catch(() => null) : null;
   }
@@ -369,7 +371,7 @@ export class EvidenceService {
   }
 
   async imageSize(screenshot: Screenshot): Promise<{ width: number; height: number } | null> {
-    const image = screenshot.artefacts.current ? await this.deps.artefacts.get(screenshot.artefacts.current) : null;
+    const image = screenshot.artefacts.current ? await this.deps.artefacts.get(screenshot.artefacts.current, screenshot.revision) : null;
     return image ? this.deps.cropper.size(image) : null;
   }
 
@@ -397,7 +399,7 @@ export class EvidenceService {
       diff: side === 'baseline' ? (screenshot.artefacts.baselineDiff ?? screenshot.artefacts.diff) : screenshot.artefacts.diff,
     };
     const entries = await Promise.all(
-      CROP_ROLES.map(async (role) => [role, keys[role] ? await this.deps.artefacts.get(keys[role]) : null] as const),
+      CROP_ROLES.map(async (role) => [role, keys[role] ? await this.deps.artefacts.get(keys[role], screenshot.revision) : null] as const),
     );
     return Object.fromEntries(entries.filter((entry): entry is [CropRole, Buffer] => entry[1] !== null));
   }

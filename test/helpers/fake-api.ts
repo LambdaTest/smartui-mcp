@@ -1,3 +1,4 @@
+import type { ArtefactRead } from '../../src/artefacts/artefact-store.js';
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
 import type { Build, BuildIssues, BuildScreenshots, Project, Screenshot, ScreenshotNetworkErrors } from '../../src/domain/types.js';
@@ -73,6 +74,11 @@ export class FakeSmartUIApi implements SmartUIApi {
   async getArtefact(key: string): Promise<Buffer | null> {
     this.artefactRequests.push(key);
     return this.artefacts.get(key) ?? null;
+  }
+
+  async readArtefact(key: string): Promise<ArtefactRead> {
+    const bytes = await this.getArtefact(key);
+    return bytes ? { status: 'fresh', bytes, version: null } : { status: 'missing' };
   }
 
   async getScreenshotMappings(_projectId: string, _buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {

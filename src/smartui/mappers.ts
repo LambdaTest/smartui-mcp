@@ -53,7 +53,25 @@ export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null
     },
     document: toDocumentPage(dto.screenshot_name ?? '', dto.browser_name ?? null, buildType),
     currentUrl: dto.captured_image ?? null,
+    revision: revisionOf(dto),
   };
+}
+
+// What SmartUI changes on a screenshot's row when it rewrites a stored file. A new upload moves the capture time and
+// the x counter on the image link; a new comparison gets a new id and time; a replaced baseline changes the
+// baseline link's file, buildId or x. Only those parts of a link are read, so a host change alone is not a revision.
+function revisionOf(dto: ScreenshotDto): string {
+  return [dto.captured_image_timestamp, dto.compared_image_timestamp, dto.compared_image_id, linkVersion(dto.captured_image), linkVersion(dto.baseline_image)].map((part) => part ?? '').join('|');
+}
+
+function linkVersion(url: string | null | undefined): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    return [parsed.pathname, parsed.searchParams.get('buildId') ?? '', parsed.searchParams.get('x') ?? ''].join('?');
+  } catch {
+    return url;
+  }
 }
 
 // A PDF page is named "<document>#<page>". Legacy PDF builds hold only pages; in an omni build a page row carries its

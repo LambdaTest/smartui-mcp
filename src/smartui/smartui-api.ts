@@ -1,3 +1,4 @@
+import type { ArtefactRead } from '../artefacts/artefact-store.js';
 import { API_PATH, REUSE } from '../constants/index.js';
 import type { z } from 'zod/v4';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
@@ -21,6 +22,8 @@ export interface SmartUIApi {
   listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]>;
   // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
   getArtefact(key: string): Promise<Buffer | null>;
+  // The same read for a caller that keeps a copy: knownVersion is the version of that copy, and "unchanged" means it is still current.
+  readArtefact(key: string, knownVersion: string | null): Promise<ArtefactRead>;
   getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]>;
   saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport>;
   updateScreenshots(request: ScreenshotUpdate): Promise<string>;
@@ -333,18 +336,26 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   async getArtefact(key: string): Promise<Buffer | null> {
+    const read = await this.readArtefact(key, null);
+    return read.status === 'fresh' ? read.bytes : null;
+  }
+
+  // SmartUI writes a new file to the same key when a screenshot is uploaded again or moved to the baseline, so a
+  // kept copy is checked against the stored file's version instead of being trusted.
+  async readArtefact(key: string, knownVersion: string | null): Promise<ArtefactRead> {
     let location: string;
     try {
       location = await this.http.redirectLocation(API_PATH.ARTEFACT, { path: Buffer.from(key).toString('base64url') });
     } catch (error) {
-      if (error instanceof ApiError && error.code === ErrorCode.NotFound) return null;
+      if (error instanceof ApiError && error.code === ErrorCode.NotFound) return { status: 'missing' };
       throw error;
     }
     try {
-      return await this.http.downloadSignedUrl(location);
+      const download = await this.http.downloadIfChanged(location, knownVersion);
+      return download ? { status: 'fresh', bytes: download.bytes, version: download.version } : { status: 'unchanged' };
     } catch (error) {
       // A signed link to a missing object answers 403 or 404 from S3.
-      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return { status: 'missing' };
       throw error;
     }
   }

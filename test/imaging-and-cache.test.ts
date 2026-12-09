@@ -42,37 +42,99 @@ describe('SharpCropper', () => {
 });
 
 describe('CachedArtefactStore', () => {
+  type Read = Awaited<ReturnType<ConstructorParameters<typeof CachedArtefactStore>[0]['readArtefact']>>;
+  const fresh = (text: string, version: string | null = null): Read => ({ status: 'fresh', bytes: Buffer.from(text), version });
+  const dataFiles = (dir: string) => fs.readdirSync(dir).filter((name) => !name.endsWith('.kept.json'));
+
   it('fetches once, then serves from disk with private permissions', async () => {
     const dir = tempDir();
-    const source = { getArtefact: vi.fn(async () => Buffer.from('bytes')) };
+    const source = { readArtefact: vi.fn(async () => fresh('bytes', '"v1"')) };
     const store = new CachedArtefactStore(source, { dir });
-    expect(String(await store.get('org-1/p/b/a.png'))).toBe('bytes');
-    expect(String(await new CachedArtefactStore(source, { dir }).get('org-1/p/b/a.png'))).toBe('bytes');
-    expect(source.getArtefact).toHaveBeenCalledTimes(1);
-    const [file] = fs.readdirSync(dir);
+    expect(String(await store.get('org-1/p/b/a.png', 'r1'))).toBe('bytes');
+    expect(String(await new CachedArtefactStore(source, { dir }).get('org-1/p/b/a.png', 'r1'))).toBe('bytes');
+    expect(source.readArtefact).toHaveBeenCalledTimes(1);
+    const [file] = dataFiles(dir);
     expect(file).toMatch(/^[0-9a-f]{64}\.png$/);
-    expect(fs.statSync(path.join(dir, file!)).mode & 0o777).toBe(0o600);
+    for (const name of fs.readdirSync(dir)) expect(fs.statSync(path.join(dir, name)).mode & 0o777).toBe(0o600);
+  });
+
+  it('asks again when the screenshot has a new revision, and downloads only what changed', async () => {
+    const dir = tempDir();
+    const stored = { text: 'green button', version: '"v1"' };
+    const source = { readArtefact: vi.fn(async (_key: string, known: string | null): Promise<Read> => (known === stored.version ? { status: 'unchanged' } : fresh(stored.text, stored.version))) };
+    const store = new CachedArtefactStore(source, { dir });
+    expect(String(await store.get('org-1/p/b/login.png', 'r1'))).toBe('green button');
+    // The screenshot was uploaded again under the same build name: same key, new file, new revision on its row.
+    stored.text = 'red button';
+    stored.version = '"v2"';
+    expect(String(await store.get('org-1/p/b/login.png', 'r1'))).toBe('green button');
+    expect(String(await store.get('org-1/p/b/login.png', 'r2'))).toBe('red button');
+    expect(source.readArtefact).toHaveBeenLastCalledWith('org-1/p/b/login.png', '"v1"');
+    // A new revision with the same stored file (another screenshot's row changed, this file did not) costs a check, not a download.
+    expect(String(await store.get('org-1/p/b/login.png', 'r3'))).toBe('red button');
+    expect(source.readArtefact).toHaveBeenLastCalledWith('org-1/p/b/login.png', '"v2"');
+    expect(String(await store.get('org-1/p/b/login.png', 'r3'))).toBe('red button');
+    expect(source.readArtefact).toHaveBeenCalledTimes(3);
+  });
+
+  it('downloads again a copy kept by an earlier release, which has no version to check', async () => {
+    const dir = tempDir();
+    const source = { readArtefact: vi.fn(async () => fresh('new', '"v2"')) };
+    const first = new CachedArtefactStore(source, { dir });
+    await first.get('org-1/p/b/a.png', 'r1');
+    for (const name of fs.readdirSync(dir)) if (name.endsWith('.kept.json')) fs.rmSync(path.join(dir, name));
+    fs.writeFileSync(path.join(dir, dataFiles(dir)[0]!), 'old');
+    expect(String(await new CachedArtefactStore(source, { dir }).get('org-1/p/b/a.png', 'r1'))).toBe('new');
+    expect(source.readArtefact).toHaveBeenLastCalledWith('org-1/p/b/a.png', null);
+  });
+
+  it('checks a copy once more when it has gone unconfirmed for the recheck time', async () => {
+    const dir = tempDir();
+    let now = 1_000_000;
+    const source = { readArtefact: vi.fn(async (_key: string, known: string | null): Promise<Read> => (known ? { status: 'unchanged' } : fresh('x', '"v1"'))) };
+    const store = new CachedArtefactStore(source, { dir, recheckMs: 1000, now: () => now });
+    await store.get('k.png', 'r1');
+    now += 999;
+    await store.get('k.png', 'r1');
+    expect(source.readArtefact).toHaveBeenCalledTimes(1);
+    now += 2;
+    expect(String(await store.get('k.png', 'r1'))).toBe('x');
+    expect(source.readArtefact).toHaveBeenCalledTimes(2);
+    await store.get('k.png', 'r1');
+    expect(source.readArtefact).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the kept copy when the file is gone from SmartUI', async () => {
+    const dir = tempDir();
+    let gone = false;
+    const source = { readArtefact: vi.fn(async (): Promise<Read> => (gone ? { status: 'missing' } : fresh('x', '"v1"'))) };
+    const store = new CachedArtefactStore(source, { dir });
+    await store.get('k.png', 'r1');
+    gone = true;
+    await expect(store.get('k.png', 'r2')).resolves.toBeNull();
+    expect(fs.readdirSync(dir)).toEqual([]);
   });
 
   it('refetches a key after it is invalidated (the server recomputes diff boxes after a region change)', async () => {
-    const source = { getArtefact: vi.fn(async () => Buffer.from('boxes')) };
+    const source = { readArtefact: vi.fn(async () => fresh('boxes', '"v1"')) };
     const store = new CachedArtefactStore(source, { dir: tempDir() });
-    await store.get('org-1/p/b/diffs/ss-1.json');
-    await store.get('org-1/p/b/diffs/ss-1.json');
-    expect(source.getArtefact).toHaveBeenCalledTimes(1);
+    await store.get('org-1/p/b/diffs/ss-1.json', 'r1');
+    await store.get('org-1/p/b/diffs/ss-1.json', 'r1');
+    expect(source.readArtefact).toHaveBeenCalledTimes(1);
     await store.invalidate('org-1/p/b/diffs/ss-1.json');
-    await store.get('org-1/p/b/diffs/ss-1.json');
-    expect(source.getArtefact).toHaveBeenCalledTimes(2);
+    await store.get('org-1/p/b/diffs/ss-1.json', 'r1');
+    expect(source.readArtefact).toHaveBeenCalledTimes(2);
+    expect(source.readArtefact).toHaveBeenLastCalledWith('org-1/p/b/diffs/ss-1.json', null);
   });
 
   it('shares one download between concurrent requests and does not cache misses', async () => {
-    const source = { getArtefact: vi.fn(async (key: string) => (key.endsWith('missing') ? null : Buffer.from('x'))) };
+    const source = { readArtefact: vi.fn(async (key: string): Promise<Read> => (key.endsWith('missing') ? { status: 'missing' } : fresh('x'))) };
     const store = new CachedArtefactStore(source, { dir: tempDir() });
-    await Promise.all([store.get('k'), store.get('k'), store.get('k')]);
-    expect(source.getArtefact).toHaveBeenCalledTimes(1);
-    await store.get('missing');
-    await store.get('missing');
-    expect(source.getArtefact).toHaveBeenCalledTimes(3);
+    await Promise.all([store.get('k', 'r1'), store.get('k', 'r1'), store.get('k', 'r1')]);
+    expect(source.readArtefact).toHaveBeenCalledTimes(1);
+    await store.get('missing', 'r1');
+    await store.get('missing', 'r1');
+    expect(source.readArtefact).toHaveBeenCalledTimes(3);
   });
 
   it('prunes old files and keeps the newest within the size cap', async () => {
@@ -86,7 +148,7 @@ describe('CachedArtefactStore', () => {
     write('old', 10, 10 * 24 * 3600_000);
     write('newest', 60, 1_000);
     write('older', 60, 60_000);
-    await new CachedArtefactStore({ getArtefact: async () => null }, { dir, maxBytes: 100, maxAgeMs: 7 * 24 * 3600_000 }).prune();
+    await new CachedArtefactStore({ readArtefact: async () => ({ status: 'missing' as const }) }, { dir, maxBytes: 100, maxAgeMs: 7 * 24 * 3600_000 }).prune();
     expect(fs.readdirSync(dir).sort()).toEqual(['newest']);
   });
 });

@@ -87,6 +87,20 @@ describe('strict builds', () => {
     expect(ctx.differ.calls).toBe(1);
   });
 
+  it('works the areas out again when the screenshot was uploaded again under the same build name', async () => {
+    const ctx = setup();
+    ctx.api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'p2p' }));
+    // Identical to its baseline when first read.
+    ctx.differ.boxes = [];
+    expect(data(await ctx.registry.call('smartui_get_diff_areas', REF)).areas).toEqual([]);
+    // Same screenshot id and same image key, a new image behind it; the row carries a new revision.
+    ctx.differ.boxes = [{ x: 40, y: 240, width: 96, height: 40 }];
+    ctx.api.screenshots = { ...ctx.api.screenshots, screenshots: ctx.api.screenshots.screenshots.map((s) => ({ ...s, revision: 'r2' })) };
+    const again = await ctx.registry.call('smartui_get_diff_areas', REF);
+    expect(data(again).areas).toMatchObject([{ area_id: 'a1', rect: { x: 40, y: 240, width: 96, height: 40 } }]);
+    expect(ctx.differ.calls).toBe(2);
+  });
+
   it('keeps the Smart Ignore boxes for Smart Ignore builds', async () => {
     const ctx = setup();
     const result = await ctx.registry.call('smartui_get_diff_areas', REF);

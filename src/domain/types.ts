@@ -95,6 +95,10 @@ export interface Screenshot {
   document: DocumentPage | null;
   // Kept only for endpoints that require it (AI diff); never returned to the agent.
   currentUrl: string | null;
+  // Differs whenever SmartUI has rewritten something stored for this screenshot: a new upload under the same build
+  // name, a new comparison (also after a region change), a baseline that was replaced. Files kept for one revision
+  // are not trusted for another. Never returned to the agent.
+  revision: string;
 }
 
 export interface DocumentPage {
