@@ -132,7 +132,7 @@ export const getSetupGuide = defineTool({
     'test code: what to install, the browser and viewport config, where the snapshot call goes, and the command that ' +
     'runs it. Returns instructions only; it changes nothing and calls no service. Follow the steps in the user\'s ' +
     'project. For a suite that uses Percy or Applitools today, the TestMu AI migration skills (percy-migration-skill, ' +
-    'applitools-migration-skill) convert its calls and config; this guide is for adding SmartUI where there is none. Read-only.',
+    'applitools-migration-skill) convert its calls, config and CI, and use this guide for the install and run steps. Read-only.',
   input: z
     .object({
       framework: z.enum(Object.keys(FRAMEWORKS) as [FrameworkName, ...FrameworkName[]]).describe('The test framework in use, or static_urls for a list of URLs with no test code'),
