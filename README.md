@@ -43,6 +43,17 @@ Settings come only from the `env` block of the client config. The server reads n
 | `SMARTUI_MCP_INLINE_IMAGES` | `auto` | `auto` sends image crops inline to clients known to show them and file paths to the rest; `always` and `never` force one or the other. |
 | `SMARTUI_MCP_WRITES` | `confirm` | `confirm`, `auto` or `off`: whether changes to your account ask you first. See below. |
 
+## Migrating from Percy or Applitools
+
+The TestMu AI migration skills convert a suite's Percy or Applitools calls, config and CI to SmartUI, and use this server for the setup steps and to check the first build. In Claude Code:
+
+```
+/plugin marketplace add LambdaTest/agent-skills
+/plugin install testmu-migrations@testmu-agent-skills
+```
+
+In other agents: `npx agentskillsforall add https://github.com/LambdaTest/agent-skills.git --skill percy-migration-skill` (or `applitools-migration-skill`).
+
 ## Changes to your account
 
 Five tools change something in SmartUI: `smartui_set_screenshot_status` (approve, reject, or approve and move to the baseline), `smartui_edit_region` (add or remove a region), `smartui_run_ai_diff` (it can spend AI credits), `smartui_ai_summary_action` (generate, group approve or reject, AI ignore rules) and `smartui_create_project`. Everything else only reads, or keeps review progress on your machine.
