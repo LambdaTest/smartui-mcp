@@ -58,10 +58,40 @@ describe('smartui_get_build issues of the run', () => {
       first_seen_at: '2026-12-07T10:00:00Z',
       occurrences: 40,
       screenshot_count: 1,
-      screenshots: [{ name: 'Home', screenshot_id: 'ss-1' }],
+      screenshots: [{ name: 'Home', screenshot_ids: ['ss-1'] }],
     });
-    expect(issues.issues[1]).toEqual({ type: 'render-snapshot-warning', severity: 'warning', reason: 'UNKNOWN', message: 'page was slow', occurrences: 1, screenshot_count: 1, screenshots: [{ name: 'Home', screenshot_id: null }] });
+    expect(issues.issues[1]).toEqual({ type: 'render-snapshot-warning', severity: 'warning', reason: 'UNKNOWN', message: 'page was slow', occurrences: 1, screenshot_count: 1, screenshots: [{ name: 'Home', screenshot_ids: ['ss-1'] }] });
     expect(data(result).build_issues_unavailable).toBeUndefined();
+  });
+
+  it('lists each affected screenshot name once, with ids that are screenshots of this build', async () => {
+    const ctx = setup();
+    const shot = (id: string, name: string, browser: string, comparisonId: string) => screenshot({ id, name, browser, comparisonId });
+    ctx.api.screenshots = {
+      build: { id: BID, name: 'release-1' },
+      screenshots: [shot('co-c', 'checkout', 'chrome', 'cmp-1'), shot('co-f', 'checkout', 'firefox', 'cmp-2'), shot('ho-c', 'home', 'chrome', 'cmp-3'), shot('ho-f', 'home', 'firefox', 'cmp-4'), shot('pr-c', 'pricing', 'chrome', 'cmp-5'), shot('pr-f', 'pricing', 'firefox', 'cmp-6')],
+    };
+    // What the Issues API returns for a warning raised once per snapshot name: every row it has under that name,
+    // which includes comparison rows (cmp-*) and rows a later upload replaced (gone-*), cut at ten.
+    const listed = [['checkout', 'co-c'], ['checkout', 'co-f'], ['checkout', 'gone-1'], ['checkout', 'gone-2'], ['home', 'cmp-4'], ['home', 'cmp-3'], ['home', 'ho-c'], ['home', 'ho-f'], ['pricing', 'pr-f'], ['pricing', 'cmp-6']];
+    const exact = issue({ type: 'render-error', message: 'firefox render failed', screenshotCount: 1, occurrences: 1, screenshots: [{ name: 'home', id: 'ho-f' }] });
+    ctx.api.buildIssues = { total: 2, errorCount: 1, warningCount: 1, issues: [issue({ type: 'cli-warning', severity: 'warning', occurrences: 4, screenshotCount: 4, screenshots: listed.map(([name, id]) => ({ name: name!, id: id! })) }), exact] };
+    const [warning, renderError] = data(await ctx.registry.call('smartui_get_build', at)).build_issues.issues;
+    expect(warning).toMatchObject({
+      occurrences: 4,
+      screenshot_count: 4,
+      screenshots: [
+        { name: 'checkout', screenshot_ids: ['co-c', 'co-f'] },
+        { name: 'home', screenshot_ids: ['ho-c', 'ho-f'] },
+        { name: 'pricing', screenshot_ids: ['pr-c', 'pr-f'] },
+      ],
+      more_screenshots: 1,
+    });
+    const known = new Set(ctx.api.screenshots.screenshots.map((s) => s.id));
+    for (const entry of warning.screenshots) for (const id of entry.screenshot_ids) expect(known.has(id)).toBe(true);
+    // Ids that are all screenshots of the build are the API's own answer and are kept as given.
+    expect(renderError.screenshots).toEqual([{ name: 'home', screenshot_ids: ['ho-f'] }]);
+    expect(renderError.more_screenshots).toBeUndefined();
   });
 
   it('says the run recorded none with a count of 0, and asks again on every read', async () => {

@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import { normalizeText } from '../domain/elements.js';
+import type { BuildIssue, Screenshot } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError } from '../errors.js';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 import { requireFound } from '../smartui/smartui-api.js';
@@ -21,7 +22,8 @@ export const getBuild = defineTool({
     'it lists them per screenshot as network_errors. Errors and warnings recorded for the run itself, whether the ' +
     'SmartUI CLI reported them or SmartUI hit them while rendering or processing a snapshot, are grouped under ' +
     'build_issues: issue_count is 0 when the run recorded none, otherwise there is one entry per issue with its type ' +
-    '(where it came from), reason, how often it occurred and the screenshots it affected. build_issues_unavailable ' +
+    '(where it came from), reason, how often it occurred and the screenshot names it affected, each with the ' +
+    'screenshot_ids of that name in this build. build_issues_unavailable ' +
     'means they could not be read, not that there were none. Read-only.',
   input: z.object({
     project_id: projectId,
@@ -86,7 +88,7 @@ export const getBuild = defineTool({
                   ...(issue.firstSeenAt ? { first_seen_at: issue.firstSeenAt } : {}),
                   occurrences: issue.occurrences,
                   screenshot_count: issue.screenshotCount,
-                  screenshots: issue.screenshots.slice(0, MAX_ISSUE_SCREENSHOTS).map((shot) => ({ name: shot.name, screenshot_id: shot.id })),
+                  ...affectedScreenshots(issue, screenshots),
                 })),
                 ...(issues.total > shownIssues.length ? { more_build_issues: issues.total - shownIssues.length } : {}),
               },
@@ -96,3 +98,23 @@ export const getBuild = defineTool({
     };
   },
 });
+
+// The Issues API names the screenshots of an issue, but the ids it gives beside a name are not all screenshots of
+// the build: some are comparison rows and some are rows a later upload replaced, and no other tool accepts those.
+// So an issue lists each name once, with the ids the API gave when every one of them is a screenshot of this build,
+// and otherwise with the ids this build has under that name.
+function affectedScreenshots(issue: BuildIssue, inBuild: readonly Screenshot[]) {
+  const known = new Set(inBuild.map((s) => s.id));
+  const idsByName = new Map<string, string[]>();
+  for (const shot of issue.screenshots) idsByName.set(shot.name, [...(idsByName.get(shot.name) ?? []), ...(shot.id ? [shot.id] : [])]);
+  const names = [...idsByName].slice(0, MAX_ISSUE_SCREENSHOTS);
+  const more = Math.max(issue.screenshotCount, idsByName.size) - names.length;
+  return {
+    screenshots: names.map(([name, ids]) => {
+      const given = [...new Set(ids)];
+      const exact = given.length > 0 && given.every((id) => known.has(id));
+      return { name, screenshot_ids: exact ? given : inBuild.filter((s) => s.name === name).map((s) => s.id) };
+    }),
+    ...(more > 0 ? { more_screenshots: more } : {}),
+  };
+}
