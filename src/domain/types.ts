@@ -21,7 +21,10 @@ export interface Build {
   id: string;
   number: number | null;
   name: string;
+  // Whether SmartUI finished processing the build (completed, running), not whether it passed.
   status: string | null;
+  // The build's verdict as the dashboard shows it: approved, pending-approval, partially-rejected, rejected, error, ...
+  overallStatus: string | null;
   branch: string | null;
   isBaseline: boolean;
   baselineBuildId: string | null;

@@ -38,6 +38,8 @@ export function presentBuild(build: Build, url: string | null = null) {
     build_id: build.id,
     build_number: build.number,
     name: build.name,
+    // overall_status is the verdict the dashboard shows; status only says whether processing finished.
+    overall_status: build.overallStatus,
     status: build.status,
     branch: build.branch,
     is_baseline: build.isBaseline,

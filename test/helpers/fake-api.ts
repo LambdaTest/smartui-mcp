@@ -113,6 +113,19 @@ export class FakeSmartUIApi implements SmartUIApi {
     return { status: 'fresh', bytes, version };
   }
 
+  // null derives the layout-mode names from the mappings' ignore types; set it to state them directly.
+  layoutModeNames: string[] | null = null;
+  layoutModeFails = false;
+  layoutModeComplete = true;
+  async getLayoutModeNames(projectId: string, buildId: string): Promise<{ names: string[]; layout: string[]; complete: boolean }> {
+    if (this.layoutModeFails) throw new Error('testinfo failed');
+    const names = [...new Set(this.screenshots.screenshots.filter((s) => !s.document).map((s) => s.name))];
+    if (this.layoutModeNames) return { names, layout: this.layoutModeNames, complete: this.layoutModeComplete };
+    const layout: string[] = [];
+    for (const name of names) if ((await this.getScreenshotMappings(projectId, buildId, name))[0]?.ignoreTypes.includes('layout')) layout.push(name);
+    return { names, layout, complete: this.layoutModeComplete };
+  }
+
   async getScreenshotMappings(_projectId: string, _buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {
     return this.mappingsFor ? this.mappingsFor(screenshotName) : this.mappings;
   }

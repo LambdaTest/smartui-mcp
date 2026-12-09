@@ -24,6 +24,8 @@ export const buildDto = z.object({
   name: str,
   buildNumber: num,
   status: str,
+  // The build's verdict as the dashboard and the project list show it: approved, pending-approval, error, ...
+  overallStatus: str,
   branch: str,
   baseline: bool,
   baselineBuildId: str,
@@ -127,6 +129,8 @@ const rawRegion = z.object({
 const mappingSide = z.object({ screenshotId: str, rectangles: z.array(rawRegion).nullish(), baselineRectangles: z.array(rawRegion).nullish() }).nullish();
 
 export const testinfoDto = z.object({
+  // How many screenshot names the build has, whatever page was asked for; at the top level, not inside data.
+  total: num,
   data: z
     .object({
       Screenshots: z

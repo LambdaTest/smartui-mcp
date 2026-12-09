@@ -29,6 +29,10 @@ export interface SmartUIApi {
   // "unchanged" means that copy is still what SmartUI stores, and "missing" that the file does not exist.
   readArtefact(key: string, knownVersion: string | null): Promise<ArtefactRead>;
   getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]>;
+  // Every screenshot name of the build and the names taken in layout mode. Layout mode is set per screenshot, and a
+  // build reports the layout strategy only when all of its screenshots are in it.
+  // complete is false when the build has more names than were read; the answer is then not a whole picture.
+  getLayoutModeNames(projectId: string, buildId: string): Promise<{ names: string[]; layout: string[]; complete: boolean }>;
   saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport>;
   updateScreenshots(request: ScreenshotUpdate): Promise<string>;
   getAIDiff(request: AIDiffRequest): Promise<AIDiffResult>;
@@ -239,6 +243,7 @@ export class DesSmartUIApi implements SmartUIApi {
 
   private readonly lists = new Map<string, { at: number; value: Promise<BuildScreenshots> }>();
   private readonly projectLists = new Map<string, { at: number; value: Promise<Project[]> }>();
+  private readonly layoutModes = new Map<string, { at: number; value: Promise<{ names: string[]; layout: string[]; complete: boolean }> }>();
   // Set when the project is created and never changed, so it is kept for the life of the process.
   private readonly gdpr = new Map<string, boolean>();
   // Lookups under way, shared by every caller, and the time each project's flag last could not be read.
@@ -364,7 +369,12 @@ export class DesSmartUIApi implements SmartUIApi {
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
     const listedAt = this.now();
     return {
-      build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '', type: dto.build?.build_type ?? null, category: dto.project?.projectCategory || null },
+      build: {
+        id: dto.build?.build_id ?? buildId,
+        name: dto.build?.name ?? '',
+        type: dto.build?.build_type ?? null,
+        category: dto.project?.projectCategory || null,
+      },
       screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null, listedAt)),
     };
   }
@@ -418,6 +428,33 @@ export class DesSmartUIApi implements SmartUIApi {
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return { status: 'missing' };
       throw error;
     }
+  }
+
+  getLayoutModeNames(projectId: string, buildId: string): Promise<{ names: string[]; layout: string[]; complete: boolean }> {
+    const aborted = cancelledIfAborted<{ names: string[]; layout: string[]; complete: boolean }>();
+    if (aborted) return aborted;
+    const key = `${projectId}|${buildId}`;
+    const known = this.layoutModes.get(key);
+    if (known && this.now() - known.at < REUSE.EVIDENCE_CACHE_MS) return raceCancel(known.value);
+    // Shared by every caller, so run it detached from any one call's signal and race each caller against its own.
+    // One request: SmartUI does the whole build's work for every page it serves, so pages would multiply the cost.
+    const value = detached(async () => {
+      const raw = await this.http.json('GET', API_PATH.TESTINFO, { query: { projectId, buildId, offset: 0, limit: LAYOUT_MODE_MAX_NAMES } });
+      const dto = parse(testinfoDto, raw, API_PATH.TESTINFO);
+      const data = dto.data;
+      const names: string[] = [];
+      const layout: string[] = [];
+      for (const shot of data?.Screenshots ?? []) {
+        const name = shot.screenshotname ?? '';
+        if (!name || names.includes(name)) continue;
+        names.push(name);
+        if (parseIgnoreTypes(shot.ignoreType).includes('layout')) layout.push(name);
+      }
+      return { names, layout, complete: typeof dto.total !== 'number' || names.length >= dto.total };
+    });
+    this.layoutModes.set(key, { at: this.now(), value });
+    value.catch(() => this.layoutModes.delete(key));
+    return raceCancel(value);
   }
 
   async getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {
@@ -807,6 +844,9 @@ export class DesSmartUIApi implements SmartUIApi {
 }
 
 // testinfo returns the snapshot's ignoreType option as a JSON array in a string, or an empty string.
+// A build's screenshot settings are read for at most this many names; a larger build gets no comparison field.
+const LAYOUT_MODE_MAX_NAMES = 1000;
+
 function parseIgnoreTypes(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {

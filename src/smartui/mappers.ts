@@ -23,6 +23,7 @@ export function toBuild(dto: BuildDto): Build {
     number: dto.buildNumber ?? null,
     name: dto.name ?? '',
     status: dto.status ?? null,
+    overallStatus: dto.overallStatus ?? null,
     branch: dto.branch ?? null,
     isBaseline: dto.baseline ?? false,
     baselineBuildId: dto.baselineBuildId ?? null,
