@@ -309,7 +309,7 @@ export const aiSummaryAction = defineTool({
         if (unnamed.length > 0) {
           throw new InvalidInputError(
             `Since the question was asked, ${unnamed.length} more screenshot(s) of group ${quoted(group.title)} were decided: ${decidedList(unnamed)}. They were not in what the user agreed to, so nothing was changed.`,
-            'Call again without confirmation_id, so the user is asked with the screenshots as they are now.',
+            'Call again, so the user is asked with the screenshots as they are now.',
           );
         }
         const done = await api.aiGroupAction({ projectId: input.project_id, buildId: input.build_id, groupId: id, action: decision });
