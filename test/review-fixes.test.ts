@@ -51,6 +51,18 @@ describe('#1 approve_and_move acts on an already-approved screenshot', () => {
     expect(text(result)).toContain('1 of them were already approved and were only moved to the baseline.');
   });
 
+  it('does not report an approved screenshot as moved when the move has not completed (review)', async () => {
+    const ctx = testContext({ writes: 'auto' });
+    ctx.api.builds.set(BID, build({ id: BID, baselineBuildId: 'base-b' }));
+    const shot = screenshot({ id: 'ss-1', name: 'Account', status: 'approved', artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } });
+    ctx.api.screenshots = { build: { id: BID, name: 'si2-changes' }, screenshots: [shot] };
+    // SmartUI accepts the request, but the screenshot still reads back as approved, not moved.
+    ctx.api.movePending = true;
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { project_id: 'p', build_id: BID, decision: 'approve_and_move', screenshot_ids: ['ss-1'] });
+    expect(data(result).already_approved_only_moved).toBeUndefined();
+    expect(text(result)).not.toContain('were only moved');
+  });
+
   it('still treats a moved screenshot as already done', async () => {
     const ctx = testContext({ writes: 'auto' });
     ctx.api.builds.set(BID, build({ id: BID, baselineBuildId: 'base-b' }));

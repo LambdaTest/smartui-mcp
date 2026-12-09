@@ -157,8 +157,8 @@ export class ActionsService {
     const { build, notFound, alreadyDone, decidedOtherwise, inScope } = plan;
     const screenshots = confirmedIds ? plan.screenshots.filter((s) => confirmedIds.includes(s.id)) : plan.screenshots;
     const known = screenshots.map((s) => s.id);
-    const approvedBefore = decision === 'approve-move' ? screenshots.filter((s) => s.status === 'approved') : [];
-    const nothing = { changed: [], unchanged: [], notFound, alreadyDone, decidedOtherwise, incomplete: null, inScope, approvedBefore };
+    // Nothing is reported as moved until it reads back as moved.
+    const nothing = { changed: [], unchanged: [], notFound, alreadyDone, decidedOtherwise, incomplete: null, inScope, approvedBefore: [] };
     if (known.length === 0) return nothing;
     if (decision === 'approve-move' && !build.baselineBuildId) {
       throw new AppError(ErrorCode.InvalidInput, `Build ${buildId} has no baseline build to move screenshots into.`);
@@ -197,8 +197,12 @@ export class ActionsService {
     if (pendingMove.length > 0 && !incomplete) {
       incomplete = `${pendingMove.length} screenshot(s) were approved, but the move to the baseline has not completed yet. Read smartui_list_screenshots to confirm they show as moved before relying on it; do not repeat this call.`;
     }
+    const changed = after.filter((s) => s.status === done);
+    // approve-move only: the screenshots that were approved before and now read back as moved.
+    const wasApproved = new Set(decision === 'approve-move' ? screenshots.filter((s) => s.status === 'approved').map((s) => s.id) : []);
+    const approvedBefore = changed.filter((s) => wasApproved.has(s.id));
     return {
-      changed: after.filter((s) => s.status === done),
+      changed,
       unchanged: after.filter((s) => s.status !== done),
       notFound,
       alreadyDone,
