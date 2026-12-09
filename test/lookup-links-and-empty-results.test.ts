@@ -125,7 +125,7 @@ describe('a new project', () => {
     const ctx = testContext();
     ctx.api.createdAs = 'omni';
     const created = await ctx.registry.call('smartui_create_project', { name: 'Docs', category: 'web' });
-    expect(data(created)).toMatchObject({ project: { category: 'omni', baseline_strategy: 'single_baseline' }, requested_category: 'web', category_note: expect.stringContaining('omni project, not web') });
+    expect(data(created)).toMatchObject({ project: { category: 'omni', baseline_strategy: 'single_baseline' }, requested_category: 'web', category_note: expect.stringContaining('the category omni, not web') });
     expect(text(created)).toContain('Baseline strategy: single_baseline.');
     expect(data(await ctx.registry.call('smartui_create_project', { name: 'Docs', category: 'web', baseline_strategy: 'weekly' })).error.code).toBe('invalid_input');
   });

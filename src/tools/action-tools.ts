@@ -454,7 +454,7 @@ export const createProject = defineTool({
     // The create answer does not always carry the strategy, so the project is read back for it.
     const listed = project.baselineStrategy ? null : (await api.listProjects(project.name).catch(() => [])).find((p) => p.id === project.id);
     const strategy = project.baselineStrategy ?? listed?.baselineStrategy ?? null;
-    const replaced = project.category && project.category !== input.category ? ` SmartUI made it a ${project.category} project, not ${input.category}: this organisation is on unified projects.` : '';
+    const replaced = project.category && project.category !== input.category ? ` SmartUI gave it the category ${project.category}, not ${input.category}: this organisation is on unified projects, which take both web and app screenshots.` : '';
     return {
       summary: `Created project ${project.name} (${project.id}).${replaced}${strategy ? ` Baseline strategy: ${strategy}.` : ''}`,
       data: {
