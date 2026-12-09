@@ -176,6 +176,12 @@ describe('links to the dashboard', () => {
     expect(dashboardLinks(null).screenshot({ projectId: P, buildId: BID, category: 'omni' }, shot)).toBeNull();
   });
 
+  it('keep a screenshot link for an omni build when the list does not name the project', async () => {
+    const ctx = testContext();
+    ctx.api.screenshots = { build: { id: BID, name: 'release-42', type: 'omni' }, screenshots: [screenshot({ id: 'ss-1', name: 'Pricing' })] };
+    expect(data(await ctx.registry.call('smartui_list_screenshots', at)).screenshots[0].dashboard_url).toContain(`/test/omni/${P}/${BID}/Pricing?`);
+  });
+
   it('give a page of a PDF no viewer link in a review result either', async () => {
     const ctx = testContext();
     ctx.api.builds.set(BID, build({ id: BID, name: 'statements' }));

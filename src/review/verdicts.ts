@@ -130,13 +130,15 @@ function checkHistory(file: ReviewFile, group: ReviewGroup): void {
         'Leave the group unjudged for a person, or use bug, or expected with a cited reason.',
       );
     }
-    // The AI summary says what kind of change a group is. A change of text that no followed element accounts for cannot
-    // be shown to vary, so it is not taken as dynamic on the reason alone; an image or a colour is not text, and the
-    // history cannot follow it, so for those the reason is what there is.
-    if (own.length === 0 && group.ai && isTextContent(group.ai)) {
+    // The AI summary says what kind of change a group is. On a screenshot with page structure, a change of text that no
+    // followed text element accounts for cannot be shown to vary, so it is not taken as dynamic on the reason alone. An
+    // image or a colour is not text, and a screenshot without page structure has no elements to follow: for those the
+    // reason is what there is, as it is for a pixel change in a build without an AI summary.
+    const followedText = own.some((id) => FOLLOWED_KINDS.has(read.elements[id]?.kind ?? ''));
+    if (!followedText && read.pageData !== false && group.ai && isTextContent(group.ai)) {
       throw new InvalidInputError(
         `The AI summary describes this group as a change of text on ${where}, but no changed text the history followed lies inside its rectangles, so it cannot be shown to vary between builds.`,
-        `Call smartui_get_dom_changes with screenshot_id ${member.screenshotId} to see which element's text changed. If no element changed (text drawn in an image or canvas), leave the group unjudged for a person, or use bug, or expected with a cited reason.`,
+        `Call smartui_get_dom_changes with screenshot_id ${member.screenshotId} to see which element's text changed. If no element's text changed (text drawn in an image or a canvas), leave the group unjudged for a person, or use bug, or expected with a cited reason.`,
       );
     }
     const steady = own.filter((id) => {
@@ -159,11 +161,11 @@ function checkHistory(file: ReviewFile, group: ReviewGroup): void {
   }
 }
 
-// A change to what text says, as the AI summary names it; recoloured text keeps its words and is not one.
+// A change to what text says. The AI summary files these under its content category; a text that moved, resized or
+// changed colour is filed under layout or colour, and keeps its words.
 function isTextContent(ai: NonNullable<ReviewGroup['ai']>): boolean {
-  const type = ai.changeType.toUpperCase();
-  if (type.startsWith('TEXT_')) return !/RECOLOU?RED$/.test(type);
-  return ai.category.toLowerCase() === 'content' && ai.elementType.toLowerCase() === 'text';
+  if (ai.category.toLowerCase() !== 'content') return false;
+  return ai.elementType.toLowerCase() === 'text' || ai.changeType.toUpperCase().startsWith('TEXT_');
 }
 
 export function toFinding(input: FindingInput, now: Date): Finding {

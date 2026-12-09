@@ -104,7 +104,7 @@ export class ReviewService {
       for (const [id, element] of Object.entries(read.elements)) {
         if (!elements[id] || element.compared >= elements[id].compared) elements[id] = element;
       }
-      file.history[screenshotId] = { complete: read.complete, elements };
+      file.history[screenshotId] = { complete: read.complete, pageData: read.pageData, elements };
     });
   }
 

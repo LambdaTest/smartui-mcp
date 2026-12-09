@@ -17,6 +17,8 @@ const elementHistorySchema = z.object({ kind: z.string(), differentIn: z.number(
 export const historyReadSchema = z.object({
   // False when more elements changed than one read follows.
   complete: z.boolean(),
+  // False when the screenshot has no page structure (an app screenshot, an uploaded image): nothing could be followed.
+  pageData: z.boolean().default(true),
   elements: z.record(z.string(), elementHistorySchema),
 });
 

@@ -72,6 +72,7 @@ export const getScreenshotHistory = defineTool({
     if (input.element_ids === undefined) {
       await review.recordHistory(input.project_id, input.build_id, input.screenshot_id, {
         complete: result.changedElementsLeftOut === 0,
+        pageData: result.pageDataAvailable,
         elements: Object.fromEntries(result.elements.map((element) => [element.elementId, { kind: element.change ?? '', differentIn: element.differentIn, compared: element.compared, box: element.box }])),
       });
     }

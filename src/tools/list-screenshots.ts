@@ -33,7 +33,8 @@ export const listScreenshots = defineTool({
     const latest = args.build_id ? null : requireFound(await api.getLatestBuild(args.project_id), `Project ${args.project_id} has no builds.`);
     const buildId = args.build_id ?? latest!.id;
     const { build, screenshots } = await api.getBuildScreenshots(args.project_id, buildId, undefined, { fresh: true });
-    const at = { projectId: args.project_id, buildId, category: build.category ?? null };
+    // An omni build is in an omni project, which keeps its links should a response not name the project.
+    const at = { projectId: args.project_id, buildId, category: build.category ?? (build.type === 'omni' ? 'omni' : null) };
     const buildUrl = links.build(args.project_id, build.name || latest?.name || '');
     const matching = screenshots.filter(matches(args));
     const { items, page: pageInfo } = paginate(matching, args.page, args.limit);

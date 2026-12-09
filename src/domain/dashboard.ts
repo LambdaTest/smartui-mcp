@@ -8,8 +8,8 @@ export interface DashboardLinks {
   screenshot(at: { projectId: string; buildId: string; category: string | null }, screenshot: Pick<Screenshot, 'id' | 'name' | 'document'>): string | null;
 }
 
-// The viewer's address names the project's category. These are the ones whose address has been opened in the
-// dashboard and found to be the same form; a PDF page is addressed by its document instead, in a form not used here.
+// The viewer's address names the project's category, in the same form for each of these; a PDF page is addressed by
+// its document instead, in a form not used here.
 const VIEWER_CATEGORIES: ReadonlySet<string> = new Set(['web', 'app', 'omni']);
 
 // baseUrl is null for an environment whose dashboard address is not known, and then there are no links.

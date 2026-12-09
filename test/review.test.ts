@@ -119,7 +119,7 @@ describe('checkFinding', () => {
     const at = (x: number, y: number) => ({ x, y, width: 50, height: 10 });
     // One element as a history read records it: the kind of its change, and in how many comparisons it differed.
     const followed = (differentIn: number, compared: number, more: { kind?: string; box?: ReturnType<typeof at> } = {}) => ({ kind: 'text', differentIn, compared, box: at(0, 0), ...more });
-    const read = (elements: Record<string, ReturnType<typeof followed>>, complete = true) => ({ complete, elements });
+    const read = (elements: Record<string, ReturnType<typeof followed>>, complete = true, pageData = true) => ({ complete, pageData, elements });
     const edit = (more: Partial<ReviewGroup> = {}) => group({ elements: [`Account|${text}`], ...more });
 
     it('needs a reason', () => {
@@ -200,8 +200,12 @@ describe('checkFinding', () => {
         expect(() => checkFinding(file([text], both, nothingInside), text, dynamic)).toThrow(expect.objectContaining({ message: expect.stringContaining('describes this group as a change of text'), hint: expect.stringContaining('smartui_get_dom_changes with screenshot_id notes-chrome') }));
         // A history read that found no changed text at all on the page is no better.
         expect(() => checkFinding(file([text], both, { 'assets-chrome': varies, 'notes-chrome': read({}) }), text, dynamic)).toThrow(/change of text/);
-        // Not text, or text whose words stayed and only its colour changed: the history cannot follow it, and the reason stands.
-        for (const other of [ai('FILL_RECOLOURED', 'colour', 'button'), ai('TEXT_RECOLOURED', 'colour', 'text'), ai('IMAGE_CHANGED', 'content', 'image')]) {
+        // A changed input or other element whose text the history does not follow is no match for a change of text.
+        expect(() => checkFinding(file([text], both, { 'assets-chrome': varies, 'notes-chrome': read({ '/input': followed(0, 3, { kind: 'state' }) }) }), text, dynamic)).toThrow(/change of text/);
+        // A screenshot without page structure has nothing to follow: the reason stands, as for a pixel change without an AI summary.
+        expect(() => checkFinding(file([text], both, { 'assets-chrome': varies, 'notes-chrome': read({}, true, false) }), text, dynamic)).not.toThrow();
+        // Not a change of wording (moved, resized or recoloured text, a button, an image): the history cannot follow it, and the reason stands.
+        for (const other of [ai('FILL_RECOLOURED', 'colour', 'button'), ai('TEXT_RECOLOURED', 'colour', 'text'), ai('TEXT_MOVED', 'layout', 'text'), ai('IMAGE_CHANGED', 'content', 'image')]) {
           const groupOf = group({ ...g, ai: other });
           expect(() => checkFinding(file([groupOf], both, nothingInside), groupOf, dynamic), other.changeType).not.toThrow();
         }
@@ -285,7 +289,7 @@ describe('summarize', () => {
     const inside = { kind: 'text', differentIn: 3, compared: 3, box: rect };
     const outside = { kind: 'text', differentIn: 1, compared: 3, box: { x: rect.x + 900, y: rect.y + 900, width: 10, height: 10 } };
     const ai = group({ id: 'g1', kind: 'ai_change', finding: finding('dynamic'), members: [member('x')] });
-    const withHistory = file([ai], {}, { x: { complete: true, elements: { '/html/body/span': inside, '/html/body/h1': outside } } });
+    const withHistory = file([ai], {}, { x: { complete: true, pageData: true, elements: { '/html/body/span': inside, '/html/body/h1': outside } } });
     expect(summarize(withHistory).regionAreas).toEqual([{ screenshotId: 'x', areaIds: ['a1'], elementIds: ['/html/body/span'], groupId: 'g1' }]);
   });
 });
