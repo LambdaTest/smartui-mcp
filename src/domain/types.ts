@@ -11,6 +11,8 @@ export interface Project {
   platform: string | null;
   type: string | null;
   category: string | null;
+  // single_baseline or git_branching: what later builds are compared against. Set when the project is created.
+  baselineStrategy: string | null;
   buildCount: number | null;
   latestBuildStatus: string | null;
 }
@@ -109,7 +111,8 @@ export interface DocumentPage {
 }
 
 export interface BuildScreenshots {
-  build: Pick<Build, 'id' | 'name'>;
+  // type is the kind of build (omni, pdf, ...), as the screenshot list reports it.
+  build: Pick<Build, 'id' | 'name'> & { type?: string | null };
   screenshots: Screenshot[];
 }
 

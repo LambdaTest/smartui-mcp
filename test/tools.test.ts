@@ -14,7 +14,7 @@ beforeEach(() => {
 describe('smartui_list_projects', () => {
   it('pages the matching projects', async () => {
     api.projects = Array.from({ length: 3 }, (_, i) => ({
-      id: `p${i}`, name: `Checkout ${i}`, platform: 'web', type: null, category: null, buildCount: i, latestBuildStatus: null,
+      id: `p${i}`, name: `Checkout ${i}`, platform: 'web', type: null, category: null, baselineStrategy: i === 3 ? 'git_branching' : 'single_baseline', buildCount: i, latestBuildStatus: null,
     }));
     const result = await registry.call('smartui_list_projects', { search: 'checkout', limit: 2 });
     expect(result.isError).toBeUndefined();

@@ -22,19 +22,32 @@ export const getReviewNext = defineTool({
     'SmartUI AI summary, the groups and an overview (written summary, risk score, likely bugs) come from it ' +
     '(grouped_by: ai_summary); otherwise the review groups the page changes itself (grouped_by: page_changes). ' +
     'Returns the overview, the next unjudged group and the screenshot areas whose evidence is needed before a ' +
-    'finding is accepted. Progress is kept in a local file, so a review can be resumed. A resumed review whose ' +
-    'build was uploaded or compared again since it was planned says so in build_changed: its groups are out of date, ' +
-    'and restart: true plans it again. Nothing in SmartUI is changed, and no AI credits are spent.',
+    'finding is accepted. Progress is kept in a local file, so a review can be resumed. With a review of the whole ' +
+    'build open, screenshot_name or variant continues it on that part only (part says how far that part is); nothing ' +
+    'is discarded. A resumed review whose build was uploaded or compared again since it was planned says so in ' +
+    'build_changed: its groups are out of date, and restart: true plans it again. restart discards the findings ' +
+    'recorded so far, and asks the user first when there are any. Nothing in SmartUI is changed, and no AI credits are spent.',
   input: z
     .object({
       project_id: projectId,
       build_id: buildId.optional().describe('Build id; leave out to review the latest build'),
-      screenshot_name: z.string().trim().min(1).max(300).optional().describe('Review only this screenshot name'),
+      screenshot_name: z.string().trim().min(1).max(300).optional().describe('Review only this screenshot name, or continue an open review of the whole build on it'),
       variant: z.string().trim().min(1).max(100).optional().describe('Review only variants matching this, e.g. "chrome 1280"'),
-      restart: z.boolean().default(false).describe('Discard the saved review of this build and plan it again'),
+      restart: z.boolean().default(false).describe('Discard the saved review of this build, findings included, and plan it again'),
     })
     .strict(),
   hints: WRITES_LOCAL_FILE,
+  // Planning a review destroys nothing, unless it is a restart of one that already holds findings: that asks first.
+  write: {
+    local: true,
+    async describe(input, context) {
+      if (!input.restart) return null;
+      const saved = await context.review.saved(input.project_id, input.build_id ?? (await latestBuildId(context, input.project_id)));
+      const judged = saved?.groups.filter((g) => g.finding !== null).length ?? 0;
+      if (!saved || judged === 0) return null;
+      return `Discard the review of build "${saved.buildName || saved.buildId}" and plan it again: ${judged} of ${saved.groups.length} change group(s) have findings, and they are removed. Nothing in SmartUI changes.`;
+    },
+  },
   async run(input, context) {
     const buildIdToReview = input.build_id ?? (await latestBuildId(context, input.project_id));
     const progress = await context.review.next(
@@ -44,22 +57,32 @@ export const getReviewNext = defineTool({
     const counts = progressCounts(progress.file);
     const next = progress.next;
     const evidence = next ? evidenceNeeded(progress.file, next) : null;
+    const part = progress.part;
+    const partLabel = part ? [part.scope.screenshotName ? `screenshot "${part.scope.screenshotName}"` : '', part.scope.variant ? `variant "${part.scope.variant}"` : ''].filter(Boolean).join(' and ') : '';
+    const discarded = progress.discardedFindings > 0 ? `${progress.discardedFindings} finding(s) of the earlier review were discarded. ` : '';
     const ai = progress.file.aiSummary;
     const how = ai ? `, grouped from its AI summary (risk ${ai.riskBand ?? 'not scored'}${ai.riskScore === null ? '' : `, ${ai.riskScore} of 100`})` : '';
     const stale = progress.changed ? `${describeChange(progress.changed)} Its groups are out of date; call again with restart: true to plan it again (the findings recorded so far are discarded). ` : '';
+    const inPart = part ? ` The review covers the whole build; continuing it on ${partLabel}: ${part.reviewed} of ${part.total} change group(s) there are judged.` : '';
     const summary = next
-      ? `${stale}${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}${how}: ${counts.reviewed} of ${counts.total} change group(s) judged. Next is ${next.id}: ${next.summary}.${
+      ? `${stale}${discarded}${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}${how}: ${counts.reviewed} of ${counts.total} change group(s) judged.${inPart} Next is ${next.id}: ${next.summary}.${
           evidence ? ` Evidence still needed for areas ${evidence.area_ids.join(', ')} of screenshot ${evidence.screenshot_id}.` : ''
         }`
-      : `${stale}All ${counts.total} change group(s) of build ${progress.file.buildName || buildIdToReview} are judged; smartui_finish_review gives the result.`;
+      : part
+        ? part.total === 0
+          ? `${stale}No change group of this review is on ${partLabel}: it has no open change in build ${progress.file.buildName || buildIdToReview}, or the name does not match one (smartui_list_screenshots lists the names). ${counts.remaining} group(s) of the build are still unjudged.`
+          : `${stale}All ${part.total} change group(s) on ${partLabel} are judged; ${counts.remaining} remain in the rest of build ${progress.file.buildName || buildIdToReview}.`
+        : `${stale}${discarded}All ${counts.total} change group(s) of build ${progress.file.buildName || buildIdToReview} are judged; smartui_finish_review gives the result.`;
     return {
       summary,
       data: {
         build_id: buildIdToReview,
         ...(progress.changed ? { build_changed: presentChange(progress.changed) } : {}),
+        ...(progress.discardedFindings > 0 ? { discarded_findings: progress.discardedFindings } : {}),
         grouped_by: progress.file.groupedBy,
         ...aiPart(progress),
         progress: counts,
+        ...(part ? { part: { screenshot_name: part.scope.screenshotName, variant: part.scope.variant, total: part.total, reviewed: part.reviewed, remaining: part.total - part.reviewed } } : {}),
         next_group: next ? presentGroup(next) : null,
         evidence_needed: evidence,
       },
@@ -122,7 +145,9 @@ export const finishReview = defineTool({
   title: 'Get the result of a SmartUI build review',
   description:
     'Get the outcome of a review: fail when any change is a bug, pass when every change is expected or dynamic, ' +
-    'needs_person otherwise. Lists each distinct change once with its verdict, and the proposed actions for the user ' +
+    'needs_person otherwise. Lists each distinct change once with its verdict and example_url, which opens an example ' +
+    'of it in the SmartUI dashboard (build_dashboard_url opens the build); give the user these links with the ' +
+    'result. Also lists the proposed actions for the user ' +
     'to confirm before they are carried out: screenshots to reject, and, once every group is judged, screenshots to ' +
     'approve, regions given with a dynamic finding, and propose_regions_for: the other dynamic changes, each as the ' +
     'screenshot_id, area_ids and (when known) element_ids to pass to smartui_propose_regions for regions on the page ' +
@@ -132,6 +157,13 @@ export const finishReview = defineTool({
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
   async run(input, context) {
     const { file, summary, changed } = await context.review.finish(input.project_id, input.build_id);
+    const at = { projectId: file.projectId, buildId: file.buildId, buildType: file.buildType };
+    const buildUrl = context.links.build(file.projectId, file.buildName);
+    // One address per change, so a person can open an example of it and check the verdict.
+    const example = (group: ReviewGroup) => {
+      const member = group.members[0];
+      return member ? context.links.screenshot(at, { id: member.screenshotId, name: member.screenshotName, document: null }) : null;
+    };
     const scopeLabel = [file.scope.screenshotName ? `screenshot "${file.scope.screenshotName}"` : '', file.scope.variant ? `variant "${file.scope.variant}"` : '']
       .filter(Boolean)
       .join(' and ');
@@ -142,6 +174,7 @@ export const finishReview = defineTool({
       }`,
       data: {
         outcome: summary.outcome,
+        ...(buildUrl ? { build_dashboard_url: buildUrl } : {}),
         ...(changed ? { build_changed: presentChange(changed) } : {}),
         scope: { screenshot_name: file.scope.screenshotName, variant: file.scope.variant },
         progress: progressCounts(file),
@@ -153,6 +186,7 @@ export const finishReview = defineTool({
           verdict: g.finding?.verdict ?? null,
           description: g.finding?.description ?? null,
           reason: g.finding?.reason ?? null,
+          ...(example(g) ? { example_url: example(g) } : {}),
           screenshots: g.members.map((m) => ({ screenshot_id: m.screenshotId, name: m.screenshotName, variant: m.variant })),
         })),
         proposed_actions: {

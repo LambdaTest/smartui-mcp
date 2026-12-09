@@ -27,6 +27,10 @@ export interface ReviewProgress {
   ai: AISummaryView | null;
   // Set on a resumed review whose build is no longer what it was planned from.
   changed: BuildChange | null;
+  // Set when the review covers more than was asked for: the part asked for, and how far that part is.
+  part: { scope: ReviewFile['scope']; total: number; reviewed: number } | null;
+  // How many findings a restart threw away with the review it replaced.
+  discardedFindings: number;
 }
 
 export interface ReviewServiceDeps {
@@ -65,19 +69,26 @@ export class ReviewService {
     return this.deps.store.withLock(scope.projectId, scope.buildId, async () => {
       const existing = restart ? null : await this.deps.store.load(scope.projectId, scope.buildId);
       if (existing) {
-        // One review is stored per build. Resuming it for a different scope would silently ignore the requested
-        // screenshot_name/variant, so say so instead; restart discards the current findings and plans the new scope.
-        if (!sameScope(existing.scope, scope)) {
-          throw new InvalidInputError(
-            `A review of build ${scope.buildId} is already in progress for ${describeScope(existing.scope)}, but you asked for ${describeScope(scope)}.`,
-            'Finish or read that review, or pass restart: true to start one for the new scope (this discards the current findings).',
-          );
+        const unjudged = (groups: readonly ReviewGroup[]) => groups.find((g) => !g.finding) ?? null;
+        if (sameScope(existing.scope, scope)) return { file: existing, next: unjudged(existing.groups), created: false, ai: null, changed: null, part: null, discardedFindings: 0 };
+        // One review is stored per build. A review that already covers what is asked for is continued on that part,
+        // so looking at one page does not cost the review of the whole build.
+        if (covers(existing.scope, scope)) {
+          const inPart = existing.groups.filter((group) => group.members.some((member) => memberMatches(member, scope)));
+          const part = { scope: { screenshotName: scope.screenshotName ?? null, variant: scope.variant ?? null }, total: inPart.length, reviewed: inPart.filter((g) => g.finding).length };
+          return { file: existing, next: unjudged(inPart), created: false, ai: null, changed: null, part, discardedFindings: 0 };
         }
-        return { file: existing, next: existing.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null };
+        // The open review is narrower than what is asked for, and resuming it would silently leave the rest out.
+        throw new InvalidInputError(
+          `A review of build ${scope.buildId} is already in progress for ${describeScope(existing.scope)} only, but you asked for ${describeScope(scope)}.`,
+          'Finish or read that review, or pass restart: true to plan one for the wider scope. That discards the findings recorded so far, and the user is asked first when there are any.',
+        );
       }
+      // What a restart replaces; a file that cannot be read holds nothing that can be kept.
+      const replaced = restart ? await this.deps.store.load(scope.projectId, scope.buildId).catch(() => null) : null;
       const { file, ai } = await this.plan(scope);
       await this.deps.store.save(file);
-      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: true, ai, changed: null };
+      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: true, ai, changed: null, part: null, discardedFindings: replaced?.groups.filter((g) => g.finding).length ?? 0 };
     });
   }
 
@@ -125,7 +136,7 @@ export class ReviewService {
       group.finding = toFinding(input, this.now());
       file.updatedAt = this.now().toISOString();
       await this.deps.store.save(file);
-      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null };
+      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null, part: null, discardedFindings: 0 };
     });
   }
 
@@ -230,6 +241,7 @@ export class ReviewService {
       projectId: scope.projectId,
       buildId: scope.buildId,
       buildName: build.name,
+      buildType: build.type ?? null,
       scope: { screenshotName: scope.screenshotName ?? null, variant: scope.variant ?? null },
       createdAt: at,
       updatedAt: at,
@@ -282,6 +294,19 @@ function matchesScope(screenshot: Screenshot, scope: Pick<ReviewScope, 'screensh
 interface ScopeLike {
   screenshotName?: string | null | undefined;
   variant?: string | null | undefined;
+}
+
+// Whether a review planned for one scope already holds everything in another: the whole build holds any part of it,
+// and one screenshot name holds its variants.
+function covers(open: ScopeLike, asked: ScopeLike): boolean {
+  if (open.variant) return false;
+  return !open.screenshotName || open.screenshotName.toLowerCase() === asked.screenshotName?.toLowerCase();
+}
+
+function memberMatches(member: ReviewGroup['members'][number], scope: ScopeLike): boolean {
+  const name = scope.screenshotName?.toLowerCase();
+  const variant = scope.variant?.toLowerCase();
+  return (!name || member.screenshotName.toLowerCase() === name) && (!variant || member.variant.toLowerCase().includes(variant));
 }
 
 function sameScope(a: ScopeLike, b: ScopeLike): boolean {

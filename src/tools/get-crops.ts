@@ -43,6 +43,17 @@ export const getCrops = defineTool({
     const area = input.area_id ? (await evidence.areas(screenshot)).areas.find((a) => a.id === input.area_id) : rectangleArea(input);
     if (!area) throw new NotFoundError(`Area ${input.area_id} does not exist for this screenshot.`, 'Use smartui_get_diff_areas to list area ids.');
     const { crops, images } = await evidence.crops(screenshot, area);
+    // A rectangle that misses the image gives no crop; say how large the image is so the call can be corrected.
+    if (crops.length === 0 && !input.area_id) {
+      const size = await evidence.imageSize(screenshot);
+      if (size) {
+        throw new InvalidInputError(
+          `The rectangle at x ${area.rect.x}, y ${area.rect.y} (${area.rect.width} x ${area.rect.height}) is outside the screenshot, which is ${size.width} x ${size.height} pixels.`,
+          `Give a rectangle inside 0 to ${size.width} across and 0 to ${size.height} down.`,
+        );
+      }
+      throw new NotFoundError('The images of this screenshot could not be read, so there is nothing to cut from.', 'Check the screenshot with smartui_list_screenshots; a screenshot still being processed has no images yet.');
+    }
     return {
       summary: `${screenshot.name}: ${crops.length} crop(s) of ${area.id}.`,
       data: { screenshot: presentScreenshot(screenshot), crops: crops.map(presentCrop) },

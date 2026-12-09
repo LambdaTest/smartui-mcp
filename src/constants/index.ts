@@ -8,6 +8,12 @@ export const API_BASE_URL: Record<Environment, string> = {
   stage: 'https://stage-api.lambdatestinternal.com',
 };
 
+// Where a person opens the same account in a browser.
+export const DASHBOARD_BASE_URL: Record<Environment, string> = {
+  prod: 'https://smartui.lambdatest.com',
+  stage: 'https://stage-smartui.lambdatestinternal.com',
+};
+
 export const API_PATH = {
   PROJECTS: '/des-smartui/3.0/project',
   BUILDS: '/des-smartui/3.0/build',

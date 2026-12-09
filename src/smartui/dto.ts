@@ -11,6 +11,7 @@ export const projectDto = z.object({
   platform: str,
   projectType: str,
   projectCategory: str,
+  baselineStrategy: str,
   total: num,
   recentBuildStatus: z.object({ status: str }).nullish(),
 });
@@ -75,7 +76,7 @@ export const buildIssuesDto = z.object({
     .nullish(),
 });
 
-export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num });
+export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num, filteredTotalBuilds: num });
 
 export const screenshotDto = z.object({
   captured_image_id: z.string(),
@@ -274,7 +275,7 @@ export const savedRegionsDto = z
 export const comparisonDto = z.object({ message: str, screenshotStatus: str, misMatchPercentage: z.union([z.string(), z.number()]).nullish() });
 
 export const createdProjectDto = z.object({
-  data: z.object({ projectId: z.string(), name: str, projectCategory: str, platform: str }).passthrough(),
+  data: z.object({ projectId: z.string(), name: str, projectCategory: str, platform: str, baselineStrategy: str }).passthrough(),
 });
 
 export type RawRegionDto = z.infer<typeof rawRegion>;

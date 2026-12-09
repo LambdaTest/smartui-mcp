@@ -11,6 +11,7 @@ export function toProject(dto: ProjectDto): Project {
     platform: dto.platform ?? null,
     type: dto.projectType ?? null,
     category: dto.projectCategory ?? null,
+    baselineStrategy: dto.baselineStrategy || null,
     buildCount: dto.total ?? null,
     latestBuildStatus: dto.recentBuildStatus?.status ?? null,
   };

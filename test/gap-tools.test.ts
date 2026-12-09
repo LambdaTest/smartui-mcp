@@ -89,7 +89,8 @@ describe('smartui_get_build with last', () => {
     const result = await ctx.registry.call('smartui_get_build', { project_id: 'p', last: 3 });
     expect(data(result).builds.map((b: { build_number: number }) => b.build_number)).toEqual([5, 4, 3]);
     expect(ctx.api.screenshotListRequests).toEqual([]);
-    expect(text(result)).toContain('3 most recent build(s), newest first.');
+    expect(text(result)).toContain('Builds 1 to 3 of 5, newest first.');
+    expect(data(result).page).toEqual({ page: 1, limit: 3, total: 5, has_more: true });
   });
 
   it('refuses last together with build_id', async () => {

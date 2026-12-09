@@ -296,7 +296,7 @@ export const aiSummaryAction = defineTool({
         const rules = await api.listAIIgnoreRules(input.project_id);
         return {
           summary: rules.length > 0 ? `${rules.length} AI ignore rule(s) on this project.` : 'This project has no AI ignore rules.',
-          data: { action: input.action, ...rulesPart({ rules }) },
+          data: { action: input.action, ignore_rule_count: rules.length, ignore_rules: [], ...rulesPart({ rules }) },
         };
       }
       case 'delete_rule': {

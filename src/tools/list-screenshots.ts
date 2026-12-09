@@ -24,20 +24,31 @@ export const listScreenshots = defineTool({
   description:
     'List the screenshots of a build with their status, mismatch percentage and variant (browser and viewport). ' +
     'Filter by status, name, browser, viewport or document. Each page of an uploaded PDF is one row, with its document ' +
-    'and page. Each row has screenshot_id, which the other screenshot tools take. Leave out build_id for the latest ' +
+    'and page. Each row has screenshot_id, which the other screenshot tools take, and dashboard_url, which opens that ' +
+    'screenshot in the SmartUI dashboard (where its address is known). Leave out build_id for the latest ' +
     'build; the result names the build_id it used, which the other tools need. Paged. Read-only.',
   input,
   hints: READ_ONLY,
-  async run(args, { api }) {
+  async run(args, { api, links }) {
     const latest = args.build_id ? null : requireFound(await api.getLatestBuild(args.project_id), `Project ${args.project_id} has no builds.`);
     const buildId = args.build_id ?? latest!.id;
-    const { screenshots } = await api.getBuildScreenshots(args.project_id, buildId, undefined, { fresh: true });
+    const { build, screenshots } = await api.getBuildScreenshots(args.project_id, buildId, undefined, { fresh: true });
+    const at = { projectId: args.project_id, buildId, buildType: build.type ?? null };
+    const buildUrl = links.build(args.project_id, build.name || latest?.name || '');
     const matching = screenshots.filter(matches(args));
     const { items, page: pageInfo } = paginate(matching, args.page, args.limit);
     const which = latest ? `Latest build ${latest.number ?? latest.name} (build_id ${buildId}): ` : '';
     return {
       summary: `${which}${pageInfo.total} of ${screenshots.length} screenshot(s) match; showing ${items.length}.`,
-      data: { build_id: buildId, screenshots: items.map(presentScreenshot), page: pageInfo },
+      data: {
+        build_id: buildId,
+        ...(buildUrl ? { build_dashboard_url: buildUrl } : {}),
+        screenshots: items.map((screenshot) => {
+          const url = links.screenshot(at, screenshot);
+          return { ...presentScreenshot(screenshot), ...(url ? { dashboard_url: url } : {}) };
+        }),
+        page: pageInfo,
+      },
     };
   },
 });

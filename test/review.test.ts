@@ -80,7 +80,7 @@ describe('planGroups', () => {
 
 function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}, history: ReviewFile['history'] = {}): ReviewFile {
   return {
-    version: 1, projectId: 'p', buildId: 'b', buildName: 'B', scope: { screenshotName: null, variant: null },
+    version: 1, projectId: 'p', buildId: 'b', buildName: 'B', buildType: null, scope: { screenshotName: null, variant: null },
     createdAt: '', updatedAt: '', evidence, history, planned: null, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0, groupedBy: 'page_changes' as const, aiSummary: null,
   };
 }

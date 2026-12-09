@@ -20,6 +20,9 @@ export interface SmartUIApi {
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options?: { fresh?: boolean }): Promise<BuildScreenshots>;
   // Builds of a project, newest created first.
   listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]>;
+  // One page of a project's builds, newest created first, with how many there are in all. search narrows them to
+  // builds whose name, number, branch or commit contains it, and total then counts those.
+  findBuilds(projectId: string, page: { limit: number; offset: number; search?: string | undefined }): Promise<BuildPage>;
   // An artefact (image or JSON) by its key. knownVersion is the version of a copy the caller already holds, or null:
   // "unchanged" means that copy is still what SmartUI stores, and "missing" that the file does not exist.
   readArtefact(key: string, knownVersion: string | null): Promise<ArtefactRead>;
@@ -206,6 +209,16 @@ export interface AIGroupActionResult {
 export interface CreateProjectRequest {
   name: string;
   category: 'web' | 'app';
+  // Left out, SmartUI picks its default for the kind of project.
+  baselineStrategy?: BaselineStrategy | undefined;
+}
+
+export const BASELINE_STRATEGIES = ['single_baseline', 'git_branching'] as const;
+export type BaselineStrategy = (typeof BASELINE_STRATEGIES)[number];
+
+export interface BuildPage {
+  builds: Build[];
+  total: number;
 }
 
 export interface CreatedProject {
@@ -213,6 +226,7 @@ export interface CreatedProject {
   name: string;
   category: string | null;
   platform: string | null;
+  baselineStrategy: string | null;
 }
 
 export class DesSmartUIApi implements SmartUIApi {
@@ -257,8 +271,17 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   async listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]> {
-    const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit, offset } }));
-    return (parse(buildListDto, raw, API_PATH.BUILDS).data ?? []).map(toBuild);
+    return (await this.findBuilds(projectId, { limit, offset })).builds;
+  }
+
+  async findBuilds(projectId: string, page: { limit: number; offset: number; search?: string | undefined }): Promise<BuildPage> {
+    // The build list takes its keyword in base64.
+    const search = page.search ? { base64Query: { keyword: Buffer.from(page.search).toString('base64') } } : {};
+    const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: page.limit, offset: page.offset }, ...search }));
+    const dto = parse(buildListDto, raw, API_PATH.BUILDS);
+    const builds = (dto.data ?? []).map(toBuild);
+    const total = (page.search ? dto.filteredTotalBuilds : dto.total) ?? 0;
+    return { builds, total: Math.max(total, page.offset + builds.length) };
   }
 
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options: { fresh?: boolean } = {}): Promise<BuildScreenshots> {
@@ -291,15 +314,15 @@ export class DesSmartUIApi implements SmartUIApi {
       // one name, that means the build has no screenshot of that name. Otherwise the ids are checked, and a build
       // that does exist is an empty list, not a missing build.
       if (!isUnknownId(error)) throw error;
-      if (screenshotName) return { build: { id: buildId, name: '' }, screenshots: [] };
+      if (screenshotName) return { build: { id: buildId, name: '', type: null }, screenshots: [] };
       const wrong = await this.whichIdIsWrong(projectId, buildId);
       if (wrong) throw wrong;
-      return { build: { id: buildId, name: '' }, screenshots: [] };
+      return { build: { id: buildId, name: '', type: null }, screenshots: [] };
     }
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
     const listedAt = this.now();
     return {
-      build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '' },
+      build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '', type: dto.build?.build_type ?? null },
       screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null, listedAt)),
     };
   }
@@ -734,10 +757,10 @@ export class DesSmartUIApi implements SmartUIApi {
     this.projectLists.clear();
     const raw = await this.http.json('POST', API_PATH.CREATE_PROJECT, {
       write: true,
-      body: { name: request.name, projectCategory: request.category, platform: request.category },
+      body: { name: request.name, projectCategory: request.category, platform: request.category, ...(request.baselineStrategy ? { baselineStrategy: request.baselineStrategy } : {}) },
     });
     const data = parse(createdProjectDto, raw, API_PATH.CREATE_PROJECT, { write: true }).data;
-    return { id: data.projectId, name: data.name ?? request.name, category: data.projectCategory ?? null, platform: data.platform ?? null };
+    return { id: data.projectId, name: data.name ?? request.name, category: data.projectCategory ?? null, platform: data.platform ?? null, baselineStrategy: data.baselineStrategy || null };
   }
 }
 
