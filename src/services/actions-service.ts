@@ -38,6 +38,8 @@ export interface StatusChangeResult {
   incomplete: string | null;
   // For a whole build or a whole document: every screenshot the request covered, so an empty result can say why it is empty.
   inScope: Screenshot[] | null;
+  // approve-move only: screenshots that were already approved, so they were only moved to the baseline.
+  approvedBefore: Screenshot[];
 }
 
 // Many MCP clients give up on a call after 60 seconds, and a call that is given up on is lost even if it finishes.
@@ -155,7 +157,8 @@ export class ActionsService {
     const { build, notFound, alreadyDone, decidedOtherwise, inScope } = plan;
     const screenshots = confirmedIds ? plan.screenshots.filter((s) => confirmedIds.includes(s.id)) : plan.screenshots;
     const known = screenshots.map((s) => s.id);
-    const nothing = { changed: [], unchanged: [], notFound, alreadyDone, decidedOtherwise, incomplete: null, inScope };
+    const approvedBefore = decision === 'approve-move' ? screenshots.filter((s) => s.status === 'approved') : [];
+    const nothing = { changed: [], unchanged: [], notFound, alreadyDone, decidedOtherwise, incomplete: null, inScope, approvedBefore };
     if (known.length === 0) return nothing;
     if (decision === 'approve-move' && !build.baselineBuildId) {
       throw new AppError(ErrorCode.InvalidInput, `Build ${buildId} has no baseline build to move screenshots into.`);
@@ -202,6 +205,7 @@ export class ActionsService {
       decidedOtherwise,
       incomplete,
       inScope,
+      approvedBefore,
     };
   }
 

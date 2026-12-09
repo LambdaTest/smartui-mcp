@@ -147,6 +147,22 @@ describe('a new project', () => {
   });
 });
 
+describe('the overall status of a build (QA 9 Dec)', () => {
+  it('reports an errored build as error, not as completed', async () => {
+    const ctx = testContext();
+    ctx.api.latest = build({ id: BID, name: 'hang-C-stalled-then-tunnel-killed', status: 'completed', overallStatus: 'error' });
+    ctx.api.screenshots = { build: { id: BID, name: 'hang-C-stalled-then-tunnel-killed' }, screenshots: [] };
+    const result = await ctx.registry.call('smartui_get_build', { project_id: P });
+    expect(data(result).build).toMatchObject({ overall_status: 'error', status: 'completed' });
+    expect(text(result)).toMatch(/^Build \d+ \(error; processing completed\)/);
+  });
+
+  it('reads overallStatus from the build response', async () => {
+    const { toBuild } = await import('../src/smartui/mappers.js');
+    expect(toBuild({ buildId: BID, status: 'completed', overallStatus: 'error' }).overallStatus).toBe('error');
+  });
+});
+
 describe('links to the dashboard', () => {
   const links = dashboardLinks({ standard: 'https://smartui.example.com', eu: 'https://eu-smartui.example.com' });
 

@@ -44,6 +44,7 @@ export function build(overrides: Partial<Build> = {}): Build {
     number: 214,
     name: 'checkout-214',
     status: 'completed',
+    overallStatus: 'pending-approval',
     branch: 'main',
     isBaseline: false,
     baselineBuildId: 'b-213',

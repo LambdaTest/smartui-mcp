@@ -37,6 +37,20 @@ describe('#1 approve_and_move acts on an already-approved screenshot', () => {
     expect(data(result).changed.map((s: { screenshot_id: string }) => s.screenshot_id)).toEqual(['ss-1']);
   });
 
+  it('says, for a whole build, which screenshots were already approved and only moved (QA 9 Dec)', async () => {
+    const ctx = testContext({ writes: 'confirm' });
+    ctx.api.builds.set(BID, build({ id: BID, baselineBuildId: 'base-b' }));
+    const shot = (id: string, status: 'approved' | 'changes_found') => screenshot({ id, name: `Page ${id}`, status, artefacts: { current: CURRENT, baseline: null, diff: null, baselineDiff: null } });
+    ctx.api.screenshots = { build: { id: BID, name: 'si2-changes' }, screenshots: [shot('ss-1', 'approved'), shot('ss-2', 'changes_found')] };
+    const asked: string[] = [];
+    const result = await ctx.registry.call('smartui_set_screenshot_status', { project_id: 'p', build_id: BID, decision: 'approve_and_move', whole_build: true }, { confirm: async (a) => (asked.push(a), 'accepted') });
+    expect(asked[0]).toContain('every screenshot still waiting for a decision, and every approved one not yet in the baseline');
+    expect(asked[0]).toContain('1 of them are already approved and are only moved to the baseline.');
+    expect(asked[0]).not.toContain('already had another decision');
+    expect(data(result).already_approved_only_moved).toEqual(['ss-1']);
+    expect(text(result)).toContain('1 of them were already approved and were only moved to the baseline.');
+  });
+
   it('still treats a moved screenshot as already done', async () => {
     const ctx = testContext({ writes: 'auto' });
     ctx.api.builds.set(BID, build({ id: BID, baselineBuildId: 'base-b' }));

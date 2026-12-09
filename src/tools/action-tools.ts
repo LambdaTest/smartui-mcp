@@ -28,7 +28,9 @@ const documentName = z
 const wholeBuild = z
   .boolean()
   .optional()
-  .describe('true to change every screenshot in the build that still waits for a decision, instead of screenshot_ids');
+  .describe(
+    'true to change every screenshot in the build that still waits for a decision, instead of screenshot_ids. With approve_and_move it also moves screenshots that are approved but not yet in the baseline',
+  );
 
 function presentStatusChange(result: StatusChangeResult) {
   return {
@@ -37,6 +39,7 @@ function presentStatusChange(result: StatusChangeResult) {
     not_found: result.notFound,
     ...(result.alreadyDone.length ? { already_in_that_status: result.alreadyDone.map(presentScreenshot) } : {}),
     ...(result.decidedOtherwise.length ? { left_as_decided: result.decidedOtherwise.map(presentScreenshot) } : {}),
+    ...(result.approvedBefore.length ? { already_approved_only_moved: result.approvedBefore.map((s) => s.id) } : {}),
     ...(result.incomplete ? { incomplete: result.incomplete } : {}),
     ...(nothingWaiting(result) ? { nothing_waiting: { screenshots: result.inScope!.length, by_status: statusCounts(result.inScope!) } } : {}),
   };
@@ -60,6 +63,7 @@ function statusSummary(verb: string, result: StatusChangeResult): string {
   const parts = [`${verb} ${result.changed.length} screenshot(s).`];
   if (result.unchanged.length) parts.push(`${result.unchanged.length} did not change; check their status.`);
   if (result.notFound.length) parts.push(`${result.notFound.length} id(s) are not in this build.`);
+  if (result.approvedBefore.length) parts.push(`${result.approvedBefore.length} of them were already approved and were only moved to the baseline.`);
   if (result.alreadyDone.length) parts.push(`${result.alreadyDone.length} were already in that status.`);
   if (result.decidedOtherwise.length) parts.push(`${result.decidedOtherwise.length} already had another decision and were left as they are; pass include_decided: true to change them.`);
   if (result.incomplete) parts.push(`Do not repeat this call as it is. ${result.incomplete}`);
@@ -107,7 +111,8 @@ export const setScreenshotStatus = defineTool({
     'Decide screenshots of a build. decision approve accepts their changes; reject marks them as bugs; approve_and_move ' +
     'approves them and copies them into the baseline build, replacing the baseline images, so later builds compare ' +
     'against them. Give screenshot_ids, document for every open page of one PDF, or whole_build: true for every ' +
-    'screenshot still waiting for a decision. A named screenshot that already has another decision is left alone ' +
+    'screenshot still waiting for a decision (with approve_and_move, also every approved one not yet in the baseline; ' +
+    'the result says how many were already approved). A named screenshot that already has another decision is left alone ' +
     'unless include_decided is true. Refused while the build is still running. The new status is read back, and ' +
     'ids that did not change are reported.',
   input: z
@@ -134,9 +139,14 @@ export const setScreenshotStatus = defineTool({
       // With no screenshot to change there is nothing to agree to; the result says why there is none.
       if (plan.screenshots.length === 0) return null;
       const { verb: action, effect } = STATUS_ACTION[decision];
-      const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of ${quoted(input.document)}` : 'the screenshots named';
-      const flipped = plan.screenshots.filter((s) => s.status === 'approved' || s.status === 'rejected' || s.status === 'moved');
+      const moving = decision === 'approve-move';
+      const waiting = moving ? 'every screenshot still waiting for a decision, and every approved one not yet in the baseline' : 'every screenshot still waiting for a decision';
+      const scope = input.whole_build ? waiting : input.document ? `every open page of ${quoted(input.document)}` : 'the screenshots named';
+      // For approve_and_move an approved screenshot keeps its decision and is only moved, so it is said separately.
+      const onlyMoved = moving ? plan.screenshots.filter((s) => s.status === 'approved') : [];
+      const flipped = plan.screenshots.filter((s) => (s.status === 'approved' && !moving) || s.status === 'rejected' || s.status === 'moved');
       const notes = [
+        onlyMoved.length ? `${onlyMoved.length} of them are already approved and are only moved to the baseline.` : '',
         flipped.length ? `${flipped.length} of them already had another decision, which this changes.` : '',
         plan.decidedOtherwise.length ? `${plan.decidedOtherwise.length} named screenshot(s) already have another decision and are left as they are.` : '',
         plan.alreadyDone.length ? `${plan.alreadyDone.length} are already in that status.` : '',

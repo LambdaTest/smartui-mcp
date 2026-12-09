@@ -24,6 +24,8 @@ export const buildDto = z.object({
   name: str,
   buildNumber: num,
   status: str,
+  // The build's verdict as the dashboard and the project list show it: approved, pending-approval, error, ...
+  overallStatus: str,
   branch: str,
   baseline: bool,
   baselineBuildId: str,

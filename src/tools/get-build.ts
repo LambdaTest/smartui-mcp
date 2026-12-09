@@ -19,7 +19,10 @@ export const getBuild = defineTool({
     'Get one build of a SmartUI project with how many screenshots are in each status. Leave out build_id to get the ' +
     'latest build of the project, or find a build by build_number or build_name instead of its id. Set last to list ' +
     'builds instead, newest first: last is the page size and page moves through all the builds of the project, with ' +
-    'the total. A build is always looked up inside a project; SmartUI has no lookup by build id alone. With one build, ' +
+    'the total. A build is always looked up inside a project; SmartUI has no lookup by build id alone. overall_status ' +
+    'is the build\'s result as the dashboard shows it (approved, pending-approval, partially-rejected, rejected, error); ' +
+    'use it to say whether a run passed or failed. status only says whether SmartUI finished processing (completed, ' +
+    'running): an errored build is completed too. With one build, ' +
     'it lists per-status counts. When resources (stylesheets, images, fonts) failed to load while the pages were captured, ' +
     'it lists them per screenshot as network_errors. Errors and warnings recorded for the run itself, whether the ' +
     'SmartUI CLI reported them or SmartUI hit them while rendering or processing a snapshot, are grouped under ' +
@@ -81,7 +84,7 @@ export const getBuild = defineTool({
         ? ` The run recorded ${issues.total} issue(s): ${issues.errorCount} error(s), ${issues.warningCount} warning(s).`
         : '';
     return {
-      summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}${issuesNote}`,
+      summary: `Build ${build.number ?? build.name} (${build.overallStatus ?? 'unknown status'}${build.status && build.status !== build.overallStatus ? `; processing ${build.status}` : ''}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}${issuesNote}`,
       data: {
         build: await present(build),
         screenshot_count: screenshots.length,

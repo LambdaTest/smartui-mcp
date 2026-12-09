@@ -447,7 +447,7 @@ describe('review tools, end to end', () => {
 
   it('reviews the latest build when build_id is left out, and resets on request', async () => {
     const { api, registry } = setup();
-    api.latest = { id: 'b', number: 2, name: 'mcp-e2e-changes', status: 'completed', branch: null, isBaseline: false, baselineBuildId: null, partial: false, commitId: null, createdAt: null, category: 'omni', networkErrors: 0, comparisonStrategy: 'smart-ignore' };
+    api.latest = { id: 'b', number: 2, name: 'mcp-e2e-changes', status: 'completed', overallStatus: 'pending-approval', branch: null, isBaseline: false, baselineBuildId: null, partial: false, commitId: null, createdAt: null, category: 'omni', networkErrors: 0, comparisonStrategy: 'smart-ignore' };
     expect(data(await registry.call('smartui_get_review_next', { project_id: 'p' })).build_id).toBe('b');
     expect(data(await registry.call('smartui_clean_local_files', REF)).deleted).toBe(true);
     expect(data(await registry.call('smartui_finish_review', REF)).error.code).toBe('not_found');
