@@ -64,6 +64,11 @@ export const reviewFileSchema = z.object({
   updatedAt: z.string(),
   // Screenshot id -> area ids whose evidence the agent has received.
   evidence: z.record(z.string(), z.array(z.string())),
+  // Screenshot id -> element id -> in how many of the build-to-build comparisons looked at the element differed, as
+  // smartui_get_screenshot_history reported it during this review.
+  history: z.record(z.string(), z.record(z.string(), z.object({ differentIn: z.number(), compared: z.number() }))).default({}),
+  // Screenshot id -> its revision when the review was planned, for every screenshot that was open then. Null in a review planned before this was recorded.
+  planned: z.record(z.string(), z.string()).nullable().default(null),
   groups: z.array(groupSchema),
   truncatedGroups: z.number(),
   // Screenshots with a change in a group the limit cut: they have changes nobody judged.
@@ -90,3 +95,4 @@ export type ReviewMember = z.infer<typeof memberSchema>;
 export type Finding = z.infer<typeof findingSchema>;
 export type ReviewGroup = z.infer<typeof groupSchema>;
 export type ReviewFile = z.infer<typeof reviewFileSchema>;
+export type ElementHistoryRead = ReviewFile['history'][string][string];

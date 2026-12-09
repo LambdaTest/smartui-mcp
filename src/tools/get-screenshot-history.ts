@@ -63,11 +63,13 @@ export const getScreenshotHistory = defineTool({
     })
     .strict(),
   hints: READ_ONLY,
-  async run(input, { history }) {
+  async run(input, { history, review }) {
     const result = await history.history(
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
       { builds: input.builds, elementIds: input.element_ids },
     );
+    // An open review of this build checks a dynamic verdict against what was read here.
+    await review.recordHistory(input.project_id, input.build_id, input.screenshot_id, Object.fromEntries(result.elements.map((element) => [element.elementId, { differentIn: element.differentIn, compared: element.compared }])));
     return {
       summary: summary(result),
       data: {

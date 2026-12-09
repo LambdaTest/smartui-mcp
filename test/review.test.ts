@@ -7,7 +7,7 @@ import { planGroups, type ScreenshotPlanInput } from '../src/review/planning.js'
 import { FileReviewStore } from '../src/review/review-store.js';
 import { checkFinding, summarize } from '../src/review/verdicts.js';
 import { data, testContext, text } from './helpers/context.js';
-import { BUILD_PREFIX, screenshot } from './helpers/fixtures.js';
+import { BUILD_PREFIX, build, screenshot } from './helpers/fixtures.js';
 
 const rect = { x: 10, y: 10, width: 50, height: 20 };
 const area = (id: string, r = rect) => ({ id, rect: r, boxes: [r], side: 'current' as const });
@@ -78,10 +78,10 @@ describe('planGroups', () => {
 
 });
 
-function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}): ReviewFile {
+function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}, history: ReviewFile['history'] = {}): ReviewFile {
   return {
     version: 1, projectId: 'p', buildId: 'b', buildName: 'B', scope: { screenshotName: null, variant: null },
-    createdAt: '', updatedAt: '', evidence, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0, groupedBy: 'page_changes' as const, aiSummary: null,
+    createdAt: '', updatedAt: '', evidence, history, planned: null, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0, groupedBy: 'page_changes' as const, aiSummary: null,
   };
 }
 
@@ -112,6 +112,52 @@ describe('checkFinding', () => {
     expect(() => checkFinding(file([g], { chrome: ['a1', 'a2'] }), g, { verdict: 'dynamic', description: 'moves' })).toThrow(/44px/);
   });
 
+  describe('a dynamic verdict', () => {
+    const seen = { chrome: ['a1', 'a2'] };
+    const dynamic = { verdict: 'dynamic' as const, description: 'clock in the header', reason: 'a clock that shows the time of the run' };
+    const text = '/html/body/p';
+
+    it('needs a reason', () => {
+      const g = group();
+      expect(() => checkFinding(file([g], seen, { chrome: {} }), g, { verdict: 'dynamic', description: 'clock in the header' })).toThrow(/needs a reason/);
+    });
+
+    const every = { differentIn: 3, compared: 3 };
+    const never = { differentIn: 0, compared: 3 };
+    const once = { differentIn: 1, compared: 3 };
+    const unknown = { differentIn: 1, compared: 1 };
+
+    it('is refused until the history of the screenshot was read in this review', () => {
+      const g = group({ elements: [`Account|${text}`] });
+      expect(() => checkFinding(file([g], seen), g, dynamic)).toThrow(/history of screenshot chrome has not been read/);
+      expect(() => checkFinding(file([g], seen, { chrome: { '/html/body/h1': every } }), g, dynamic)).toThrow(/does not cover the changed element/);
+      expect(() => checkFinding(file([g], seen, { chrome: { [text]: every } }), g, dynamic)).not.toThrow();
+    });
+
+    it('is refused when history shows the content changed once, in this build or an earlier one', () => {
+      const g = group({ elements: [`Account|${text}`] });
+      expect(() => checkFinding(file([g], seen, { chrome: { [text]: once } }), g, dynamic)).toThrow(/differed in 1 of 3 build-to-build comparisons.*not dynamic content/);
+      expect(() => checkFinding(file([g], seen, { chrome: { [text]: never } }), g, dynamic)).toThrow(/not dynamic content/);
+      expect(() => checkFinding(file([g], seen, { chrome: { [text]: { differentIn: 2, compared: 3 } } }), g, dynamic)).not.toThrow();
+      // Too few earlier builds to tell: the reason given is what there is to go on.
+      expect(() => checkFinding(file([g], seen, { chrome: { [text]: unknown } }), g, dynamic)).not.toThrow();
+    });
+
+    it('covering a group of the AI summary needs evidence and history for one screenshot of every page in it', () => {
+      const on = (id: string, name: string) => ({ screenshotId: id, screenshotName: name, variant: 'chrome', areaIds: ['a1'], rects: [rect] });
+      const g = group({ kind: 'ai_change', members: [on('assets-chrome', 'Broken assets'), on('assets-firefox', 'Broken assets'), on('notes-chrome', 'Notes')] });
+      const bug = { verdict: 'bug' as const, description: 'wrong text' };
+      expect(() => checkFinding(file([g], { 'assets-chrome': ['a1'] }), g, bug)).toThrow(/a1 of screenshot notes-chrome/);
+      const both = { 'assets-chrome': ['a1'], 'notes-chrome': ['a1'] };
+      expect(() => checkFinding(file([g], both), g, bug)).not.toThrow();
+      expect(() => checkFinding(file([g], both, { 'assets-chrome': { '/p': every } }), g, dynamic)).toThrow(/history of screenshot notes-chrome/);
+      const oneOff = { 'assets-chrome': { '/p': every }, 'notes-chrome': { '/p[1]': once, '/p[2]': once } };
+      expect(() => checkFinding(file([g], both, oneOff), g, dynamic)).toThrow(/"Notes"\) differed in 1 of 3/);
+      const varies = { ...oneOff, 'notes-chrome': { '/p[1]': every } };
+      expect(() => checkFinding(file([g], both, varies), g, dynamic)).not.toThrow();
+    });
+  });
+
   it('needs no evidence for a new screenshot but refuses calling it dynamic', () => {
     const g = group({ kind: 'new_screenshot', members: [{ screenshotId: 's', screenshotName: 'n', variant: 'v', areaIds: [], rects: [] }] });
     expect(() => checkFinding(file([g]), g, { verdict: 'expected', description: 'added', reason: 'user added the page today' })).not.toThrow();
@@ -128,9 +174,26 @@ describe('summarize', () => {
     expect(s).toMatchObject({ outcome: 'fail', reject: ['x'], approve: ['y'] });
   });
 
-  it('passes when every group is expected or dynamic, and proposes regions for dynamic ones', () => {
+  it('passes when every group is expected or dynamic, and names the areas of dynamic ones for region proposals', () => {
     const s = summarize(file([group({ id: 'g1', finding: finding('dynamic'), members: [member('x')] }), group({ id: 'g2', finding: finding('expected'), members: [member('x')] })]));
-    expect(s).toMatchObject({ outcome: 'pass', approve: ['x'], regions: [{ screenshotId: 'x', rect, groupId: 'g1' }] });
+    expect(s).toMatchObject({ outcome: 'pass', approve: ['x'], regions: [], regionAreas: [{ screenshotId: 'x', areaIds: ['a1'], groupId: 'g1' }], withheld: null });
+  });
+
+  it('proposes no approval and no region while a group is unjudged, but still proposes rejections', () => {
+    const dynamic = group({ id: 'g1', finding: finding('dynamic'), members: [member('x')] });
+    const open = group({ id: 'g2', members: [member('y')] });
+    const waiting = summarize(file([dynamic, open]));
+    expect(waiting).toMatchObject({ outcome: 'needs_person', approve: [], regions: [], regionAreas: [], reject: [] });
+    expect(waiting.withheld).toContain('1 of 2 change group(s) are not judged yet');
+    const failing = summarize(file([dynamic, open, group({ id: 'g3', finding: finding('bug'), members: [member('z')] })]));
+    expect(failing).toMatchObject({ outcome: 'fail', approve: [], regionAreas: [], reject: ['z'] });
+  });
+
+  it('proposes no approval from a review whose build changed after it was planned', () => {
+    const s = summarize(file([group({ id: 'g1', finding: finding('expected'), members: [member('x')] })]), { changedScreenshotIds: [], newOpenScreenshotIds: ['login'] });
+    expect(s).toMatchObject({ outcome: 'needs_person', approve: [] });
+    expect(s.withheld).toContain('build changed');
+    expect(s.needsPerson).toEqual([{ groupId: '-', why: expect.stringContaining('1 screenshot(s) now need review and are in no group') }]);
   });
 
   it('needs a person while anything is unjudged', () => {
@@ -147,15 +210,15 @@ describe('summarize', () => {
     expect(s.regions).toEqual([{ screenshotId: 'desktop', rect: regionBox, groupId: 'g1' }]);
   });
 
-  it('masks each member own rects when a dynamic verdict has no explicit region', () => {
+  it('names each member own areas, not raw pixel boxes, when a dynamic verdict has no explicit region', () => {
     const r2 = { x: 70, y: 80, width: 10, height: 10 };
-    const m1 = { screenshotId: 'a', screenshotName: 'n', variant: 'v', areaIds: ['a1'], rects: [rect, r2] };
+    const m1 = { screenshotId: 'a', screenshotName: 'n', variant: 'v', areaIds: ['a1', 'a2'], rects: [rect, r2] };
     const m2 = { screenshotId: 'b', screenshotName: 'n', variant: 'v', areaIds: ['a1'], rects: [rect] };
     const s = summarize(file([group({ id: 'g1', finding: finding('dynamic'), members: [m1, m2] })]));
-    expect(s.regions).toEqual([
-      { screenshotId: 'a', rect, groupId: 'g1' },
-      { screenshotId: 'a', rect: r2, groupId: 'g1' },
-      { screenshotId: 'b', rect, groupId: 'g1' },
+    expect(s.regions).toEqual([]);
+    expect(s.regionAreas).toEqual([
+      { screenshotId: 'a', areaIds: ['a1', 'a2'], groupId: 'g1' },
+      { screenshotId: 'b', areaIds: ['a1'], groupId: 'g1' },
     ]);
   });
 });
@@ -227,11 +290,61 @@ describe('review tools, end to end', () => {
     expect(data(recorded).next_group).toMatchObject({ group_id: 'g2', kind: 'new_screenshot' });
 
     const open = await registry.call('smartui_finish_review', REF);
-    expect(data(open)).toMatchObject({ outcome: 'needs_person', proposed_actions: { approve_screenshot_ids: ['ss-chrome', 'ss-firefox'] } });
+    expect(data(open)).toMatchObject({ outcome: 'needs_person', proposed_actions: { approve_screenshot_ids: [], regions: [], propose_regions_for: [], withheld: expect.stringContaining('1 of 2') } });
 
     const resumed = await registry.call('smartui_get_review_next', REF);
     expect(text(resumed)).toContain('Review resumed');
     expect(data(resumed).progress.reviewed).toBe(1);
+    expect(data(resumed).build_changed).toBeUndefined();
+
+    await registry.call('smartui_submit_review_finding', { ...REF, group_id: 'g2', verdict: 'expected', description: 'New pricing page', reason: 'the user added the page in PR #4020' });
+    const done = await registry.call('smartui_finish_review', REF);
+    expect(data(done)).toMatchObject({ outcome: 'pass', proposed_actions: { approve_screenshot_ids: ['ss-chrome', 'ss-firefox', 'ss-new'] } });
+    expect(data(done).proposed_actions.withheld).toBeUndefined();
+  });
+
+  it('takes a dynamic verdict only after the history was read, and refuses it for a change made once', async () => {
+    const { api, registry } = setup();
+    api.buildList = [{ id: 'b', number: 3 }, { id: 'b2', number: 2 }, { id: 'b1', number: 1 }].map((b) => ({ ...build({ id: b.id, name: `build-${b.number}` }), number: b.number }));
+    // The two earlier builds showed what this build's baseline shows, so the heading changed only now.
+    for (const earlier of ['b2', 'b1']) {
+      const key = `org-33244476/p/${earlier}/base-screenshots/Account_chrome.png`;
+      api.screenshotsByBuild.set(earlier, [screenshot({ id: `ss-${earlier}`, name: 'Account', browser: 'chrome', viewport: '1280', artefacts: { current: key, baseline: null, diff: null, baselineDiff: null } })]);
+      api.setJson(`org-33244476/p/${earlier}/elementsData/Account_chrome.json`, real('stage-account-chrome-baseline'));
+    }
+    await registry.call('smartui_get_review_next', REF);
+    await registry.call('smartui_get_change_evidence', { ...REF, screenshot_id: 'ss-chrome', area_ids: ['a1'] });
+    const dynamic = { ...REF, group_id: 'g1', verdict: 'dynamic', description: 'Heading text differs' };
+    expect(data(await registry.call('smartui_submit_review_finding', dynamic)).error.message).toContain('needs a reason');
+    const reasoned = { ...dynamic, reason: 'the heading shows a value that differs on every run' };
+    expect(data(await registry.call('smartui_submit_review_finding', reasoned)).error).toMatchObject({ code: 'invalid_input', hint: expect.stringContaining('smartui_get_screenshot_history with screenshot_id ss-chrome') });
+    const history = await registry.call('smartui_get_screenshot_history', { ...REF, screenshot_id: 'ss-chrome' });
+    expect(data(history).elements.map((e: { pattern: string }) => e.pattern)).toContain('new_in_this_build');
+    const refused = await registry.call('smartui_submit_review_finding', reasoned);
+    expect(data(refused).error.message).toContain('differed in 1 of 2 build-to-build comparisons');
+    expect(data(await registry.call('smartui_get_review_next', REF)).progress.reviewed).toBe(0);
+  });
+
+  it('says on resume and on finish that the build changed after the review was planned', async () => {
+    const { api, registry } = setup();
+    await registry.call('smartui_get_review_next', REF);
+    await registry.call('smartui_get_change_evidence', { ...REF, screenshot_id: 'ss-chrome', area_ids: ['a1'] });
+    await registry.call('smartui_submit_review_finding', { ...REF, group_id: 'g1', verdict: 'expected', description: 'Heading renamed', reason: 'PR #4012 renames it' });
+    // An approval in between does not make the plan out of date.
+    api.screenshots = { ...api.screenshots, screenshots: api.screenshots.screenshots.map((s) => (s.id === 'ss-firefox' ? { ...s, status: 'approved' as const } : s)) };
+    expect(data(await registry.call('smartui_get_review_next', REF)).build_changed).toBeUndefined();
+    // "Login" was approved when the review was planned; it is uploaded again and now differs. "Account" on chrome is compared again.
+    const login = screenshot({ id: 'ss-login', name: 'Login', status: 'changes_found', revision: 'r2' });
+    api.screenshots = { ...api.screenshots, screenshots: [...api.screenshots.screenshots.map((s) => (s.id === 'ss-chrome' ? { ...s, revision: 'r2' } : s)), login] };
+    const resumed = await registry.call('smartui_get_review_next', REF);
+    expect(text(resumed)).toContain('The build changed after this review was planned');
+    expect(data(resumed).build_changed).toMatchObject({ screenshots_changed: 1, screenshots_now_open: 1, changed_screenshot_ids: ['ss-chrome'], now_open_screenshot_ids: ['ss-login'], note: expect.stringContaining('restart: true') });
+    const finished = await registry.call('smartui_finish_review', REF);
+    expect(data(finished)).toMatchObject({ outcome: 'needs_person', proposed_actions: { approve_screenshot_ids: [], withheld: expect.stringContaining('build changed') } });
+    expect(data(finished).build_changed.now_open_screenshot_ids).toEqual(['ss-login']);
+    const again = await registry.call('smartui_get_review_next', { ...REF, restart: true });
+    expect(data(again).build_changed).toBeUndefined();
+    expect(JSON.stringify(data(await registry.call('smartui_finish_review', REF)).changes)).toContain('ss-login');
   });
 
   it('reviews the latest build when build_id is left out, and resets on request', async () => {

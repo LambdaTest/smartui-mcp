@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { InvalidInputError } from '../errors.js';
 import { defineTool, type ToolContext } from '../mcp/tool.js';
 import { VERDICTS, type ReviewFile, type ReviewGroup } from '../review/model.js';
+import { describeChange, missingEvidence, type BuildChange } from '../review/verdicts.js';
 import type { ReviewProgress } from '../services/review-service.js';
 import { requireFound } from '../smartui/smartui-api.js';
 import { rulesPart } from './ai-summary-tools.js';
@@ -21,8 +22,9 @@ export const getReviewNext = defineTool({
     'SmartUI AI summary, the groups and an overview (written summary, risk score, likely bugs) come from it ' +
     '(grouped_by: ai_summary); otherwise the review groups the page changes itself (grouped_by: page_changes). ' +
     'Returns the overview, the next unjudged group and the screenshot areas whose evidence is needed before a ' +
-    'finding is accepted. Progress is kept in a local file, so a review can be resumed. Nothing in SmartUI is ' +
-    'changed, and no AI credits are spent.',
+    'finding is accepted. Progress is kept in a local file, so a review can be resumed. A resumed review whose ' +
+    'build was uploaded or compared again since it was planned says so in build_changed: its groups are out of date, ' +
+    'and restart: true plans it again. Nothing in SmartUI is changed, and no AI credits are spent.',
   input: z
     .object({
       project_id: projectId,
@@ -44,15 +46,17 @@ export const getReviewNext = defineTool({
     const evidence = next ? evidenceNeeded(progress.file, next) : null;
     const ai = progress.file.aiSummary;
     const how = ai ? `, grouped from its AI summary (risk ${ai.riskBand ?? 'not scored'}${ai.riskScore === null ? '' : `, ${ai.riskScore} of 100`})` : '';
+    const stale = progress.changed ? `${describeChange(progress.changed)} Its groups are out of date; call again with restart: true to plan it again (the findings recorded so far are discarded). ` : '';
     const summary = next
-      ? `${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}${how}: ${counts.reviewed} of ${counts.total} change group(s) judged. Next is ${next.id}: ${next.summary}.${
+      ? `${stale}${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}${how}: ${counts.reviewed} of ${counts.total} change group(s) judged. Next is ${next.id}: ${next.summary}.${
           evidence ? ` Evidence still needed for areas ${evidence.area_ids.join(', ')} of screenshot ${evidence.screenshot_id}.` : ''
         }`
-      : `All ${counts.total} change group(s) of build ${progress.file.buildName || buildIdToReview} are judged; smartui_finish_review gives the result.`;
+      : `${stale}All ${counts.total} change group(s) of build ${progress.file.buildName || buildIdToReview} are judged; smartui_finish_review gives the result.`;
     return {
       summary,
       data: {
         build_id: buildIdToReview,
+        ...(progress.changed ? { build_changed: presentChange(progress.changed) } : {}),
         grouped_by: progress.file.groupedBy,
         ...aiPart(progress),
         progress: counts,
@@ -69,8 +73,11 @@ export const submitReviewFinding = defineTool({
   description:
     'Record the verdict for one change group of a review: bug (something is visibly wrong), expected (an intended ' +
     'change; reason must cite a pull request, ticket, commit or the user\'s words) or dynamic (content that changes on ' +
-    'every run, with an optional region to mask). Refused until evidence for the group was fetched with ' +
-    'smartui_get_change_evidence, and moves over 3px cannot be dynamic. Saved in the local review file only.',
+    'every run; reason must say what it is and why it varies, with an optional region to mask). Refused until the ' +
+    'evidence the review asks for was fetched with smartui_get_change_evidence; a group from the AI summary needs it ' +
+    'for one screenshot of every page in the group. dynamic is also refused until smartui_get_screenshot_history ' +
+    'was read for those screenshots, when that history shows the content changed only once, and for moves ' +
+    'over 3px. Saved in the local review file only.',
   input: z
     .object({
       project_id: projectId,
@@ -78,7 +85,7 @@ export const submitReviewFinding = defineTool({
       group_id: groupId,
       verdict: z.enum(VERDICTS).describe('bug, expected or dynamic'),
       description: z.string().trim().min(5).max(1000).describe('What changed, in plain words'),
-      reason: z.string().trim().max(1000).optional().describe('For expected: the pull request, ticket, commit or user statement it comes from'),
+      reason: z.string().trim().max(1000).optional().describe('For expected: the pull request, ticket, commit or user statement it comes from. For dynamic: what the content is and why it differs on every run'),
       region_x: z.number().int().min(0).optional().describe('For dynamic: left edge of the region to mask, in current-screenshot pixels'),
       region_y: z.number().int().min(0).optional().describe('For dynamic: top edge of the region'),
       region_width: z.number().int().min(1).optional().describe('For dynamic: region width'),
@@ -114,20 +121,26 @@ export const finishReview = defineTool({
   title: 'Get the result of a SmartUI build review',
   description:
     'Get the outcome of a review: fail when any change is a bug, pass when every change is expected or dynamic, ' +
-    'needs_person otherwise. Lists each distinct change once with its verdict, and the proposed actions (screenshots ' +
-    'to approve or reject, regions to add) for the user to confirm before they are carried out. Read-only.',
+    'needs_person otherwise. Lists each distinct change once with its verdict, and the proposed actions for the user ' +
+    'to confirm before they are carried out: screenshots to reject, and, once every group is judged, screenshots to ' +
+    'approve, regions given with a dynamic finding, and propose_regions_for, the areas of the other dynamic changes ' +
+    'to pass to smartui_propose_regions for regions on the page elements. While groups are unjudged, or when the ' +
+    'build changed after the review was planned, approvals and regions are left out and withheld says why. Read-only.',
   input: z.object({ project_id: projectId, build_id: buildId }).strict(),
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
   async run(input, context) {
-    const { file, summary } = await context.review.finish(input.project_id, input.build_id);
+    const { file, summary, changed } = await context.review.finish(input.project_id, input.build_id);
     const scopeLabel = [file.scope.screenshotName ? `screenshot "${file.scope.screenshotName}"` : '', file.scope.variant ? `variant "${file.scope.variant}"` : '']
       .filter(Boolean)
       .join(' and ');
     const scopeNote = scopeLabel ? ` Scope: ${scopeLabel}.` : '';
     return {
-      summary: `Review of ${file.buildName || input.build_id}:${scopeNote} ${summary.outcome}. ${summary.reviewed} of ${summary.total} change group(s) judged; propose approving ${summary.approve.length}, rejecting ${summary.reject.length} and adding ${summary.regions.length} region(s).`,
+      summary: `Review of ${file.buildName || input.build_id}:${scopeNote} ${summary.outcome}. ${summary.reviewed} of ${summary.total} change group(s) judged; propose rejecting ${summary.reject.length}${
+        summary.withheld ? `. ${summary.withheld}` : `, approving ${summary.approve.length}, adding ${summary.regions.length} region(s) and asking smartui_propose_regions about ${summary.regionAreas.length} screenshot(s).`
+      }`,
       data: {
         outcome: summary.outcome,
+        ...(changed ? { build_changed: presentChange(changed) } : {}),
         scope: { screenshot_name: file.scope.screenshotName, variant: file.scope.variant },
         progress: progressCounts(file),
         grouped_by: file.groupedBy,
@@ -144,6 +157,8 @@ export const finishReview = defineTool({
           approve_screenshot_ids: summary.approve,
           reject_screenshot_ids: summary.reject,
           regions: summary.regions.map((r) => ({ screenshot_id: r.screenshotId, rect: r.rect, group_id: r.groupId })),
+          propose_regions_for: summary.regionAreas.map((r) => ({ screenshot_id: r.screenshotId, area_ids: r.areaIds, group_id: r.groupId })),
+          ...(summary.withheld ? { withheld: summary.withheld } : {}),
         },
         needs_person: summary.needsPerson.map((n) => ({ group_id: n.groupId, why: n.why })),
       },
@@ -224,9 +239,18 @@ function presentGroup(group: ReviewGroup) {
 }
 
 function evidenceNeeded(file: ReviewFile, group: ReviewGroup) {
-  const representative = group.members[0];
-  if (!representative || representative.areaIds.length === 0) return null;
-  const seen = new Set(file.evidence[representative.screenshotId] ?? []);
-  const missing = representative.areaIds.filter((id) => !seen.has(id));
-  return missing.length > 0 ? { screenshot_id: representative.screenshotId, area_ids: missing } : null;
+  const missing = missingEvidence(file, group);
+  return missing ? { screenshot_id: missing.screenshotId, area_ids: missing.areaIds } : null;
+}
+
+const MAX_CHANGED_IDS = 20;
+
+function presentChange(changed: BuildChange) {
+  return {
+    note: `${describeChange(changed)} The groups of this review are out of date: call smartui_get_review_next with restart: true to plan it again. The findings recorded so far are discarded.`,
+    screenshots_changed: changed.changedScreenshotIds.length,
+    screenshots_now_open: changed.newOpenScreenshotIds.length,
+    changed_screenshot_ids: changed.changedScreenshotIds.slice(0, MAX_CHANGED_IDS),
+    now_open_screenshot_ids: changed.newOpenScreenshotIds.slice(0, MAX_CHANGED_IDS),
+  };
 }
