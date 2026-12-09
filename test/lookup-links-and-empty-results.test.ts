@@ -174,7 +174,7 @@ describe('links to the dashboard', () => {
     expect(data(await ctx.registry.call('smartui_get_build', at)).build.dashboard_url).toBe(buildUrl);
     const listed = data(await ctx.registry.call('smartui_list_screenshots', at));
     expect(listed).toMatchObject({ build_dashboard_url: buildUrl, screenshots: [{ screenshot_id: 'ss-new', dashboard_url: shotUrl }] });
-    await ctx.registry.call('smartui_get_review_next', at);
+    expect(data(await ctx.registry.call('smartui_get_review_next', at)).next_group).toMatchObject({ group_id: 'g1', example_url: shotUrl });
     const finished = data(await ctx.registry.call('smartui_finish_review', at));
     expect(finished.build_dashboard_url).toBe(buildUrl);
     expect(finished.changes).toMatchObject([{ group_id: 'g1', example_url: shotUrl }]);

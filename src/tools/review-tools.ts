@@ -34,7 +34,8 @@ export const getReviewNext = defineTool({
     'change on every browser, viewport or page is judged once, and ordered worst first. When the build has a stored ' +
     'SmartUI AI summary, the groups and an overview (written summary, risk score, likely bugs) come from it ' +
     '(grouped_by: ai_summary); otherwise the review groups the page changes itself (grouped_by: page_changes). ' +
-    'Returns the overview, the next unjudged group and the screenshot areas whose evidence is needed before a ' +
+    'Returns the overview, the next unjudged group (with example_url, which opens an example of the change in the ' +
+    'SmartUI dashboard) and the screenshot areas whose evidence is needed before a ' +
     'finding is accepted. Progress is kept in a local file, so a review can be resumed. screenshot_name or variant ' +
     'reviews that page on its own, beside the review of the whole build: each has its own groups, findings and ' +
     'result, and neither discards the other. Its group ids say which review they belong to, so ' +
@@ -95,7 +96,7 @@ export const getReviewNext = defineTool({
         grouped_by: progress.file.groupedBy,
         ...aiPart(progress),
         progress: counts,
-        next_group: next ? presentGroup(next) : null,
+        next_group: next ? presentGroup(next, exampleUrl(context, progress.file, next)) : null,
         evidence_needed: evidence,
       },
     };
@@ -147,7 +148,7 @@ export const submitReviewFinding = defineTool({
     const next = progress.next;
     return {
       summary: `Recorded ${input.verdict} for ${input.group_id}. ${counts.reviewed} of ${counts.total} judged.${next ? ` Next is ${next.id}: ${next.summary}.` : ' All groups are judged.'}`,
-      data: { progress: counts, next_group: next ? presentGroup(next) : null, evidence_needed: next ? evidenceNeeded(progress.file, next) : null },
+      data: { progress: counts, next_group: next ? presentGroup(next, exampleUrl(context, progress.file, next)) : null, evidence_needed: next ? evidenceNeeded(progress.file, next) : null },
     };
   },
 });
@@ -169,14 +170,8 @@ export const finishReview = defineTool({
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
   async run(input, context) {
     const { file, summary, changed } = await context.review.finish(input.project_id, input.build_id, scopeOf(input));
-    const at = { projectId: file.projectId, buildId: file.buildId, buildType: file.buildType };
     const buildUrl = context.links.build(file.projectId, file.buildName);
-    // One address per change, so a person can open an example of it and check the verdict.
-    const example = (group: ReviewGroup) => {
-      const member = group.members[0];
-      // A page of a PDF is opened through its document, at an address this package does not know.
-      return member && !member.document ? context.links.screenshot(at, { id: member.screenshotId, name: member.screenshotName, document: null }) : null;
-    };
+    const example = (group: ReviewGroup) => exampleUrl(context, file, group);
     const scopeLabel = [file.scope.screenshotName ? `screenshot "${file.scope.screenshotName}"` : '', file.scope.variant ? `variant "${file.scope.variant}"` : '']
       .filter(Boolean)
       .join(' and ');
@@ -263,11 +258,20 @@ function progressCounts(file: ReviewFile) {
   return { total: file.groups.length, reviewed, remaining: file.groups.length - reviewed, beyond_limit: file.truncatedGroups };
 }
 
-function presentGroup(group: ReviewGroup) {
+// One address per change, so a person can open an example of it and check what the agent says about it.
+function exampleUrl(context: ToolContext, file: ReviewFile, group: ReviewGroup): string | null {
+  const member = group.members[0];
+  // A page of a PDF is opened through its document, at an address this package does not know.
+  if (!member || member.document) return null;
+  return context.links.screenshot({ projectId: file.projectId, buildId: file.buildId, buildType: file.buildType }, { id: member.screenshotId, name: member.screenshotName, document: null });
+}
+
+function presentGroup(group: ReviewGroup, example: string | null) {
   return {
     group_id: group.id,
     kind: group.kind,
     summary: group.summary,
+    ...(example ? { example_url: example } : {}),
     labels: group.labels,
     largest_move_px: group.largestMovePx,
     ...(group.ai
