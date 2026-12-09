@@ -112,6 +112,18 @@ function steps(name: FrameworkName, projectName: string): Step[] {
   return list.map((entry, index) => ({ step: index + 1, ...entry }));
 }
 
+// Here as well as in the server instructions: an agent reads a tool result more reliably than the instructions (a fresh
+// Haiku session that called this tool named the skill but gave the user no way to get it).
+const MIGRATION_SKILLS = {
+  when: 'The project uses Percy or Applitools today (a @percy/* or @applitools/* package, .percy.yml, applitools.config.js, percySnapshot or eyes.check calls).',
+  use: 'The TestMu AI migration skills percy-migration-skill and applitools-migration-skill (LambdaTest/agent-skills) convert the calls, config and CI. Use them if they are available.',
+  if_not_available:
+    'Before converting by hand, tell the user the skills exist and how to add them, and ask whether to continue without them. ' +
+    'Do not install them yourself.',
+  install_claude_code: ['/plugin marketplace add LambdaTest/agent-skills', '/plugin install testmu-migrations@testmu-agent-skills'],
+  install_other_agents: 'npx agentskillsforall add https://github.com/LambdaTest/agent-skills.git --skill percy-migration-skill (or applitools-migration-skill)',
+};
+
 export const getSetupGuide = defineTool({
   name: 'smartui_get_setup_guide',
   title: 'Get the steps to add SmartUI to a project',
@@ -140,7 +152,13 @@ export const getSetupGuide = defineTool({
     const note = (FRAMEWORKS[input.framework] as Framework).note;
     return {
       summary: `${FRAMEWORKS[input.framework].label}: ${guide.length} steps to the first SmartUI build.${note ? ` ${note}` : ''}`,
-      data: { framework: input.framework, ...(note ? { note } : {}), steps: guide, other_frameworks: Object.keys(FRAMEWORKS).filter((name) => name !== input.framework) },
+      data: {
+        framework: input.framework,
+        ...(note ? { note } : {}),
+        steps: guide,
+        other_frameworks: Object.keys(FRAMEWORKS).filter((name) => name !== input.framework),
+        migrating_from_percy_or_applitools: MIGRATION_SKILLS,
+      },
     };
   },
 });

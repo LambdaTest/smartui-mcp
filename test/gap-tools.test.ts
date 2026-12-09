@@ -140,6 +140,14 @@ describe('smartui_get_setup_guide', () => {
     expect(steps[3].command).toBe("PROJECT_NAME='shop-web' LT_USERNAME=<username> LT_ACCESS_KEY=<access key> npx smartui --config .smartui.json exec -- npx playwright test");
   });
 
+  it('points a Percy or Applitools suite to the migration skills, with how to add them and not to install them unasked', async () => {
+    const migration = data(await setup().registry.call('smartui_get_setup_guide', { framework: 'playwright' })).migrating_from_percy_or_applitools;
+    expect(migration.use).toContain('percy-migration-skill');
+    expect(migration.use).toContain('applitools-migration-skill');
+    expect(migration.install_claude_code).toEqual(['/plugin marketplace add LambdaTest/agent-skills', '/plugin install testmu-migrations@testmu-agent-skills']);
+    expect(migration.if_not_available).toContain('Do not install them yourself');
+  });
+
   it('uses the capture command for a list of URLs and installs no driver', async () => {
     const steps = data(await setup().registry.call('smartui_get_setup_guide', { framework: 'static_urls' })).steps;
     expect(steps[0].command).toBe('npm install --save-dev @lambdatest/smartui-cli');
