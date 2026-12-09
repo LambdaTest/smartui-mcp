@@ -281,7 +281,8 @@ export class DesSmartUIApi implements SmartUIApi {
     const dto = parse(buildListDto, raw, API_PATH.BUILDS);
     const builds = (dto.data ?? []).map(toBuild);
     const total = (page.search ? dto.filteredTotalBuilds : dto.total) ?? 0;
-    return { builds, total: Math.max(total, page.offset + builds.length) };
+    // A count that lags behind the list is corrected by the builds in hand, never by a page past the end.
+    return { builds, total: builds.length > 0 ? Math.max(total, page.offset + builds.length) : total };
   }
 
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options: { fresh?: boolean } = {}): Promise<BuildScreenshots> {

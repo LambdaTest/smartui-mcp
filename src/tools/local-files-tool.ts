@@ -23,10 +23,12 @@ export const cleanLocalFiles = defineTool({
     // Cleaning up never touches a review that is still open. Deleting one build's review does, so that asks first.
     async describe(input, { review }) {
       if (!input.project_id || !input.build_id) return null;
-      const saved = await review.saved(input.project_id, input.build_id);
-      const judged = saved?.groups.filter((g) => g.finding !== null).length ?? 0;
-      if (!saved || judged === 0) return null;
-      return `Delete the saved review of build "${saved.buildName || input.build_id}": ${judged} of ${saved.groups.length} change group(s) have findings, and they are removed with its crops. Nothing in SmartUI changes.`;
+      const saved = await review.savedAll(input.project_id, input.build_id);
+      const judged = saved.reduce((sum, file) => sum + file.groups.filter((g) => g.finding !== null).length, 0);
+      const groups = saved.reduce((sum, file) => sum + file.groups.length, 0);
+      if (judged === 0) return null;
+      const count = saved.length > 1 ? `the ${saved.length} saved reviews` : 'the saved review';
+      return `Delete ${count} of build "${saved[0]?.buildName || input.build_id}": ${judged} of ${groups} change group(s) have findings, and they are removed with their crops. Nothing in SmartUI changes.`;
     },
   },
   async run(input, { files, review, evidence }) {

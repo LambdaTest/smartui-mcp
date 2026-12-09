@@ -94,16 +94,14 @@ describe('review scope (#3, #4, #5)', () => {
     ctx.api.screenshots = { build: { id: BID, name: '' }, screenshots: [screenshot({ id: 'ss-1', name: 'Account', status: 'new' })] };
     const first = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID });
     expect(data(first).created ?? true).not.toBe(false);
-    // The open review covers the whole build, so one page of it is a part of the same review, not another one.
+    // A request for one page is a review of its own: the review of the whole build is neither resumed for it nor replaced.
     const second = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID, screenshot_name: 'Account' });
     expect(second.isError).toBeFalsy();
-    expect(data(second).part).toEqual({ screenshot_name: 'Account', variant: null, total: 1, reviewed: 0, remaining: 1 });
-    // A review of one page does not cover the whole build: resuming it for that would leave the rest out.
-    await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID, screenshot_name: 'Account', restart: true });
-    const wider = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID });
-    expect(wider.isError).toBe(true);
-    expect(text(wider)).toContain('already in progress');
-    expect(text(wider)).toContain('restart');
+    expect(text(second)).toContain('Review started');
+    expect(data(second).scope).toEqual({ screenshot_name: 'Account', variant: null });
+    const whole = await ctx.registry.call('smartui_get_review_next', { project_id: 'p', build_id: BID });
+    expect(text(whole)).toContain('Review resumed');
+    expect(data(whole).scope).toEqual({ screenshot_name: null, variant: null });
   });
 });
 

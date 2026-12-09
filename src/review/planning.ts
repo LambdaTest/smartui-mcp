@@ -115,6 +115,7 @@ function addMember(
     variant: input.variant,
     areaIds: [],
     rects: [],
+    document: input.screenshot.document !== null,
   };
   for (const area of areas) {
     if (!member.areaIds.includes(area.id)) {

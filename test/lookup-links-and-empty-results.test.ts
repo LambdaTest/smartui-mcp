@@ -31,15 +31,28 @@ describe('the builds of a project', () => {
     expect(text(await registry.call('smartui_get_build', { project_id: P, last: 20, page: 9 }))).toContain('No builds on page 9; the project has 47.');
   });
 
-  it('are found by number, though the search also returns builds that only contain the digits', async () => {
-    const { api, registry } = setup();
-    api.builds.set('build-12', api.buildList.find((b) => b.number === 12)!);
-    api.screenshotsByBuild.set('build-12', []);
-    const found = await registry.call('smartui_get_build', { project_id: P, build_number: 12 });
-    expect(data(found).build).toMatchObject({ build_id: 'build-12', build_number: 12, name: 'release-candidate' });
-    expect(api.buildSearches).toEqual(['12']);
-    const missing = await registry.call('smartui_get_build', { project_id: P, build_number: 480 });
-    expect(data(missing).error).toMatchObject({ code: 'not_found', message: expect.stringContaining('no build number 480') });
+  it('are found by number through their place in the list, however many builds carry the same digits', async () => {
+    const ctx = testContext();
+    // 800 builds with hex commit ids: a search for "3" would return hundreds of them, newest first, and never reach build 3.
+    ctx.api.buildList = Array.from({ length: 800 }, (_, index) => {
+      const number = 800 - index;
+      return build({ id: `build-${number}`, number, name: `nightly-${number}`, commitId: (number * 2654435761).toString(16) });
+    }).filter((b) => b.number !== 411);
+    for (const number of [3, 12, 799, 412]) {
+      ctx.api.builds.set(`build-${number}`, ctx.api.buildList.find((b) => b.number === number)!);
+      ctx.api.screenshotsByBuild.set(`build-${number}`, []);
+      expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: number })).build).toMatchObject({ build_id: `build-${number}`, build_number: number });
+    }
+    expect(ctx.api.buildSearches).toEqual([]);
+    // A number past the newest, and one that was deleted from the middle.
+    for (const number of [4800, 411]) {
+      expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: number })).error).toMatchObject({ code: 'not_found', message: expect.stringContaining(`no build number ${number}`) });
+    }
+  });
+
+  it('report the same total on a page past the last one', async () => {
+    const { registry } = setup();
+    expect(data(await registry.call('smartui_get_build', { project_id: P, last: 20, page: 6 })).page).toEqual({ page: 6, limit: 20, total: 47, has_more: false });
   });
 
   it('are found by exact name, and a name that only comes close says which builds do', async () => {
@@ -119,6 +132,18 @@ describe('links to the dashboard', () => {
     expect(dashboardLinks(null).screenshot({ projectId: P, buildId: BID, buildType: 'omni' }, shot)).toBeNull();
   });
 
+  it('give a page of a PDF no viewer link in a review result either', async () => {
+    const ctx = testContext();
+    ctx.api.builds.set(BID, build({ id: BID, name: 'statements' }));
+    const page = screenshot({ id: 'page-1', name: 'statement.pdf#1', browser: 'statement.pdf', status: 'new', document: { name: 'statement.pdf', page: 1 } });
+    ctx.api.screenshots = { build: { id: BID, name: 'statements', type: 'omni' }, screenshots: [page] };
+    expect(data(await ctx.registry.call('smartui_list_screenshots', at)).screenshots[0].dashboard_url).toBeUndefined();
+    await ctx.registry.call('smartui_get_review_next', at);
+    const finished = data(await ctx.registry.call('smartui_finish_review', at));
+    expect(finished.changes[0].example_url).toBeUndefined();
+    expect(finished.build_dashboard_url).toContain('searchBuild=statements');
+  });
+
   it('come with a build, with each screenshot of a list, and with each change of a review result', async () => {
     const ctx = testContext();
     ctx.api.builds.set(BID, build({ id: BID, name: 'release-42' }));
@@ -137,8 +162,9 @@ describe('links to the dashboard', () => {
 });
 
 describe('a result with nothing in it says why', () => {
-  it('whole-build decision when no screenshot is waiting', async () => {
-    const ctx = testContext();
+  it('whole-build decision when no screenshot is waiting, without a question about nothing', async () => {
+    // The default mode, with a client that cannot show a question: nothing to change must not end in a confirmation.
+    const ctx = testContext({ writes: 'confirm' });
     ctx.api.builds.set(BID, build({ id: BID, name: 'b1-baseline' }));
     ctx.api.screenshots = { build: { id: BID, name: 'b1-baseline' }, screenshots: ['a', 'b', 'c'].map((id) => screenshot({ id, name: `Page ${id}`, status: id === 'c' ? 'moved' : 'approved' })) };
     const result = await ctx.registry.call('smartui_set_screenshot_status', { ...at, decision: 'approve', whole_build: true });
@@ -180,21 +206,45 @@ describe('a review in progress', () => {
   };
   const judge = (group: string) => ({ ...at, group_id: group, verdict: 'expected', description: 'New page added', reason: 'the user added this page in PR #12' });
 
-  it('is continued on one page without being discarded', async () => {
+  it('is not touched by a review of one page, which has its own groups, findings and result', async () => {
     const { registry } = setup();
     await registry.call('smartui_get_review_next', at);
     await registry.call('smartui_submit_review_finding', judge('g1'));
-    const part = await registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' });
-    expect(part.isError).toBeFalsy();
-    expect(data(part)).toMatchObject({ progress: { total: 2, reviewed: 1 }, part: { screenshot_name: 'Account', total: 1, reviewed: 0, remaining: 1 }, next_group: { group_id: 'g2' } });
-    expect(text(part)).toContain('continuing it on screenshot "Account"');
-    await registry.call('smartui_submit_review_finding', judge('g2'));
-    const done = await registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' });
-    expect(data(done)).toMatchObject({ part: { reviewed: 1, remaining: 0 }, next_group: null, progress: { reviewed: 2 } });
-    // A page with nothing under review says so, since the name may simply be wrong.
-    const none = await registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Checkout' });
-    expect(data(none).part).toMatchObject({ total: 0 });
-    expect(text(none)).toContain('No change group of this review is on screenshot "Checkout"');
+    const page = { ...at, screenshot_name: 'Account' };
+    const started = await registry.call('smartui_get_review_next', page);
+    expect(started.isError).toBeFalsy();
+    expect(data(started)).toMatchObject({ scope: { screenshot_name: 'Account', variant: null }, progress: { total: 1, reviewed: 0 }, next_group: { group_id: 'g1' } });
+    expect(text(started)).toContain('Review started for build b2-changes (screenshot "Account" only)');
+    // The page's review is judged and finished on its own.
+    const judged = await registry.call('smartui_submit_review_finding', { ...judge('g1'), screenshot_name: 'Account' });
+    expect(data(judged)).toMatchObject({ progress: { total: 1, reviewed: 1 }, next_group: null });
+    expect(data(await registry.call('smartui_finish_review', page))).toMatchObject({ outcome: 'pass', scope: { screenshot_name: 'Account' }, proposed_actions: { approve_screenshot_ids: ['ss-account'] } });
+    // The review of the whole build still holds its one finding and its other group.
+    const whole = await registry.call('smartui_get_review_next', at);
+    expect(data(whole)).toMatchObject({ scope: { screenshot_name: null }, progress: { total: 2, reviewed: 1 }, next_group: { group_id: 'g2' } });
+    expect(data(await registry.call('smartui_finish_review', at)).outcome).toBe('needs_person');
+    // Evidence read once counts in both reviews, and a group id from one is not taken for the other's.
+    const wrong = await registry.call('smartui_submit_review_finding', { ...judge('g2'), screenshot_name: 'Account' });
+    expect(data(wrong).error).toMatchObject({ code: 'not_found', hint: expect.stringContaining('same screenshot_name and variant') });
+  });
+
+  it('can be the review of a page the whole-build review did not plan', async () => {
+    const ctx = testContext({ maxScreenshots: 1 });
+    ctx.api.screenshots = { build: { id: BID, name: 'b2-changes' }, screenshots: [screenshot({ id: 'ss-pricing', name: 'Pricing', status: 'new' }), screenshot({ id: 'ss-login', name: 'Login', status: 'new' })] };
+    await ctx.registry.call('smartui_get_review_next', at);
+    expect(JSON.stringify(data(await ctx.registry.call('smartui_finish_review', at)).needs_person)).toContain('Review them by screenshot_name');
+    const login = await ctx.registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Login' });
+    expect(data(login)).toMatchObject({ progress: { total: 1, reviewed: 0 }, next_group: { kind: 'new_screenshot', screenshots: [{ screenshot_id: 'ss-login' }] } });
+  });
+
+  it('is the one a call means when it names no page and there is only a review of one page', async () => {
+    const { registry } = setup();
+    await registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' });
+    expect(data(await registry.call('smartui_submit_review_finding', judge('g1'))).progress).toMatchObject({ total: 1, reviewed: 1 });
+    expect(data(await registry.call('smartui_finish_review', at)).scope).toMatchObject({ screenshot_name: 'Account' });
+    // With two reviews of the build, the call has to say which.
+    await registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Pricing' });
+    expect(data(await registry.call('smartui_finish_review', at)).error).toMatchObject({ code: 'not_found', hint: expect.stringContaining('screenshot "Account", and one of screenshot "Pricing"') });
   });
 
   it('is not discarded by restart without the user being asked, and the result says what was discarded', async () => {
@@ -213,5 +263,19 @@ describe('a review in progress', () => {
     const again: string[] = [];
     await registry.call('smartui_get_review_next', { ...at, restart: true }, { confirm: async (action) => (again.push(action), 'accepted') });
     expect(again).toEqual([]);
+  });
+
+  it('is deleted with the reviews of its pages when the build is cleaned up, and the question counts them all', async () => {
+    const { registry } = setup('confirm');
+    await registry.call('smartui_get_review_next', at);
+    await registry.call('smartui_submit_review_finding', judge('g1'));
+    await registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' });
+    await registry.call('smartui_submit_review_finding', { ...judge('g1'), screenshot_name: 'Account' });
+    const asked: string[] = [];
+    const cleaned = await registry.call('smartui_clean_local_files', at, { confirm: async (action) => (asked.push(action), 'accepted') });
+    expect(asked[0]).toContain('Delete the 2 saved reviews of build "b2-changes": 2 of 3 change group(s) have findings');
+    expect(data(cleaned).deleted).toBe(true);
+    expect(data(await registry.call('smartui_finish_review', at)).error.code).toBe('not_found');
+    expect(data(await registry.call('smartui_finish_review', { ...at, screenshot_name: 'Account' })).error.code).toBe('not_found');
   });
 });

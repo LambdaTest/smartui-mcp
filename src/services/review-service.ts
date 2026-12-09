@@ -5,7 +5,7 @@ import { InvalidInputError, NotFoundError } from '../errors.js';
 import { planAIGroups, type AIPlanShot } from '../review/ai-planning.js';
 import type { HistoryRead, ReviewFile, ReviewGroup } from '../review/model.js';
 import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
-import type { ReviewStore } from '../review/review-store.js';
+import { WHOLE_BUILD, type ReviewScopeKey, type ReviewStore } from '../review/review-store.js';
 import { checkFinding, summarize, toFinding, type BuildChange, type FindingInput, type ReviewSummary } from '../review/verdicts.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
 import { screenshotIdsOf, type LocalFilesService } from './local-files.js';
@@ -27,8 +27,6 @@ export interface ReviewProgress {
   ai: AISummaryView | null;
   // Set on a resumed review whose build is no longer what it was planned from.
   changed: BuildChange | null;
-  // Set when the review covers more than was asked for: the part asked for, and how far that part is.
-  part: { scope: ReviewFile['scope']; total: number; reviewed: number } | null;
   // How many findings a restart threw away with the review it replaced.
   discardedFindings: number;
 }
@@ -66,41 +64,35 @@ export class ReviewService {
   }
 
   private async nextLocked(scope: ReviewScope, restart: boolean): Promise<ReviewProgress> {
-    return this.deps.store.withLock(scope.projectId, scope.buildId, async () => {
-      const existing = restart ? null : await this.deps.store.load(scope.projectId, scope.buildId);
-      if (existing) {
-        const unjudged = (groups: readonly ReviewGroup[]) => groups.find((g) => !g.finding) ?? null;
-        if (sameScope(existing.scope, scope)) return { file: existing, next: unjudged(existing.groups), created: false, ai: null, changed: null, part: null, discardedFindings: 0 };
-        // One review is stored per build. A review that already covers what is asked for is continued on that part,
-        // so looking at one page does not cost the review of the whole build.
-        if (covers(existing.scope, scope)) {
-          const inPart = existing.groups.filter((group) => group.members.some((member) => memberMatches(member, scope)));
-          const part = { scope: { screenshotName: scope.screenshotName ?? null, variant: scope.variant ?? null }, total: inPart.length, reviewed: inPart.filter((g) => g.finding).length };
-          return { file: existing, next: unjudged(inPart), created: false, ai: null, changed: null, part, discardedFindings: 0 };
+    const key = keyOf(scope);
+    return this.deps.store.withLock(
+      scope.projectId,
+      scope.buildId,
+      async () => {
+        let existing = restart ? null : await this.deps.store.load(scope.projectId, scope.buildId, key);
+        // An earlier release kept one review per build, whatever its scope. One found under another scope's name is
+        // put where it belongs, so asking for the whole build neither resumes nor overwrites a review of one page.
+        if (existing && !sameScope(existing.scope, key)) {
+          await this.deps.store.save(existing);
+          existing = null;
         }
-        // The open review is narrower than what is asked for, and resuming it would silently leave the rest out.
-        throw new InvalidInputError(
-          `A review of build ${scope.buildId} is already in progress for ${describeScope(existing.scope)} only, but you asked for ${describeScope(scope)}.`,
-          'Finish or read that review, or pass restart: true to plan one for the wider scope. That discards the findings recorded so far, and the user is asked first when there are any.',
-        );
-      }
-      // What a restart replaces; a file that cannot be read holds nothing that can be kept.
-      const replaced = restart ? await this.deps.store.load(scope.projectId, scope.buildId).catch(() => null) : null;
-      const { file, ai } = await this.plan(scope);
-      await this.deps.store.save(file);
-      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: true, ai, changed: null, part: null, discardedFindings: replaced?.groups.filter((g) => g.finding).length ?? 0 };
-    });
+        if (existing) return { file: existing, next: existing.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null, discardedFindings: 0 };
+        // What a restart replaces; a file that cannot be read holds nothing that can be kept.
+        const replaced = restart ? await this.deps.store.load(scope.projectId, scope.buildId, key).catch(() => null) : null;
+        const { file, ai } = await this.plan(scope);
+        await this.deps.store.save(file);
+        const discardedFindings = replaced && sameScope(replaced.scope, key) ? replaced.groups.filter((g) => g.finding).length : 0;
+        return { file, next: file.groups.find((g) => !g.finding) ?? null, created: true, ai, changed: null, discardedFindings };
+      },
+      key,
+    );
   }
 
   async recordEvidence(projectId: string, buildId: string, screenshotId: string, areaIds: readonly string[]): Promise<void> {
     if (areaIds.length === 0) return;
-    await this.deps.store.withLock(projectId, buildId, async () => {
-      const file = await this.open(projectId, buildId);
-      if (!file) return;
+    await this.inEveryReview(projectId, buildId, (file) => {
       const seen = new Set([...(file.evidence[screenshotId] ?? []), ...areaIds]);
       file.evidence[screenshotId] = [...seen];
-      file.updatedAt = this.now().toISOString();
-      await this.deps.store.save(file);
     });
   }
 
@@ -108,40 +100,62 @@ export class ReviewService {
   // is checked against. Of two reads of one element the one over more builds is kept: a later read over fewer
   // builds must not undo what a longer one showed.
   async recordHistory(projectId: string, buildId: string, screenshotId: string, read: HistoryRead): Promise<void> {
-    await this.deps.store.withLock(projectId, buildId, async () => {
-      const file = await this.open(projectId, buildId);
-      if (!file) return;
+    await this.inEveryReview(projectId, buildId, (file) => {
       const elements = { ...file.history[screenshotId]?.elements };
       for (const [id, element] of Object.entries(read.elements)) {
         if (!elements[id] || element.compared >= elements[id].compared) elements[id] = element;
       }
       file.history[screenshotId] = { complete: read.complete, elements };
-      file.updatedAt = this.now().toISOString();
-      await this.deps.store.save(file);
     });
   }
 
-  // The open review a read is noted in, if there is one. A review file that cannot be read is the review tools'
-  // to report; reading evidence or history must not fail over it.
-  private async open(projectId: string, buildId: string): Promise<ReviewFile | null> {
-    return this.deps.store.load(projectId, buildId).catch(() => null);
+  // A read is noted in every review of the build, the whole-build one and those of single pages: each checks its own
+  // verdicts against what was read. A review file that cannot be read is the review tools' to report; reading
+  // evidence or history must not fail over it.
+  private async inEveryReview(projectId: string, buildId: string, note: (file: ReviewFile) => void): Promise<void> {
+    const reviews = await this.deps.store.all(projectId, buildId).catch(() => [] as ReviewFile[]);
+    for (const { scope } of reviews) {
+      await this.deps.store.withLock(
+        projectId,
+        buildId,
+        async () => {
+          const file = await this.deps.store.load(projectId, buildId, scope).catch(() => null);
+          if (!file || !sameScope(file.scope, scope)) return;
+          note(file);
+          file.updatedAt = this.now().toISOString();
+          await this.deps.store.save(file);
+        },
+        scope,
+      );
+    }
   }
 
-  async submit(projectId: string, buildId: string, groupId: string, input: FindingInput): Promise<ReviewProgress> {
-    return this.deps.store.withLock(projectId, buildId, async () => {
-      const file = await this.requireFile(projectId, buildId);
-      const group = file.groups.find((g) => g.id === groupId);
-      if (!group) throw new NotFoundError(`Group ${groupId} is not in this review.`, 'Use the group_id that smartui_get_review_next returned.');
-      checkFinding(file, group, input);
-      group.finding = toFinding(input, this.now());
-      file.updatedAt = this.now().toISOString();
-      await this.deps.store.save(file);
-      return { file, next: file.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null, part: null, discardedFindings: 0 };
-    });
+  async submit(projectId: string, buildId: string, scope: ScopeLike, groupId: string, input: FindingInput): Promise<ReviewProgress> {
+    const key = keyOf(scope);
+    return this.deps.store.withLock(
+      projectId,
+      buildId,
+      async () => {
+        const file = await this.requireFile(projectId, buildId, key);
+        const group = file.groups.find((g) => g.id === groupId);
+        if (!group) {
+          throw new NotFoundError(
+            `Group ${groupId} is not in the review of ${describeScope(key)}.`,
+            'Use the group_id that smartui_get_review_next returned, with the same screenshot_name and variant as were given to it.',
+          );
+        }
+        checkFinding(file, group, input);
+        group.finding = toFinding(input, this.now());
+        file.updatedAt = this.now().toISOString();
+        await this.deps.store.save(file);
+        return { file, next: file.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null, discardedFindings: 0 };
+      },
+      key,
+    );
   }
 
-  async finish(projectId: string, buildId: string): Promise<{ file: ReviewFile; summary: ReviewSummary; changed: BuildChange | null }> {
-    const file = await this.requireFile(projectId, buildId);
+  async finish(projectId: string, buildId: string, scope: ScopeLike = {}): Promise<{ file: ReviewFile; summary: ReviewSummary; changed: BuildChange | null }> {
+    const file = await this.requireFile(projectId, buildId, keyOf(scope));
     const changed = await this.changedSince(file);
     return { file, summary: summarize(file, changed), changed };
   }
@@ -165,24 +179,42 @@ export class ReviewService {
     return changedScreenshotIds.length + newOpenScreenshotIds.length > 0 ? { changedScreenshotIds, newOpenScreenshotIds } : null;
   }
 
-  // The saved review of a build, if there is one; nothing is changed.
-  async saved(projectId: string, buildId: string): Promise<ReviewFile | null> {
-    return this.deps.store.load(projectId, buildId).catch(() => null);
+  // The saved review of a build or of one part of it, if there is one; nothing is changed.
+  async saved(projectId: string, buildId: string, scope: ScopeLike = {}): Promise<ReviewFile | null> {
+    const key = keyOf(scope);
+    const file = await this.deps.store.load(projectId, buildId, key).catch(() => null);
+    return file && sameScope(file.scope, key) ? file : null;
   }
 
+  // Every saved review of a build: the one of the whole build and those of single pages.
+  async savedAll(projectId: string, buildId: string): Promise<ReviewFile[]> {
+    return this.deps.store.all(projectId, buildId).catch(() => []);
+  }
+
+  // Removes every review of the build, readable or not.
   async reset(projectId: string, buildId: string): Promise<boolean> {
-    return this.deps.store.withLock(projectId, buildId, async () => {
-      const file = await this.deps.store.load(projectId, buildId).catch(() => null);
-      const removed = await this.deps.store.remove(projectId, buildId);
-      if (file) await this.deps.files?.removeCrops(screenshotIdsOf(file));
-      return removed;
-    });
+    const reviews = await this.savedAll(projectId, buildId);
+    let removed = false;
+    for (const scope of [WHOLE_BUILD, ...reviews.map((file) => file.scope)]) {
+      removed = (await this.deps.store.withLock(projectId, buildId, () => this.deps.store.remove(projectId, buildId, scope), scope)) || removed;
+    }
+    for (const file of reviews) await this.deps.files?.removeCrops(screenshotIdsOf(file));
+    return removed;
   }
 
-  private async requireFile(projectId: string, buildId: string): Promise<ReviewFile> {
-    const file = await this.deps.store.load(projectId, buildId);
-    if (!file) throw new NotFoundError(`No review has been started for build ${buildId}.`, 'Start one with smartui_get_review_next.');
-    return file;
+  private async requireFile(projectId: string, buildId: string, key: ReviewScopeKey): Promise<ReviewFile> {
+    const file = await this.deps.store.load(projectId, buildId, key);
+    if (file && sameScope(file.scope, key)) return file;
+    const all = await this.savedAll(projectId, buildId);
+    // With no scope given and one review of the build, that review is the one meant.
+    if (sameScope(key, WHOLE_BUILD) && all.length === 1) return all[0]!;
+    const others = all.map((other) => describeScope(other.scope)).sort();
+    throw new NotFoundError(
+      `No review has been started for ${describeScope(key)} of build ${buildId}.`,
+      others.length > 0
+        ? `This build has a review of ${others.join(', and one of ')}. Pass the screenshot_name and variant that were given to smartui_get_review_next, or leave both out for the whole build.`
+        : 'Start one with smartui_get_review_next.',
+    );
   }
 
   private async plan(scope: ReviewScope): Promise<{ file: ReviewFile; ai: AISummaryView | null }> {
@@ -296,21 +328,14 @@ interface ScopeLike {
   variant?: string | null | undefined;
 }
 
-// Whether a review planned for one scope already holds everything in another: the whole build holds any part of it,
-// and one screenshot name holds its variants.
-function covers(open: ScopeLike, asked: ScopeLike): boolean {
-  if (open.variant) return false;
-  return !open.screenshotName || open.screenshotName.toLowerCase() === asked.screenshotName?.toLowerCase();
+function keyOf(scope: ScopeLike): ReviewScopeKey {
+  return { screenshotName: scope.screenshotName ?? null, variant: scope.variant ?? null };
 }
 
-function memberMatches(member: ReviewGroup['members'][number], scope: ScopeLike): boolean {
-  const name = scope.screenshotName?.toLowerCase();
-  const variant = scope.variant?.toLowerCase();
-  return (!name || member.screenshotName.toLowerCase() === name) && (!variant || member.variant.toLowerCase().includes(variant));
-}
-
+// A name or variant in another case is the same scope: that is how the review's file is named too.
 function sameScope(a: ScopeLike, b: ScopeLike): boolean {
-  return (a.screenshotName ?? null) === (b.screenshotName ?? null) && (a.variant ?? null) === (b.variant ?? null);
+  const lower = (value: string | null | undefined) => (value ?? '').toLowerCase();
+  return lower(a.screenshotName) === lower(b.screenshotName) && lower(a.variant) === lower(b.variant);
 }
 
 function describeScope(scope: ScopeLike): string {

@@ -142,25 +142,59 @@ function affectedScreenshots(issue: BuildIssue, inBuild: readonly Screenshot[]) 
 const SEARCH_PAGE = 100;
 const SEARCH_PAGES = 5;
 const MAX_SUGGESTED = 5;
+const NUMBER_WINDOW = 50;
+const NUMBER_STEPS = 12;
+
+async function findBuild(api: SmartUIApi, projectId: string, wanted: { number?: number | undefined; name?: string | undefined }): Promise<Build> {
+  return wanted.number !== undefined ? findBuildByNumber(api, projectId, wanted.number) : findBuildByName(api, projectId, wanted.name!);
+}
+
+// Builds are listed newest first and numbered in the order they were made, so a number is found by its place in the
+// list: the first window says how far down to look, and each window after it halves what is left. SmartUI's search
+// is no use here, since it also matches the digits inside names, branches and commit ids and returns the newest of those.
+async function findBuildByNumber(api: SmartUIApi, projectId: string, number: number): Promise<Build> {
+  const missing = new NotFoundError(`Project ${projectId} has no build number ${number}.`, 'List its builds with last and page to see the numbers there are.');
+  const tried = new Set<number>();
+  let offset = 0;
+  let low = 0;
+  let high = Number.POSITIVE_INFINITY;
+  for (let step = 0; step < NUMBER_STEPS; step++) {
+    tried.add(offset);
+    const { builds, total } = await api.findBuilds(projectId, { limit: NUMBER_WINDOW, offset });
+    const match = builds.find((build) => build.number === number);
+    if (match) return match;
+    const numbers = builds.map((build) => build.number).filter((n): n is number => n !== null);
+    if (numbers.length === 0) break;
+    const newest = Math.max(...numbers);
+    const oldest = Math.min(...numbers);
+    high = Math.min(high, total);
+    if (number > newest) high = Math.min(high, offset);
+    else if (number < oldest) low = Math.max(low, offset + builds.length);
+    // Between the newest and the oldest of this window, and not in it: a build that was deleted.
+    else throw missing;
+    if (low >= high) throw missing;
+    const byDistance = offset + (newest - number) - Math.floor(NUMBER_WINDOW / 2);
+    const inRange = Math.min(Math.max(byDistance, low), high - 1);
+    offset = tried.has(inRange) ? Math.floor((low + high) / 2) : inRange;
+    if (tried.has(offset)) break;
+  }
+  throw new NotFoundError(`Build number ${number} of project ${projectId} could not be found by its place in the build list.`, 'List the builds with last and page and take its build_id from there.');
+}
 
 // SmartUI searches builds by a word their name, number, branch or commit contains, so the builds it returns are
-// narrowed here to the one with exactly this number or name. Several builds can share a name; the newest is taken.
-async function findBuild(api: SmartUIApi, projectId: string, wanted: { number?: number | undefined; name?: string | undefined }): Promise<Build> {
-  const search = wanted.number !== undefined ? String(wanted.number) : wanted.name!;
+// narrowed here to the one with exactly this name. Several builds can share a name; the newest is taken.
+async function findBuildByName(api: SmartUIApi, projectId: string, name: string): Promise<Build> {
   const seen: Build[] = [];
   for (let page = 0; page < SEARCH_PAGES; page++) {
-    const { builds, total } = await api.findBuilds(projectId, { limit: SEARCH_PAGE, offset: page * SEARCH_PAGE, search });
-    const match = builds.find((build) => (wanted.number !== undefined ? build.number === wanted.number : build.name.toLowerCase() === wanted.name!.toLowerCase()));
+    const { builds, total } = await api.findBuilds(projectId, { limit: SEARCH_PAGE, offset: page * SEARCH_PAGE, search: name });
+    const match = builds.find((build) => build.name.toLowerCase() === name.toLowerCase());
     if (match) return match;
     seen.push(...builds);
     if (builds.length < SEARCH_PAGE || seen.length >= total) break;
   }
-  if (wanted.number !== undefined) {
-    throw new NotFoundError(`Project ${projectId} has no build number ${wanted.number}.`, 'List its builds with last and page to see the numbers there are.');
-  }
   const close = seen.slice(0, MAX_SUGGESTED).map((build) => `"${build.name}" (#${build.number ?? '?'}, ${build.id})`);
   throw new NotFoundError(
-    `Project ${projectId} has no build named exactly "${wanted.name}".`,
+    `Project ${projectId} has no build named exactly "${name}".`,
     close.length > 0 ? `Builds whose name, branch or commit contains it: ${close.join(', ')}.` : 'List its builds with last and page to see the names there are.',
   );
 }

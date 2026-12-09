@@ -131,6 +131,8 @@ export const setScreenshotStatus = defineTool({
     async describe(input, { actions }) {
       const { decision } = DECISION[input.decision];
       const plan = await actions.statusTargets(input.project_id, input.build_id, decision, targetsOf(input));
+      // With no screenshot to change there is nothing to agree to; the result says why there is none.
+      if (plan.screenshots.length === 0) return null;
       const { verb: action, effect } = STATUS_ACTION[decision];
       const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of ${quoted(input.document)}` : 'the screenshots named';
       const flipped = plan.screenshots.filter((s) => s.status === 'approved' || s.status === 'rejected' || s.status === 'moved');

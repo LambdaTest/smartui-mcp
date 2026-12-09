@@ -26,6 +26,8 @@ export const memberSchema = z.object({
   variant: z.string(),
   areaIds: z.array(z.string()),
   rects: z.array(box),
+  // True for a page of an uploaded PDF; absent in a review planned before this was recorded.
+  document: z.boolean().optional(),
 });
 
 export const findingSchema = z.object({

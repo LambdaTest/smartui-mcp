@@ -13,6 +13,19 @@ const WRITES_LOCAL_FILE = { readOnly: false, destructive: false, idempotent: tru
 
 const groupId = z.string().regex(/^g\d{1,4}$/).describe('Group id such as g2, from smartui_get_review_next');
 
+// Which review of the build a call is about: the one of the whole build when both are left out.
+const reviewScope = {
+  screenshot_name: z.string().trim().min(1).max(300).optional().describe('For a review of one screenshot name: the screenshot_name given to smartui_get_review_next. Leave out for the review of the whole build'),
+  variant: z.string().trim().min(1).max(100).optional().describe('For a review of one variant: the variant given to smartui_get_review_next'),
+};
+
+const scopeOf = (input: { screenshot_name?: string | undefined; variant?: string | undefined }) => ({ screenshotName: input.screenshot_name, variant: input.variant });
+
+function scopeLabel(scope: { screenshotName: string | null; variant: string | null }): string {
+  const parts = [scope.screenshotName ? `screenshot "${scope.screenshotName}"` : '', scope.variant ? `variant "${scope.variant}"` : ''].filter(Boolean);
+  return parts.length > 0 ? parts.join(' and ') : 'the whole build';
+}
+
 export const getReviewNext = defineTool({
   name: 'smartui_get_review_next',
   title: 'Start or continue a SmartUI build review',
@@ -22,16 +35,18 @@ export const getReviewNext = defineTool({
     'SmartUI AI summary, the groups and an overview (written summary, risk score, likely bugs) come from it ' +
     '(grouped_by: ai_summary); otherwise the review groups the page changes itself (grouped_by: page_changes). ' +
     'Returns the overview, the next unjudged group and the screenshot areas whose evidence is needed before a ' +
-    'finding is accepted. Progress is kept in a local file, so a review can be resumed. With a review of the whole ' +
-    'build open, screenshot_name or variant continues it on that part only (part says how far that part is); nothing ' +
-    'is discarded. A resumed review whose build was uploaded or compared again since it was planned says so in ' +
+    'finding is accepted. Progress is kept in a local file, so a review can be resumed. screenshot_name or variant ' +
+    'reviews that page on its own, beside the review of the whole build: each has its own groups, findings and ' +
+    'result, and neither discards the other. Give the same screenshot_name and variant to ' +
+    'smartui_submit_review_finding and smartui_finish_review (scope in the result repeats them). A resumed review ' +
+    'whose build was uploaded or compared again since it was planned says so in ' +
     'build_changed: its groups are out of date, and restart: true plans it again. restart discards the findings ' +
     'recorded so far, and asks the user first when there are any. Nothing in SmartUI is changed, and no AI credits are spent.',
   input: z
     .object({
       project_id: projectId,
       build_id: buildId.optional().describe('Build id; leave out to review the latest build'),
-      screenshot_name: z.string().trim().min(1).max(300).optional().describe('Review only this screenshot name, or continue an open review of the whole build on it'),
+      screenshot_name: z.string().trim().min(1).max(300).optional().describe('Review only this screenshot name, as a review of its own beside the one of the whole build'),
       variant: z.string().trim().min(1).max(100).optional().describe('Review only variants matching this, e.g. "chrome 1280"'),
       restart: z.boolean().default(false).describe('Discard the saved review of this build, findings included, and plan it again'),
     })
@@ -42,10 +57,11 @@ export const getReviewNext = defineTool({
     local: true,
     async describe(input, context) {
       if (!input.restart) return null;
-      const saved = await context.review.saved(input.project_id, input.build_id ?? (await latestBuildId(context, input.project_id)));
+      const saved = await context.review.saved(input.project_id, input.build_id ?? (await latestBuildId(context, input.project_id)), scopeOf(input));
       const judged = saved?.groups.filter((g) => g.finding !== null).length ?? 0;
       if (!saved || judged === 0) return null;
-      return `Discard the review of build "${saved.buildName || saved.buildId}" and plan it again: ${judged} of ${saved.groups.length} change group(s) have findings, and they are removed. Nothing in SmartUI changes.`;
+      const which = saved.scope.screenshotName || saved.scope.variant ? `${scopeLabel(saved.scope)} in build` : 'build';
+      return `Discard the review of ${which} "${saved.buildName || saved.buildId}" and plan it again: ${judged} of ${saved.groups.length} change group(s) have findings, and they are removed. Nothing in SmartUI changes.`;
     },
   },
   async run(input, context) {
@@ -57,32 +73,27 @@ export const getReviewNext = defineTool({
     const counts = progressCounts(progress.file);
     const next = progress.next;
     const evidence = next ? evidenceNeeded(progress.file, next) : null;
-    const part = progress.part;
-    const partLabel = part ? [part.scope.screenshotName ? `screenshot "${part.scope.screenshotName}"` : '', part.scope.variant ? `variant "${part.scope.variant}"` : ''].filter(Boolean).join(' and ') : '';
+    const scope = progress.file.scope;
+    const of = scope.screenshotName || scope.variant ? ` (${scopeLabel(scope)} only)` : '';
     const discarded = progress.discardedFindings > 0 ? `${progress.discardedFindings} finding(s) of the earlier review were discarded. ` : '';
     const ai = progress.file.aiSummary;
     const how = ai ? `, grouped from its AI summary (risk ${ai.riskBand ?? 'not scored'}${ai.riskScore === null ? '' : `, ${ai.riskScore} of 100`})` : '';
     const stale = progress.changed ? `${describeChange(progress.changed)} Its groups are out of date; call again with restart: true to plan it again (the findings recorded so far are discarded). ` : '';
-    const inPart = part ? ` The review covers the whole build; continuing it on ${partLabel}: ${part.reviewed} of ${part.total} change group(s) there are judged.` : '';
     const summary = next
-      ? `${stale}${discarded}${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}${how}: ${counts.reviewed} of ${counts.total} change group(s) judged.${inPart} Next is ${next.id}: ${next.summary}.${
+      ? `${stale}${discarded}${progress.created ? 'Review started' : 'Review resumed'} for build ${progress.file.buildName || buildIdToReview}${of}${how}: ${counts.reviewed} of ${counts.total} change group(s) judged. Next is ${next.id}: ${next.summary}.${
           evidence ? ` Evidence still needed for areas ${evidence.area_ids.join(', ')} of screenshot ${evidence.screenshot_id}.` : ''
         }`
-      : part
-        ? part.total === 0
-          ? `${stale}No change group of this review is on ${partLabel}: it has no open change in build ${progress.file.buildName || buildIdToReview}, or the name does not match one (smartui_list_screenshots lists the names). ${counts.remaining} group(s) of the build are still unjudged.`
-          : `${stale}All ${part.total} change group(s) on ${partLabel} are judged; ${counts.remaining} remain in the rest of build ${progress.file.buildName || buildIdToReview}.`
-        : `${stale}${discarded}All ${counts.total} change group(s) of build ${progress.file.buildName || buildIdToReview} are judged; smartui_finish_review gives the result.`;
+      : `${stale}${discarded}All ${counts.total} change group(s) of build ${progress.file.buildName || buildIdToReview}${of} are judged; smartui_finish_review gives the result.`;
     return {
       summary,
       data: {
         build_id: buildIdToReview,
+        scope: { screenshot_name: scope.screenshotName, variant: scope.variant },
         ...(progress.changed ? { build_changed: presentChange(progress.changed) } : {}),
         ...(progress.discardedFindings > 0 ? { discarded_findings: progress.discardedFindings } : {}),
         grouped_by: progress.file.groupedBy,
         ...aiPart(progress),
         progress: counts,
-        ...(part ? { part: { screenshot_name: part.scope.screenshotName, variant: part.scope.variant, total: part.total, reviewed: part.reviewed, remaining: part.total - part.reviewed } } : {}),
         next_group: next ? presentGroup(next) : null,
         evidence_needed: evidence,
       },
@@ -106,6 +117,7 @@ export const submitReviewFinding = defineTool({
     .object({
       project_id: projectId,
       build_id: buildId,
+      ...reviewScope,
       group_id: groupId,
       verdict: z.enum(VERDICTS).describe('bug, expected or dynamic'),
       description: z.string().trim().min(5).max(1000).describe('What changed, in plain words'),
@@ -125,7 +137,7 @@ export const submitReviewFinding = defineTool({
     const region = parts.every((p) => p !== undefined)
       ? { x: input.region_x!, y: input.region_y!, width: input.region_width!, height: input.region_height! }
       : undefined;
-    const progress = await context.review.submit(input.project_id, input.build_id, input.group_id, {
+    const progress = await context.review.submit(input.project_id, input.build_id, scopeOf(input), input.group_id, {
       verdict: input.verdict,
       description: input.description,
       reason: input.reason,
@@ -153,16 +165,17 @@ export const finishReview = defineTool({
     'screenshot_id, area_ids and (when known) element_ids to pass to smartui_propose_regions for regions on the page ' +
     'elements. While groups are unjudged, approvals and regions are left out; when the build changed after the ' +
     'review was planned, nothing is proposed and the outcome is needs_person. withheld says why and what to do. Read-only.',
-  input: z.object({ project_id: projectId, build_id: buildId }).strict(),
+  input: z.object({ project_id: projectId, build_id: buildId, ...reviewScope }).strict(),
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
   async run(input, context) {
-    const { file, summary, changed } = await context.review.finish(input.project_id, input.build_id);
+    const { file, summary, changed } = await context.review.finish(input.project_id, input.build_id, scopeOf(input));
     const at = { projectId: file.projectId, buildId: file.buildId, buildType: file.buildType };
     const buildUrl = context.links.build(file.projectId, file.buildName);
     // One address per change, so a person can open an example of it and check the verdict.
     const example = (group: ReviewGroup) => {
       const member = group.members[0];
-      return member ? context.links.screenshot(at, { id: member.screenshotId, name: member.screenshotName, document: null }) : null;
+      // A page of a PDF is opened through its document, at an address this package does not know.
+      return member && !member.document ? context.links.screenshot(at, { id: member.screenshotId, name: member.screenshotName, document: null }) : null;
     };
     const scopeLabel = [file.scope.screenshotName ? `screenshot "${file.scope.screenshotName}"` : '', file.scope.variant ? `variant "${file.scope.variant}"` : '']
       .filter(Boolean)
