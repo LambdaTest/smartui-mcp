@@ -96,7 +96,7 @@ export const getReviewNext = defineTool({
         grouped_by: progress.file.groupedBy,
         ...aiPart(progress),
         progress: counts,
-        next_group: next ? presentGroup(next, exampleUrl(context, progress.file, next)) : null,
+        next_group: next ? presentGroup(next, exampleUrl(context, progress.file, next, await context.api.projectGdpr(progress.file.projectId))) : null,
         evidence_needed: evidence,
       },
     };
@@ -148,7 +148,7 @@ export const submitReviewFinding = defineTool({
     const next = progress.next;
     return {
       summary: `Recorded ${input.verdict} for ${input.group_id}. ${counts.reviewed} of ${counts.total} judged.${next ? ` Next is ${next.id}: ${next.summary}.` : ' All groups are judged.'}`,
-      data: { progress: counts, next_group: next ? presentGroup(next, exampleUrl(context, progress.file, next)) : null, evidence_needed: next ? evidenceNeeded(progress.file, next) : null },
+      data: { progress: counts, next_group: next ? presentGroup(next, exampleUrl(context, progress.file, next, await context.api.projectGdpr(progress.file.projectId))) : null, evidence_needed: next ? evidenceNeeded(progress.file, next) : null },
     };
   },
 });
@@ -170,8 +170,9 @@ export const finishReview = defineTool({
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
   async run(input, context) {
     const { file, summary, changed } = await context.review.finish(input.project_id, input.build_id, scopeOf(input));
-    const buildUrl = context.links.build(file.projectId, file.buildName);
-    const example = (group: ReviewGroup) => exampleUrl(context, file, group);
+    const gdpr = await context.api.projectGdpr(file.projectId);
+    const buildUrl = context.links.build({ projectId: file.projectId, gdpr }, file.buildName);
+    const example = (group: ReviewGroup) => exampleUrl(context, file, group, gdpr);
     const scopeLabel = [file.scope.screenshotName ? `screenshot "${file.scope.screenshotName}"` : '', file.scope.variant ? `variant "${file.scope.variant}"` : '']
       .filter(Boolean)
       .join(' and ');
@@ -259,7 +260,7 @@ function progressCounts(file: ReviewFile) {
 }
 
 // One address per change, so a person can open an example of it and check what the agent says about it.
-function exampleUrl(context: ToolContext, file: ReviewFile, group: ReviewGroup): string | null {
+function exampleUrl(context: ToolContext, file: ReviewFile, group: ReviewGroup, gdpr: boolean | null): string | null {
   const member = group.members[0];
   if (!member) return null;
   // A page of a PDF is named "<document>#<page>" and opened through its document.
@@ -268,7 +269,7 @@ function exampleUrl(context: ToolContext, file: ReviewFile, group: ReviewGroup):
   const document = page ? { name: page[1]!, page: Number(page[2]) } : null;
   // An omni build is in an omni project, so a review planned before the category was recorded still gets its links.
   const category = file.projectCategory ?? (file.buildType === 'omni' ? 'omni' : null);
-  return context.links.screenshot({ projectId: file.projectId, buildId: file.buildId, category }, { id: member.screenshotId, name: member.screenshotName, document });
+  return context.links.screenshot({ projectId: file.projectId, buildId: file.buildId, category, gdpr }, { id: member.screenshotId, name: member.screenshotName, document });
 }
 
 function presentGroup(group: ReviewGroup, example: string | null) {

@@ -40,14 +40,15 @@ export const getBuild = defineTool({
     const chosen = [input.build_id, input.build_number, input.build_name, input.last].filter((v) => v !== undefined).length;
     if (chosen > 1) throw new InvalidInputError('Give one of build_id, build_number, build_name or last, or none of them for the latest build.');
     if (input.page !== undefined && input.last === undefined) throw new InvalidInputError('page goes with last, which lists builds.', 'Add last (the page size) to list builds.');
-    const present = (build: Build) => presentBuild(build, links.build(input.project_id, build.name));
+    // Read after a build list, which names the project's GDPR flag, so this is normally answered without a request.
+    const present = async (build: Build) => presentBuild(build, links.build({ projectId: input.project_id, gdpr: await api.projectGdpr(input.project_id) }, build.name));
     if (input.last) {
       const page = input.page ?? 1;
       const { builds, total } = await api.findBuilds(input.project_id, { limit: input.last, offset: (page - 1) * input.last });
       const first = (page - 1) * input.last + 1;
       return {
         summary: builds.length > 0 ? `Builds ${first} to ${first + builds.length - 1} of ${total}, newest first.` : `No builds on page ${page}; the project has ${total}.`,
-        data: { builds: builds.map(present), page: { page, limit: input.last, total, has_more: first - 1 + builds.length < total } },
+        data: { builds: await Promise.all(builds.map(present)), page: { page, limit: input.last, total, has_more: first - 1 + builds.length < total } },
       };
     }
     const build =
@@ -82,7 +83,7 @@ export const getBuild = defineTool({
     return {
       summary: `Build ${build.number ?? build.name} (${build.status ?? 'unknown status'}): ${screenshots.length} screenshot(s), ${needsReview} need review.${errors > 0 ? ` ${errors} resource(s) failed to load on ${pages.length} page(s).` : ''}${issuesNote}`,
       data: {
-        build: present(build),
+        build: await present(build),
         screenshot_count: screenshots.length,
         screenshot_status_counts: counts,
         ...(pages.length > 0

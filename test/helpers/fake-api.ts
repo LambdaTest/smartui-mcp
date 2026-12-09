@@ -55,6 +55,14 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.latest;
   }
 
+  // The project's GDPR flag; null stands for one that could not be read.
+  gdpr: boolean | null = false;
+  gdprReads = 0;
+  async projectGdpr(): Promise<boolean | null> {
+    this.gdprReads += 1;
+    return this.gdpr;
+  }
+
   async getBuild(_projectId: string, buildId: string): Promise<Build | null> {
     return this.builds.get(buildId) ?? null;
   }

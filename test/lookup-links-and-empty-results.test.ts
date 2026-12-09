@@ -148,34 +148,46 @@ describe('a new project', () => {
 });
 
 describe('links to the dashboard', () => {
-  const links = dashboardLinks('https://smartui.example.com');
+  const links = dashboardLinks({ standard: 'https://smartui.example.com', eu: 'https://eu-smartui.example.com' });
 
   it('open a build by its name, and a screenshot of a unified build by its name and id', () => {
-    expect(links.build(P, 'b3 same as b2')).toBe(`https://smartui.example.com/builds/${P}?searchBuild=b3%20same%20as%20b2`);
+    expect(links.build({ projectId: P, gdpr: false }, 'b3 same as b2')).toBe(`https://smartui.example.com/builds/${P}?searchBuild=b3%20same%20as%20b2`);
     const shot = { id: 'e08ed9fd-7e04-431b-bfba-09c8f9bcb6c8', name: 'Pricing', document: null };
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni' }, shot)).toBe(
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: false }, shot)).toBe(
       `https://smartui.example.com/test/omni/${P}/${BID}/Pricing?pageNo=1&index=0&baseline=false&ssId=e08ed9fd-7e04-431b-bfba-09c8f9bcb6c8&status=null&testStatus=All`,
     );
     // The dashboard encodes the name twice, so a space or a slash stays inside one path segment.
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni' }, { ...shot, name: 'Broken assets/a' })).toContain(`/${BID}/Broken%2520assets%252Fa?`);
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: false }, { ...shot, name: 'Broken assets/a' })).toContain(`/${BID}/Broken%2520assets%252Fa?`);
+  });
+
+  it('open a project with GDPR compliance on in the EU dashboard', () => {
+    const shot = { id: 's', name: 'Account', document: null };
+    expect(links.build({ projectId: P, gdpr: true }, 'b1')).toBe(`https://eu-smartui.example.com/builds/${P}?searchBuild=b1`);
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web', gdpr: true }, shot)).toBe(`https://eu-smartui.example.com/test/web/${P}/${BID}/Account?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All`);
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: true }, { ...shot, name: 'a.pdf#2', document: { name: 'a.pdf', page: 2 } })).toBe(
+      `https://eu-smartui.example.com/test/omni/${P}/${BID}/a.pdf?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All`,
+    );
   });
 
   it('name the project category in the address of a web or app screenshot', () => {
     const shot = { id: 's', name: 'Account', document: null };
     // As the stage dashboard opens a web project's screenshot: /test/web/<project>/<build>/<name>.
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web' }, shot)).toBe(`https://smartui.example.com/test/web/${P}/${BID}/Account?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All`);
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'app' }, shot)).toContain('/test/app/');
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web', gdpr: false }, shot)).toBe(`https://smartui.example.com/test/web/${P}/${BID}/Account?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All`);
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'app', gdpr: false }, shot)).toContain('/test/app/');
   });
 
   it('are left out where the address is not known', () => {
     const shot = { id: 's', name: 'Pricing', document: null };
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'pdf' }, shot)).toBeNull();
-    expect(links.screenshot({ projectId: P, buildId: BID, category: null }, shot)).toBeNull();
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'pdf', gdpr: false }, shot)).toBeNull();
+    expect(links.screenshot({ projectId: P, buildId: BID, category: null, gdpr: false }, shot)).toBeNull();
     // A page of an uploaded PDF in a project of category pdf opens by an id the screenshot list does not carry.
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'pdf' }, { ...shot, document: { name: 'a.pdf', page: 1 } })).toBeNull();
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web' }, { ...shot, document: { name: 'a.pdf', page: 1 } })).toBeNull();
-    expect(dashboardLinks(null).build(P, 'b1')).toBeNull();
-    expect(dashboardLinks(null).screenshot({ projectId: P, buildId: BID, category: 'omni' }, shot)).toBeNull();
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'pdf', gdpr: false }, { ...shot, document: { name: 'a.pdf', page: 1 } })).toBeNull();
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web', gdpr: false }, { ...shot, document: { name: 'a.pdf', page: 1 } })).toBeNull();
+    expect(dashboardLinks(null).build({ projectId: P, gdpr: false }, 'b1')).toBeNull();
+    // A project whose GDPR flag could not be read may belong in either dashboard, so it gets no link.
+    expect(links.build({ projectId: P, gdpr: null }, 'b1')).toBeNull();
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: null }, shot)).toBeNull();
+    expect(dashboardLinks(null).screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: false }, shot)).toBeNull();
   });
 
   it('keep a screenshot link for an omni build when the list does not name the project', async () => {

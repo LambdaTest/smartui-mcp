@@ -70,7 +70,7 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
   const actions = new ActionsService({ api, evidence, approver: () => requireCredentials(config).username });
   const review = new ReviewService({ api, evidence, files, store: new FileReviewStore(path.join(envHome, 'reviews')), aiSummary: (projectId, buildId) => actions.aiSummaryView(projectId, buildId) });
   const history = new HistoryService({ api, evidence });
-  // The dashboard's address is known for the two environments; behind an overridden API address it is not.
+  // The dashboard's address is known for the two environments (EU or not); behind an overridden API address it is not.
   const links = dashboardLinks(config.apiBaseUrl === API_BASE_URL[config.environment] ? DASHBOARD_BASE_URL[config.environment] : null);
   const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, history, files, links, log }, config.writes);
   return { server: createMcpServer(registry, version, config.inlineImages, log, config.writes, { environment: config.environment, apiBaseUrl: config.apiBaseUrl }), registry, log };

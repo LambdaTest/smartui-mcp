@@ -8,10 +8,11 @@ export const API_BASE_URL: Record<Environment, string> = {
   stage: 'https://stage-api.lambdatestinternal.com',
 };
 
-// Where a person opens the same account in a browser.
-export const DASHBOARD_BASE_URL: Record<Environment, string> = {
-  prod: 'https://smartui.lambdatest.com',
-  stage: 'https://stage-smartui.lambdatestinternal.com',
+// Where a person opens the same account in a browser. A project with GDPR compliance on is shown in the EU dashboard,
+// although its data is read through the same API.
+export const DASHBOARD_BASE_URL: Record<Environment, { standard: string; eu: string }> = {
+  prod: { standard: 'https://smartui.lambdatest.com', eu: 'https://eu-smartui.lambdatest.com' },
+  stage: { standard: 'https://stage-smartui.lambdatestinternal.com', eu: 'https://stage-eu-smartui.lambdatestinternal.com' },
 };
 
 export const API_PATH = {
