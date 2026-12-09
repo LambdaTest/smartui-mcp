@@ -156,8 +156,12 @@ describe('links to the dashboard', () => {
     expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: false }, shot)).toBe(
       `https://smartui.example.com/test/omni/${P}/${BID}/Pricing?pageNo=1&index=0&baseline=false&ssId=e08ed9fd-7e04-431b-bfba-09c8f9bcb6c8&status=null&testStatus=All`,
     );
-    // The dashboard encodes the name twice, so a space or a slash stays inside one path segment.
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: false }, { ...shot, name: 'Broken assets/a' })).toContain(`/${BID}/Broken%2520assets%252Fa?`);
+    // Encoded once, as the dashboard's own links are (TE-39672 QA): "Broken%2520assets" opened another screenshot.
+    const at = { projectId: P, buildId: BID, category: 'omni', gdpr: false };
+    expect(links.screenshot(at, { ...shot, name: 'Broken assets' })).toContain(`/${BID}/Broken%20assets?`);
+    expect(links.screenshot(at, { ...shot, name: 'Broken assets/a' })).toContain(`/${BID}/Broken%20assets%2Fa?`);
+    expect(links.screenshot(at, { ...shot, name: 'Plan #2 (50%)' })).toContain(`/${BID}/Plan%20%232%20(50%25)?`);
+    expect(links.screenshot(at, { ...shot, name: 'Broken assets' })).not.toContain('%25');
   });
 
   it('open a project with GDPR compliance on in the EU dashboard', () => {
