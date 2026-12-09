@@ -36,8 +36,10 @@ export function dashboardLinks(hosts: DashboardHosts | null): DashboardLinks {
       if (screenshot.document && at.category !== 'omni') return null;
       const segment = screenshot.document ? screenshot.document.name : screenshot.name;
       if (!segment) return null;
-      // The dashboard encodes the name twice in the path, so a name with a slash or a space still reads as one segment.
-      const name = encodeURIComponent(encodeURIComponent(segment));
+      // Encoded once, as in the address the dashboard shows: it encodes the name twice in its own code, but its router
+      // decodes the path once (decodeURI) before it reaches the address bar. A space is %20, a slash %2F, so the name
+      // stays one path segment. A twice-encoded name (%2520) does not match, and the viewer opens another screenshot.
+      const name = encodeURIComponent(segment);
       const query = `pageNo=1&index=0&baseline=false&ssId=${encodeURIComponent(screenshot.id)}&status=null&testStatus=All`;
       return `${baseUrl}/test/${at.category}/${encodeURIComponent(at.projectId)}/${encodeURIComponent(at.buildId)}/${name}?${query}`;
     },
