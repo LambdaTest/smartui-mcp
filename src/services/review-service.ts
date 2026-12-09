@@ -84,7 +84,7 @@ export class ReviewService {
   async recordEvidence(projectId: string, buildId: string, screenshotId: string, areaIds: readonly string[]): Promise<void> {
     if (areaIds.length === 0) return;
     await this.deps.store.withLock(projectId, buildId, async () => {
-      const file = await this.deps.store.load(projectId, buildId);
+      const file = await this.open(projectId, buildId);
       if (!file) return;
       const seen = new Set([...(file.evidence[screenshotId] ?? []), ...areaIds]);
       file.evidence[screenshotId] = [...seen];
@@ -98,7 +98,7 @@ export class ReviewService {
   // builds must not undo what a longer one showed.
   async recordHistory(projectId: string, buildId: string, screenshotId: string, read: HistoryRead): Promise<void> {
     await this.deps.store.withLock(projectId, buildId, async () => {
-      const file = await this.deps.store.load(projectId, buildId);
+      const file = await this.open(projectId, buildId);
       if (!file) return;
       const elements = { ...file.history[screenshotId]?.elements };
       for (const [id, element] of Object.entries(read.elements)) {
@@ -108,6 +108,12 @@ export class ReviewService {
       file.updatedAt = this.now().toISOString();
       await this.deps.store.save(file);
     });
+  }
+
+  // The open review a read is noted in, if there is one. A review file that cannot be read is the review tools'
+  // to report; reading evidence or history must not fail over it.
+  private async open(projectId: string, buildId: string): Promise<ReviewFile | null> {
+    return this.deps.store.load(projectId, buildId).catch(() => null);
   }
 
   async submit(projectId: string, buildId: string, groupId: string, input: FindingInput): Promise<ReviewProgress> {

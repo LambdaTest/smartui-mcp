@@ -377,6 +377,17 @@ describe('review tools, end to end', () => {
     expect(data(await registry.call('smartui_get_review_next', REF)).progress.reviewed).toBe(0);
   });
 
+  it('still gives evidence and history when the saved review cannot be read, and says so only where the review is asked for', async () => {
+    const { api, registry, reviewDir } = setup();
+    api.buildList = [build({ id: 'b', name: 'mcp-e2e-changes' })];
+    await registry.call('smartui_get_review_next', REF);
+    fs.writeFileSync(path.join(reviewDir, 'p', 'b.json'), '{"version":1,"history":{"ss-chrome":"not what this release writes"}}');
+    expect(data(await registry.call('smartui_get_change_evidence', { ...REF, screenshot_id: 'ss-chrome', area_ids: ['a1'] })).areas).toHaveLength(1);
+    expect(data(await registry.call('smartui_get_screenshot_history', { ...REF, screenshot_id: 'ss-chrome' })).error).toBeUndefined();
+    expect(data(await registry.call('smartui_get_review_next', REF)).error).toMatchObject({ hint: expect.stringContaining('restart') });
+    expect(data(await registry.call('smartui_get_review_next', { ...REF, restart: true })).progress.reviewed).toBe(0);
+  });
+
   it('does not fail a build on a bug whose screenshot was fixed and uploaded again', async () => {
     const { api, registry } = setup();
     await registry.call('smartui_get_review_next', REF);
