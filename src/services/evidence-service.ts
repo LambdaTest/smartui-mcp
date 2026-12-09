@@ -316,6 +316,22 @@ export class EvidenceService {
       if (p.current) pairBySide.current.set(p.current.elementId, p);
       if (p.baseline) pairBySide.baseline.set(p.baseline.elementId, p);
     }
+    // Where each element was on one side, for the elements that left that spot: moved, resized, or gone from the other
+    // side. An element that stayed put still covers its pixels. Worked out once per side, not per area.
+    const departedOn = new Map<AreaSide, PageElement[]>();
+    const departed = (side: AreaSide): PageElement[] => {
+      let found = departedOn.get(side);
+      if (!found) {
+        const other: AreaSide = side === 'current' ? 'baseline' : 'current';
+        found = pairs.flatMap((p) => {
+          const was = p[side];
+          const now = p[other];
+          return was && (!now || !sameBox(was.box, now.box)) ? [was] : [];
+        });
+        departedOn.set(side, found);
+      }
+      return found;
+    };
     const vacatedBy = (area: Area): string[] => {
       const formerSide = area.side === 'current' ? 'baseline' : 'current';
       const former = diffArea(pairs, area.rect, { ...DEFAULT_DOM_DIFF_OPTIONS, maxChanges: Number.MAX_SAFE_INTEGER }, explanations, formerSide).changes;
@@ -324,17 +340,13 @@ export class EvidenceService {
       // The content that left explains the pixels it used to cover and no others: something else that changed in
       // the same spot (an image, a chart) is still an unexplained change. A change stands for the descendants that
       // moved with it, so where they were counts too: a form much larger than the spot still left its inputs' pixels.
-      const otherSide = area.side;
-      // Descendants count only where they really left: an element that stayed put still covers its pixels.
-      const departed = [...pairBySide[formerSide].values()].flatMap((p) => {
-        const was = p[formerSide];
-        const now = p[otherSide];
-        return was && (!now || !sameBox(was.box, now.box)) ? [was] : [];
-      });
       const left = former
         .flatMap((c) => {
-          const root = pairBySide[formerSide].get(c.elementId)?.[formerSide];
-          return root ? [root, ...departed.filter((e) => isAncestor(root.elementId, e.elementId))] : [];
+          // A change names its element by its current xpath, or by its baseline xpath when it is gone; xpaths shift
+          // when a sibling comes or goes, so the pair is found by that id on that side, then read on the former side.
+          const pair = c.kind === 'missing' ? pairBySide.baseline.get(c.elementId) : pairBySide.current.get(c.elementId);
+          const root = pair?.[formerSide];
+          return root ? [root, ...departed(formerSide).filter((e) => isAncestor(root.elementId, e.elementId))] : [];
         })
         .map((element) => element.box)
         .filter((box) => box.width * box.height <= DEFAULT_DOM_DIFF_OPTIONS.wrapperRatio * area.rect.width * area.rect.height);

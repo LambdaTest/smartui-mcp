@@ -351,6 +351,35 @@ describe('the spot content moved away from', () => {
     expect(strip.dom.explained_by_areas).toEqual([moved.area_id]);
   });
 
+  it('is explained by the moved form when a block was inserted before it and every xpath after it shifted', async () => {
+    const ctx = testContext();
+    const shot = screenshot({ id: 'ss-1', name: 'Checkout', artefacts: { current: `${BUILD_PREFIX}/base-screenshots/checkout.png`, baseline: `${BASE}/base-screenshots/checkout.png`, diff: null, baselineDiff: null } });
+    ctx.api.builds.set(BUILD_ID, build({ id: BUILD_ID, comparisonStrategy: 'smart-ignore' }));
+    ctx.api.screenshots = { build: { id: BUILD_ID, name: 'checkout' }, screenshots: [shot] };
+    ctx.api.setJson(`${BUILD_PREFIX}/diffs/ss-1.json`, {
+      baselineDiffs: [],
+      capturedDiffs: [{ x: 300, y: 155, width: 250, height: 135 }, { x: 592, y: 160, width: 104, height: 80 }, { x: 0, y: 700, width: 60, height: 20 }],
+    });
+    const form = (path: string, x: number) => [
+      { elementId: path, tagName: 'DIV', textContent: '', box: { x, y: 160, width: 280, height: 124 } },
+      { elementId: `${path}/input[1]`, tagName: 'INPUT', textContent: '', box: { x, y: 170, width: 280, height: 32 } },
+      { elementId: `${path}/input[2]`, tagName: 'INPUT', textContent: '', box: { x, y: 210, width: 280, height: 32 } },
+    ];
+    const capture = { rect: { x: 0, y: 0, width: 1280, height: 800 } };
+    ctx.api.setJson(`${BASE}/elementsData/checkout.json`, { version: 1, capture, elements: form('/html/body/div', 416) });
+    ctx.api.setJson(`${BUILD_PREFIX}/elementsData/checkout.json`, {
+      version: 1,
+      capture,
+      elements: [{ elementId: '/html/body/div[1]', tagName: 'DIV', textContent: 'Winter sale', box: { x: 0, y: 700, width: 60, height: 20 } }, ...form('/html/body/div[2]', 316)],
+    });
+    const result = await ctx.registry.call('smartui_get_dom_changes', { project_id: 'p', build_id: BUILD_ID, screenshot_id: 'ss-1' });
+    const areas = data(result).areas as { area_id: string; rect: { x: number; y: number }; dom: { changes: { kind: string }[]; explained_by_areas?: string[] } }[];
+    const moved = areas.find((a) => a.rect.x === 300)!;
+    const strip = areas.find((a) => a.rect.x === 592)!;
+    expect(strip.dom.changes).toEqual([]);
+    expect(strip.dom.explained_by_areas).toEqual([moved.area_id]);
+  });
+
   it('is not explained by the children of a container that only changed colour, which stayed where they were', async () => {
     const ctx = testContext();
     const shot = screenshot({ id: 'ss-1', name: 'Home', artefacts: { current: `${BUILD_PREFIX}/base-screenshots/home.png`, baseline: `${BASE}/base-screenshots/home.png`, diff: null, baselineDiff: null } });
