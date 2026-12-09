@@ -225,6 +225,42 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
     const parent = parentOf(p.current.elementId);
     currentChildren.set(parent, [...(currentChildren.get(parent) ?? []), p.current]);
   }
+  const widthSources = new Map<Matched, WidthSource>();
+  // Each width change gets one source, and the two directions are never read at once: a container that is only as
+  // wide as a child makes it follows that child, so the child does not also follow the container. Read both ways,
+  // a narrower sidebar and the row around it would each be the other's cause, and no change would be left to start it.
+  const widthSource = (pair: Matched): WidthSource => {
+    const known = widthSources.get(pair);
+    if (known) return known;
+    const dw = pair.current.box.width - pair.baseline.box.width;
+    const scale = pair.current.tag === TEXT_RUN_TAG ? DOCUMENT_SCALE : 1;
+    const found = ((): WidthSource => {
+      const parent = nearestMatchedAncestor(pair.current.elementId, byCurrentId);
+      const parentDw = parent ? parent.current.box.width - parent.baseline.box.width : 0;
+      // A child takes its width from its parent, so it changes by no more than the parent did.
+      if (parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw) && Math.abs(dw) <= Math.abs(parentDw) + DRIFT_PX && !widthSource(parent).drivers.includes(pair)) {
+        return { causes: [{ kind: 'resized', ...describe(parent.current), dw: round(parentDw), dh: round(parent.current.box.height - parent.baseline.box.height) }], drivers: [] };
+      }
+      const siblings = children.get(parentOf(pair.current.elementId)) ?? [];
+      if (isUnionOf(pair.current.box, currentChildren.get(pair.current.elementId) ?? [])) {
+        // A child as wide as the container on both sides takes its width from it; only a child that fills part of it can set it.
+        const kids = (children.get(pair.current.elementId) ?? []).filter((c) => c.pair !== pair && !spansWidth(c, pair));
+        const fromChildren = accountFor(dw, kids, 'x', scale);
+        if (fromChildren.accountsForIt) {
+          const drivers = kids.filter((kid) => pushOf(kid, 'x', scale).direction === Math.sign(dw)).flatMap((kid) => (isMatched(kid.pair) ? [kid.pair] : []));
+          return { causes: fromChildren.causes, drivers };
+        }
+      }
+      // Or a neighbour in the same row gave up, or took, exactly this much: a sidebar 40px narrower leaves the
+      // content beside it 40px wider. Of the two, the narrower one is taken to have started it, so only the other names a cause.
+      const neighbour = siblings.find(
+        (c) => c.pair !== pair && c.kind === 'resized' && Math.abs((c.dw ?? 0) + dw) <= DRIFT_PX && sameLane(c.box, pair.baseline.box, 'x') && startedBefore(c, pair),
+      );
+      return neighbour ? { causes: [strip(neighbour)], drivers: [] } : NO_WIDTH_SOURCE;
+    })();
+    widthSources.set(pair, found);
+    return found;
+  };
   const explanations = new Map<string, MoveExplanation>();
   for (const pair of matched) {
     const dw = pair.current.box.width - pair.baseline.box.width;
@@ -240,25 +276,41 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
       if (!growth.accountsForIt) explained = false;
     }
     if (Math.abs(dw) >= MIN_PX) {
-      const parent = nearestMatchedAncestor(pair.current.elementId, byCurrentId);
-      const parentDw = parent ? parent.current.box.width - parent.baseline.box.width : 0;
-      // A child takes its width from its parent, so it changes by no more than the parent did.
-      const fromParent = parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw) && Math.abs(dw) <= Math.abs(parentDw) + DRIFT_PX;
-      const union = isUnionOf(pair.current.box, currentChildren.get(pair.current.elementId) ?? []);
-      const fromChildren = union ? accountFor(dw, kids, 'x', scale) : { causes: [], accountsForIt: false };
-      // Or a neighbour in the same row gave up, or took, exactly this much: a sidebar 40px narrower leaves the
-      // content beside it 40px wider.
-      const neighbour = (children.get(parentOf(pair.current.elementId)) ?? []).find(
-        (c) => c.pair !== pair && c.kind === 'resized' && Math.abs((c.dw ?? 0) + dw) <= DRIFT_PX && sameLane(c.box, pair.baseline.box, 'x'),
-      );
-      if (fromParent) causes.push({ kind: 'resized', ...describe(parent.current), dw: round(parentDw), dh: round(parent.current.box.height - parent.baseline.box.height) });
-      else if (fromChildren.accountsForIt) causes.push(...fromChildren.causes);
-      else if (neighbour) causes.push(strip(neighbour));
-      else explained = false;
+      const source = widthSource(pair);
+      causes.push(...source.causes);
+      if (source.causes.length === 0) explained = false;
     }
     if (causes.length > 0) explanations.set(pair.current.elementId, { explained, causes: dedupe(causes) });
   }
   return explanations;
+}
+
+// What a width change comes from. drivers are the children whose own change set a container's width.
+interface WidthSource {
+  causes: MoveCause[];
+  drivers: Matched[];
+}
+
+const NO_WIDTH_SOURCE: WidthSource = { causes: [], drivers: [] };
+
+function isMatched(pair: ElementPair | undefined): pair is Matched {
+  return pair !== undefined && pair.baseline !== null && pair.current !== null;
+}
+
+function spansWidth(kid: Candidate, container: Matched): boolean {
+  if (!isMatched(kid.pair)) return false;
+  return (
+    Math.abs(kid.pair.baseline.box.width - container.baseline.box.width) <= UNION_TOLERANCE_PX &&
+    Math.abs(kid.pair.current.box.width - container.current.box.width) <= UNION_TOLERANCE_PX
+  );
+}
+
+// Of two neighbours that traded width, whether this one is the one taken to have started it: the narrower, or the first when they are equal.
+function startedBefore(neighbour: Candidate, pair: Matched): boolean {
+  if (!isMatched(neighbour.pair)) return true;
+  const theirs = neighbour.pair.baseline.box;
+  const ours = pair.baseline.box;
+  return theirs.width < ours.width || (theirs.width === ours.width && theirs.x < ours.x);
 }
 
 // Whether what changed inside a container is enough for how much the container itself changed size: it grows by

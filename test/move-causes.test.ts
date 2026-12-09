@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { labelChange } from '../src/domain/classify.js';
 import { diffArea, pairElements } from '../src/domain/dom-diff.js';
 import type { PageElement } from '../src/domain/elements.js';
-import { explainMoves } from '../src/domain/move-causes.js';
+import { explainMoves, explainResizes } from '../src/domain/move-causes.js';
 
 const el = (elementId: string, x: number, y: number, width = 100, height = 20, text = ''): PageElement => ({
   elementId,
@@ -70,5 +70,58 @@ describe('explainMoves', () => {
       ),
     );
     expect(explanations.get('/html/body/main/p')).toEqual({ explained: true, causes: [expect.objectContaining({ kind: 'resized', elementId: '/html/body/aside', dw: -40 })] });
+  });
+});
+
+describe('explainResizes', () => {
+  const changesIn = (baseline: PageElement[], current: PageElement[]) => {
+    const pairs = pairElements(baseline, current);
+    const changes = diffArea(pairs, page, undefined, { moves: explainMoves(pairs), resizes: explainResizes(pairs) }).changes;
+    return new Map(changes.map((c) => [`${c.kind} ${c.elementId}`, { label: labelChange(c), causedBy: (c.causedBy ?? []).map((cause) => cause.elementId) }]));
+  };
+  const row = '/html/body/main/div';
+
+  it('names a narrower sidebar as the change that started it, not as a knock-on of the row it sits in', () => {
+    // A row that is only as wide as its children: the sidebar loses 100px, the form beside it slides left, the row shrinks.
+    const before = [el('/html/body/main', 0, 0, 1000, 600), el(row, 64, 92, 672, 300), el(`${row}/div`, 64, 92, 352, 300, 'Order summary'), el(`${row}/form`, 416, 92, 320, 300)];
+    const after = [el('/html/body/main', 0, 0, 1000, 600), el(row, 64, 92, 572, 300), el(`${row}/div`, 64, 92, 252, 300, 'Order summary'), el(`${row}/form`, 316, 92, 320, 300)];
+    const changes = changesIn(before, after);
+    expect(changes.get(`resized ${row}/div`)).toEqual({ label: 'bug_candidate', causedBy: [] });
+    expect(changes.get(`resized ${row}`)).toEqual({ label: 'knock_on', causedBy: [`${row}/div`] });
+    expect(changes.get(`moved ${row}/form`)).toEqual({ label: 'knock_on', causedBy: [`${row}/div`] });
+  });
+
+  it('lets what is inside the sidebar follow it', () => {
+    const before = [el(row, 64, 92, 672, 300), el(`${row}/div`, 64, 92, 352, 300), el(`${row}/div/p`, 84, 112, 312, 20, 'Team plan'), el(`${row}/form`, 416, 92, 320, 300)];
+    const after = [el(row, 64, 92, 572, 300), el(`${row}/div`, 64, 92, 252, 300), el(`${row}/div/p`, 84, 112, 212, 20, 'Team plan'), el(`${row}/form`, 316, 92, 320, 300)];
+    const changes = changesIn(before, after);
+    expect(changes.get(`resized ${row}/div`)?.label).toBe('bug_candidate');
+    expect(changes.get(`resized ${row}/div/p`)).toEqual({ label: 'knock_on', causedBy: [`${row}/div`] });
+  });
+
+  it('names a wrapper around one child as the start, and the child as following it', () => {
+    const before = [el('/html/body/main', 0, 0, 1000, 600), el(row, 100, 100, 400, 50), el(`${row}/span`, 100, 100, 400, 50, 'Label')];
+    const after = [el('/html/body/main', 0, 0, 1000, 600), el(row, 100, 100, 350, 50), el(`${row}/span`, 100, 100, 350, 50, 'Label')];
+    const changes = changesIn(before, after);
+    expect(changes.get(`resized ${row}`)).toEqual({ label: 'bug_candidate', causedBy: [] });
+    expect(changes.get(`resized ${row}/span`)).toEqual({ label: 'knock_on', causedBy: [row] });
+  });
+
+  it('names one of two neighbours that traded width as the start: the narrower', () => {
+    // A fixed layout 1000 wide: the sidebar loses 40px and the content beside it takes them.
+    const before = [el('/html/body/div', 0, 0, 1000, 600), el('/html/body/div/aside', 0, 0, 260, 600), el('/html/body/div/main', 260, 0, 740, 600)];
+    const after = [el('/html/body/div', 0, 0, 1000, 600), el('/html/body/div/aside', 0, 0, 220, 600), el('/html/body/div/main', 220, 0, 780, 600)];
+    const changes = changesIn(before, after);
+    expect(changes.get('resized /html/body/div/aside')).toEqual({ label: 'bug_candidate', causedBy: [] });
+    expect(changes.get('resized /html/body/div/main')).toEqual({ label: 'knock_on', causedBy: ['/html/body/div/aside'] });
+  });
+
+  it('still lets a width that comes from above flow down through a row', () => {
+    const before = [el('/html/body/main', 0, 0, 800, 600), el(row, 0, 0, 800, 300), el(`${row}/div`, 0, 0, 400, 300), el(`${row}/form`, 400, 0, 400, 300)];
+    const after = [el('/html/body/main', 0, 0, 700, 600), el(row, 0, 0, 700, 300), el(`${row}/div`, 0, 0, 350, 300), el(`${row}/form`, 350, 0, 350, 300)];
+    const changes = changesIn(before, after);
+    expect(changes.get('resized /html/body/main')).toEqual({ label: 'bug_candidate', causedBy: [] });
+    expect(changes.get(`resized ${row}`)).toEqual({ label: 'knock_on', causedBy: ['/html/body/main'] });
+    expect(changes.get(`resized ${row}/div`)).toEqual({ label: 'knock_on', causedBy: [row] });
   });
 });
