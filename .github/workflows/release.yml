@@ -6,7 +6,9 @@ on:
     types:
       - published
 
-# npm trusted publishing: npm accepts this workflow's short-lived OIDC token, so no npm token is stored anywhere.
+# npm trusted publishing: npm accepts this workflow's short-lived OIDC token, so no npm token needs to be stored. npm can
+# only add a trusted publisher to a package that already exists, so the very first publish uses a short-lived NPM_TOKEN
+# repository secret; delete the secret once the trusted publisher is set. The npm CLI tries OIDC first.
 permissions:
   id-token: write
   contents: read
@@ -35,7 +37,8 @@ jobs:
         with:
           node-version: "24"
           registry-url: https://registry.npmjs.org
-          cache: npm
+          # npm's guidance for release builds: no dependency cache
+          package-manager-cache: false
 
       # Trusted publishing needs npm 11.5.1 or later
       - name: Check npm version
@@ -83,5 +86,13 @@ jobs:
             if (extra.length) { console.error("::error::unexpected files in package: " + extra.join(", ")); process.exit(1); }
           '
 
+      # Trusted publishing (OIDC) when npm has this repository and workflow as a trusted publisher; otherwise the
+      # NPM_TOKEN secret, which is only needed for the very first publish, before the package exists on npm.
       - name: Publish
-        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "No NPM_TOKEN secret: publishing with npm trusted publishing (OIDC) only"
+          fi
+          npm publish --access public
