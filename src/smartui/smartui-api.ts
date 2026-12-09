@@ -14,6 +14,8 @@ export interface SmartUIApi {
   listProjects(search?: string): Promise<Project[]>;
   getLatestBuild(projectId: string): Promise<Build | null>;
   getBuild(projectId: string, buildId: string): Promise<Build | null>;
+  // Whether the project has GDPR compliance on, which decides the dashboard it is shown in; null when it cannot be read.
+  projectGdpr(projectId: string): Promise<boolean | null>;
   // screenshotName narrows the answer to that name's variants, which keeps the response small on a large build.
   // SmartUI reads every screenshot row of the build to answer this, so an answer is reused for a short while.
   // fresh asks again: for anything that shows or acts on a status, which can change at any moment.
@@ -237,6 +239,11 @@ export class DesSmartUIApi implements SmartUIApi {
 
   private readonly lists = new Map<string, { at: number; value: Promise<BuildScreenshots> }>();
   private readonly projectLists = new Map<string, { at: number; value: Promise<Project[]> }>();
+  // Set when the project is created and never changed, so it is kept for the life of the process.
+  private readonly gdpr = new Map<string, boolean>();
+  // Lookups under way, shared by every caller, and the time each project's flag last could not be read.
+  private readonly gdprLookups = new Map<string, Promise<boolean | null>>();
+  private readonly gdprUnknownAt = new Map<string, number>();
 
   // The project list is slow on a large account, and paging through it asks for the same list each time.
   listProjects(search?: string): Promise<Project[]> {
@@ -257,13 +264,14 @@ export class DesSmartUIApi implements SmartUIApi {
   // DES's latestBuild=true means most recently updated and drops the number and date; the list is newest-created first.
   async getLatestBuild(projectId: string): Promise<Build | null> {
     const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } }));
-    const first = parse(buildListDto, raw, API_PATH.BUILDS).data?.[0];
+    const dto = this.builds(projectId, raw);
+    const first = dto.data?.[0];
     return first ? toBuild(first) : null;
   }
 
   async getBuild(projectId: string, buildId: string): Promise<Build | null> {
     const raw = await this.explained(projectId, buildId, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, buildId } }));
-    const builds = parse(buildListDto, raw, API_PATH.BUILDS).data ?? [];
+    const builds = this.builds(projectId, raw).data ?? [];
     // DES finds a build by id alone and returns it whatever project was asked for, so the project is checked here.
     // A build that names no project is refused too: it cannot be shown to belong to this one.
     const match = builds.find((b) => b.buildId === buildId && b.projectId === projectId);
@@ -278,11 +286,44 @@ export class DesSmartUIApi implements SmartUIApi {
     // The build list takes its keyword in base64.
     const search = page.search ? { base64Query: { keyword: Buffer.from(page.search).toString('base64') } } : {};
     const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: page.limit, offset: page.offset }, ...search }));
-    const dto = parse(buildListDto, raw, API_PATH.BUILDS);
+    const dto = this.builds(projectId, raw);
     const builds = (dto.data ?? []).map(toBuild);
     const total = (page.search ? dto.filteredTotalBuilds : dto.total) ?? 0;
     // A count that lags behind the list is corrected by the builds in hand, never by a page past the end.
     return { builds, total: builds.length > 0 ? Math.max(total, page.offset + builds.length) : total };
+  }
+
+  projectGdpr(projectId: string): Promise<boolean | null> {
+    const known = this.gdpr.get(projectId);
+    if (known !== undefined) return Promise.resolve(known);
+    const aborted = cancelledIfAborted<boolean | null>();
+    if (aborted) return aborted;
+    const unknownAt = this.gdprUnknownAt.get(projectId);
+    if (unknownAt !== undefined && this.now() - unknownAt < REUSE.UNKNOWN_GDPR_MS) return Promise.resolve(null);
+    let lookup = this.gdprLookups.get(projectId);
+    if (!lookup) {
+      // Shared by every caller, so run it detached from any one call's signal and race each caller against its own.
+      lookup = detached(async () => {
+        try {
+          this.builds(projectId, await this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: 1 } }));
+        } catch {
+          // Without the flag there are no links; the tool itself goes on.
+        }
+        const flag = this.gdpr.get(projectId) ?? null;
+        if (flag === null) this.gdprUnknownAt.set(projectId, this.now());
+        return flag;
+      }).finally(() => this.gdprLookups.delete(projectId));
+      this.gdprLookups.set(projectId, lookup);
+    }
+    return raceCancel(lookup);
+  }
+
+  // Every build response also names its project, so the project's GDPR flag is noted from it on the way.
+  private builds(projectId: string, raw: unknown) {
+    const dto = parse(buildListDto, raw, API_PATH.BUILDS);
+    const flag = dto.project?.gdprCompliance;
+    if (typeof flag === 'boolean') this.gdpr.set(projectId, flag);
+    return dto;
   }
 
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options: { fresh?: boolean } = {}): Promise<BuildScreenshots> {

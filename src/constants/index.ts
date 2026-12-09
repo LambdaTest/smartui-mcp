@@ -8,10 +8,11 @@ export const API_BASE_URL: Record<Environment, string> = {
   stage: 'https://stage-api.lambdatestinternal.com',
 };
 
-// Where a person opens the same account in a browser.
-export const DASHBOARD_BASE_URL: Record<Environment, string> = {
-  prod: 'https://smartui.lambdatest.com',
-  stage: 'https://stage-smartui.lambdatestinternal.com',
+// Where a person opens the same account in a browser. A project with GDPR compliance on is shown in the EU dashboard,
+// although its data is read through the same API.
+export const DASHBOARD_BASE_URL: Record<Environment, { standard: string; eu: string }> = {
+  prod: { standard: 'https://smartui.lambdatest.com', eu: 'https://eu-smartui.lambdatest.com' },
+  stage: { standard: 'https://stage-smartui.lambdatestinternal.com', eu: 'https://stage-eu-smartui.lambdatestinternal.com' },
 };
 
 export const API_PATH = {
@@ -71,6 +72,9 @@ export const REUSE = {
   PROJECT_LIST_MS: 60_000,
   // Regions, build and diff-box caches expire after this so a change made in the dashboard is picked up on the next read.
   EVIDENCE_CACHE_MS: 60_000,
+  // A project's GDPR flag that could not be read is not asked for again before this, so a failing build endpoint
+  // does not hold up every tool call that gives links.
+  UNKNOWN_GDPR_MS: 60_000,
 } as const;
 
 export const LOCAL_FILES = {

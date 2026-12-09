@@ -76,7 +76,7 @@ export const buildIssuesDto = z.object({
     .nullish(),
 });
 
-export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num, filteredTotalBuilds: num });
+export const buildListDto = z.object({ data: z.array(buildDto).nullish(), total: num, filteredTotalBuilds: num, project: z.object({ gdprCompliance: bool }).nullish() });
 
 export const screenshotDto = z.object({
   captured_image_id: z.string(),
