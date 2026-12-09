@@ -200,8 +200,15 @@ describe('links to the dashboard', () => {
       expect(b64(key)).not.toContain('+');
     }
     expect(search('Nav > Home')).toBe('Nav > Home');
-    // No printable ASCII at all: no link, rather than one to another screenshot.
-    expect(links.screenshot(at, { ...shot, name: 'ログイン' })).toBeNull();
+    // No printable ASCII: the UTF-8 bytes of the name, one character per byte, which SmartUI decodes back to the name.
+    const sent = (name: string) => Buffer.from(Buffer.from(search(name)!, 'latin1').toString('base64'), 'base64').toString('utf8');
+    for (const name of ['ログイン', 'Главная', '测试页面']) {
+      expect(name).toContain(sent(name));
+      expect(Buffer.from(search(name)!, 'latin1').toString('base64')).not.toContain('+');
+    }
+    expect(sent('ログイン')).toBe('ログイン');
+    // Only spaces and %: nothing to search for, so no link rather than one to another screenshot.
+    expect(links.screenshot(at, { ...shot, name: '% %' })).toBeNull();
   });
 
   it('open a project with GDPR compliance on in the EU dashboard', () => {
