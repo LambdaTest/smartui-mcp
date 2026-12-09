@@ -53,6 +53,19 @@ describe('the builds of a project', () => {
     expect(ctx.api.buildSearches).toEqual([]);
   });
 
+  it('say a number does not exist after a few reads of a list in number order, not after reading it all', async () => {
+    const ctx = testContext();
+    ctx.api.buildList = Array.from({ length: 6000 }, (_, index) => build({ id: `build-${6000 - index}`, number: 6000 - index })).filter((b) => b.number !== 411);
+    let reads = 0;
+    const findBuilds = ctx.api.findBuilds.bind(ctx.api);
+    ctx.api.findBuilds = async (...args) => ((reads += 1), findBuilds(...args));
+    for (const number of [6100, 411]) {
+      reads = 0;
+      expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: number })).error.message).toContain(`has no build number ${number}`);
+      expect(reads, `build ${number}`).toBeLessThanOrEqual(12);
+    }
+  });
+
   it('are found by number when the numbers have gaps, or the list is not in number order', async () => {
     const ctx = testContext();
     // Every other number is missing, as in a project whose builds are deleted by retention.

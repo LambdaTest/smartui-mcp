@@ -160,32 +160,38 @@ async function findBuildByNumber(api: SmartUIApi, projectId: string, number: num
   let offset = 0;
   let low = 0;
   let high = Number.POSITIVE_INFINITY;
+  // Whether a window read was out of number order; only then is the place of a number no guide to where it is.
+  let ordered = true;
+  const missing = () => new NotFoundError(`Project ${projectId} has no build number ${number}.`, 'List its builds with last and page to see the numbers there are.');
   for (let step = 0; step < NUMBER_STEPS && !tried.has(offset); step++) {
     tried.add(offset);
     const { builds, total } = await api.findBuilds(projectId, { limit: NUMBER_WINDOW, offset });
     const match = builds.find((build) => build.number === number);
     if (match) return match;
     const numbers = builds.map((build) => build.number).filter((n): n is number => n !== null);
+    if (numbers.some((n, i) => i > 0 && n >= numbers[i - 1]!)) ordered = false;
     if (numbers.length === 0) break;
     const newest = Math.max(...numbers);
     const oldest = Math.min(...numbers);
     high = Math.min(high, total);
     if (number > newest) high = Math.min(high, offset);
     else if (number < oldest) low = Math.max(low, offset + builds.length);
-    // Between the newest and the oldest of this window and not in it.
+    // Between the newest and the oldest of an ordered window and not in it: there is no such build.
+    else if (ordered) throw missing();
     else break;
-    if (low >= high) break;
+    if (low >= high) {
+      if (ordered) throw missing();
+      break;
+    }
     const byDistance = offset + (newest - number) - Math.floor(NUMBER_WINDOW / 2);
     offset = step === 0 ? Math.min(Math.max(byDistance, low), high - 1) : Math.floor((low + high) / 2);
   }
-  // The place of the number said nothing, so the list is read through, up to a limit.
+  // A window out of number order, or a search that ran out of steps: the list is read through, up to a limit.
   for (let page = 0; page < SCAN_PAGES; page++) {
     const { builds, total } = await api.findBuilds(projectId, { limit: SEARCH_PAGE, offset: page * SEARCH_PAGE });
     const match = builds.find((build) => build.number === number);
     if (match) return match;
-    if (builds.length < SEARCH_PAGE || (page + 1) * SEARCH_PAGE >= total) {
-      throw new NotFoundError(`Project ${projectId} has no build number ${number}.`, 'List its builds with last and page to see the numbers there are.');
-    }
+    if (builds.length < SEARCH_PAGE || (page + 1) * SEARCH_PAGE >= total) throw missing();
   }
   throw new NotFoundError(`Build number ${number} is not among the newest ${SCAN_PAGES * SEARCH_PAGE} builds of project ${projectId}.`, 'List its builds with last and page, or look it up by build_name.');
 }
