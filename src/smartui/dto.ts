@@ -101,6 +101,7 @@ export const screenshotDto = z.object({
 export const buildScreenshotsDto = z.object({
   screenshots: z.array(screenshotDto).nullish(),
   build: z.object({ build_id: str, name: str, build_type: str }).nullish(),
+  project: z.object({ projectCategory: str }).nullish(),
 });
 
 const boxDto = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });

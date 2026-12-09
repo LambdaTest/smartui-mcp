@@ -130,6 +130,15 @@ function checkHistory(file: ReviewFile, group: ReviewGroup): void {
         'Leave the group unjudged for a person, or use bug, or expected with a cited reason.',
       );
     }
+    // The AI summary says what kind of change a group is. A change of text that no followed element accounts for cannot
+    // be shown to vary, so it is not taken as dynamic on the reason alone; an image or a colour is not text, and the
+    // history cannot follow it, so for those the reason is what there is.
+    if (own.length === 0 && group.ai && isTextContent(group.ai)) {
+      throw new InvalidInputError(
+        `The AI summary describes this group as a change of text on ${where}, but no changed text the history followed lies inside its rectangles, so it cannot be shown to vary between builds.`,
+        `Call smartui_get_dom_changes with screenshot_id ${member.screenshotId} to see which element's text changed. If no element changed (text drawn in an image or canvas), leave the group unjudged for a person, or use bug, or expected with a cited reason.`,
+      );
+    }
     const steady = own.filter((id) => {
       const element = read.elements[id];
       return element !== undefined && FOLLOWED_KINDS.has(element.kind) && !varies(element);
@@ -148,6 +157,13 @@ function checkHistory(file: ReviewFile, group: ReviewGroup): void {
       'Use bug, or expected with a cited reason.',
     );
   }
+}
+
+// A change to what text says, as the AI summary names it; recoloured text keeps its words and is not one.
+function isTextContent(ai: NonNullable<ReviewGroup['ai']>): boolean {
+  const type = ai.changeType.toUpperCase();
+  if (type.startsWith('TEXT_')) return !/RECOLOU?RED$/.test(type);
+  return ai.category.toLowerCase() === 'content' && ai.elementType.toLowerCase() === 'text';
 }
 
 export function toFinding(input: FindingInput, now: Date): Finding {

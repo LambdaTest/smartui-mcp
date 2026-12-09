@@ -80,7 +80,7 @@ describe('planGroups', () => {
 
 function file(groups: ReviewGroup[], evidence: Record<string, string[]> = {}, history: ReviewFile['history'] = {}): ReviewFile {
   return {
-    version: 1, projectId: 'p', buildId: 'b', buildName: 'B', buildType: null, scope: { screenshotName: null, variant: null },
+    version: 1, projectId: 'p', buildId: 'b', buildName: 'B', buildType: null, projectCategory: null, scope: { screenshotName: null, variant: null },
     createdAt: '', updatedAt: '', evidence, history, planned: null, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0, groupedBy: 'page_changes' as const, aiSummary: null,
   };
 }
@@ -191,6 +191,22 @@ describe('checkFinding', () => {
         expect(() => checkFinding(history({ '/h1': followed(1, 3, { box: { x: -5, y: -6, width: 1216, height: 28 } }) }), g, dynamic)).toThrow(/differed in 1 of 3/);
         // An image in the rectangle that differs on every run does not count against it.
         expect(() => checkFinding(history({ '/img': followed(0, 3, { kind: 'state' }), '/clock': followed(3, 3) }), g, dynamic)).not.toThrow();
+      });
+
+      it('is refused when the AI says it is a text change and no changed text the history followed is inside it', () => {
+        const ai = (changeType: string, category: string, elementType: string) => ({ groupId: 'ai-1', category, changeType, elementType, likelyBug: false, bugSignals: [], action: '', actionId: '' });
+        const nothingInside = { 'assets-chrome': varies, 'notes-chrome': read({ '/elsewhere': followed(1, 3, { box: at(500, 500) }) }) };
+        const text = group({ ...g, ai: ai('TEXT_CHANGED', 'content', 'text') });
+        expect(() => checkFinding(file([text], both, nothingInside), text, dynamic)).toThrow(expect.objectContaining({ message: expect.stringContaining('describes this group as a change of text'), hint: expect.stringContaining('smartui_get_dom_changes with screenshot_id notes-chrome') }));
+        // A history read that found no changed text at all on the page is no better.
+        expect(() => checkFinding(file([text], both, { 'assets-chrome': varies, 'notes-chrome': read({}) }), text, dynamic)).toThrow(/change of text/);
+        // Not text, or text whose words stayed and only its colour changed: the history cannot follow it, and the reason stands.
+        for (const other of [ai('FILL_RECOLOURED', 'colour', 'button'), ai('TEXT_RECOLOURED', 'colour', 'text'), ai('IMAGE_CHANGED', 'content', 'image')]) {
+          const groupOf = group({ ...g, ai: other });
+          expect(() => checkFinding(file([groupOf], both, nothingInside), groupOf, dynamic), other.changeType).not.toThrow();
+        }
+        // Text the history did follow inside the rectangle is judged on what it shows, as before.
+        expect(() => checkFinding(file([text], both, { 'assets-chrome': varies, 'notes-chrome': read({ '/p': followed(3, 3) }) }), text, dynamic)).not.toThrow();
       });
     });
   });

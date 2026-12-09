@@ -325,6 +325,7 @@ export class ReviewService {
       buildId: scope.buildId,
       buildName: build.name,
       buildType: build.type ?? null,
+      projectCategory: build.category ?? null,
       scope: { screenshotName: scope.screenshotName ?? null, variant: scope.variant ?? null },
       createdAt: at,
       updatedAt: at,

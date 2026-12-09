@@ -263,7 +263,9 @@ function exampleUrl(context: ToolContext, file: ReviewFile, group: ReviewGroup):
   const member = group.members[0];
   // A page of a PDF is opened through its document, at an address this package does not know.
   if (!member || member.document) return null;
-  return context.links.screenshot({ projectId: file.projectId, buildId: file.buildId, buildType: file.buildType }, { id: member.screenshotId, name: member.screenshotName, document: null });
+  // An omni build is in an omni project, so a review planned before the category was recorded still gets its links.
+  const category = file.projectCategory ?? (file.buildType === 'omni' ? 'omni' : null);
+  return context.links.screenshot({ projectId: file.projectId, buildId: file.buildId, category }, { id: member.screenshotId, name: member.screenshotName, document: null });
 }
 
 function presentGroup(group: ReviewGroup, example: string | null) {

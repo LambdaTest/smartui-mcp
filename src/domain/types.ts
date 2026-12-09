@@ -111,8 +111,8 @@ export interface DocumentPage {
 }
 
 export interface BuildScreenshots {
-  // type is the kind of build (omni, pdf, ...), as the screenshot list reports it.
-  build: Pick<Build, 'id' | 'name'> & { type?: string | null };
+  // type is the kind of build (omni, pdf, smartui-cli, ...); category is the project's (web, app, omni, pdf), as the screenshot list reports them.
+  build: Pick<Build, 'id' | 'name'> & { type?: string | null; category?: string | null };
   screenshots: Screenshot[];
 }
 

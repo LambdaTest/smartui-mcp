@@ -72,8 +72,10 @@ export const reviewFileSchema = z.object({
   projectId: z.string(),
   buildId: z.string(),
   buildName: z.string(),
-  // The kind of build (omni, pdf, ...), which decides whether a screenshot has a dashboard address. Null when not recorded.
+  // The kind of build (omni, pdf, ...); a review planned before the project's category was recorded has only this.
   buildType: z.string().nullable().default(null),
+  // The project's category (web, app, omni, pdf), which decides the form of a screenshot's dashboard address.
+  projectCategory: z.string().nullable().default(null),
   scope: z.object({ screenshotName: z.string().nullable(), variant: z.string().nullable() }),
   createdAt: z.string(),
   updatedAt: z.string(),

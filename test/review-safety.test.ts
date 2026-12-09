@@ -21,7 +21,7 @@ const input = (id: string, name: string, changes: PlannedChange[], extra: Partia
 });
 const moved = (elementId: string, dx: number, dy: number, more: Partial<PlannedChange> = {}): PlannedChange => ({ kind: 'moved', elementId, dx, dy, label: Math.max(Math.abs(dx), Math.abs(dy)) > 3 ? 'bug_candidate' : 'minor_drift', ...more });
 const file = (groups: ReviewGroup[], more: Partial<ReviewFile> = {}): ReviewFile => ({
-  version: 1, projectId: 'p', buildId: 'b', buildName: 'B', buildType: null, scope: { screenshotName: null, variant: null }, createdAt: '', updatedAt: '',
+  version: 1, projectId: 'p', buildId: 'b', buildName: 'B', buildType: null, projectCategory: null, scope: { screenshotName: null, variant: null }, createdAt: '', updatedAt: '',
   evidence: Object.fromEntries(groups.flatMap((g) => g.members.map((m) => [m.screenshotId, m.areaIds]))), history: {}, planned: null, groups, truncatedGroups: 0, truncatedScreenshotIds: [], unplannedScreenshots: 0, groupedBy: 'page_changes' as const, aiSummary: null, ...more,
 });
 const finding = (verdict: 'bug' | 'expected' | 'dynamic') => ({ verdict, description: 'd', reason: 'because PR #12 says so', region: null, submittedAt: '' });
