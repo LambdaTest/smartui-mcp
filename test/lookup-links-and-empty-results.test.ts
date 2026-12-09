@@ -46,11 +46,11 @@ describe('the builds of a project', () => {
       expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: number })).build).toMatchObject({ build_id: `build-${number}`, build_number: number });
     }
     expect(ctx.api.buildSearches).toEqual([]);
-    // A number past the newest, and one that was deleted from the middle: SmartUI's search is asked before saying so.
+    // A number past the newest, and one that was deleted from the middle: the list is read through before saying so.
     for (const number of [4800, 411]) {
       expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: number })).error).toMatchObject({ code: 'not_found', message: expect.stringContaining(`no build number ${number}`) });
     }
-    expect(ctx.api.buildSearches).toEqual(['4800', '411']);
+    expect(ctx.api.buildSearches).toEqual([]);
   });
 
   it('are found by number when the numbers have gaps, or the list is not in number order', async () => {
@@ -63,11 +63,14 @@ describe('the builds of a project', () => {
       ctx.api.screenshotsByBuild.set(`build-${number}`, []);
       expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: number })).build?.build_number, `build ${number}`).toBe(number);
     }
-    // An older build listed first: the place of a number says nothing, and the search still finds it.
+    // An older build listed first: the place of a number says nothing, and the list is read through.
     ctx.api.buildList = [sparse.find((b) => b.number === 10)!, ...sparse.filter((b) => b.number !== 10)];
-    ctx.api.builds.set('build-600', sparse.find((b) => b.number === 600)!);
-    ctx.api.screenshotsByBuild.set('build-600', []);
-    expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: 600 })).build.build_id).toBe('build-600');
+    for (const number of [600, 6]) {
+      ctx.api.builds.set(`build-${number}`, sparse.find((b) => b.number === number)!);
+      ctx.api.screenshotsByBuild.set(`build-${number}`, []);
+      expect(data(await ctx.registry.call('smartui_get_build', { project_id: P, build_number: number })).build.build_id).toBe(`build-${number}`);
+    }
+    expect(ctx.api.buildSearches).toEqual([]);
   });
 
   it('report the same total on a page past the last one', async () => {
@@ -237,7 +240,7 @@ describe('a review in progress', () => {
     expect(text(started)).toContain('Review started for build b2-changes (screenshot "Account" only)');
     // Its group id names the page's review, so the verdict needs nothing else to find it.
     const pageGroup: string = data(started).next_group.group_id;
-    expect(pageGroup).toMatch(/^g1-[0-9a-f]{6}$/);
+    expect(pageGroup).toMatch(/^g1-[0-9a-f]{12}$/);
     const judged = await registry.call('smartui_submit_review_finding', judge(pageGroup));
     expect(data(judged)).toMatchObject({ progress: { total: 1, reviewed: 1 }, next_group: null });
     expect(data(await registry.call('smartui_finish_review', page))).toMatchObject({ outcome: 'pass', scope: { screenshot_name: 'Account' }, proposed_actions: { approve_screenshot_ids: ['ss-account'] } });
@@ -256,7 +259,7 @@ describe('a review in progress', () => {
     expect(data(await registry.call('smartui_get_review_next', at)).progress.reviewed).toBe(0);
     expect(data(await registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' })).progress.reviewed).toBe(1);
     // An id that belongs to no review of the build is refused, not guessed at.
-    expect(data(await registry.call('smartui_submit_review_finding', judge('g1-000000'))).error).toMatchObject({ code: 'not_found', message: expect.stringContaining('in no review of build') });
+    expect(data(await registry.call('smartui_submit_review_finding', judge('g1-000000000000'))).error).toMatchObject({ code: 'not_found', message: expect.stringContaining('in no review of build') });
   });
 
   it('keeps a verdict sent while an evidence read is being noted in the same page review', async () => {
@@ -309,9 +312,8 @@ describe('a review in progress', () => {
     expect(again).toEqual([]);
   });
 
-  it('does not overwrite a page review that an earlier release saved under the build\'s own file name', async () => {
-    const ctx = setup('confirm');
-    // The earlier release kept one review per build, so a review of "Account" sits where the whole-build review goes.
+  // An earlier release kept one review per build under the build's own file name, whatever its scope.
+  const legacyPageReview = async (ctx: ReturnType<typeof setup>) => {
     const page = await ctx.registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' });
     await ctx.registry.call('smartui_submit_review_finding', judge(data(page).next_group.group_id));
     const folder = path.join(ctx.reviewDir, P);
@@ -320,16 +322,41 @@ describe('a review in progress', () => {
     legacy.groups[0].id = 'g1';
     fs.writeFileSync(path.join(folder, `${BID}.json`), JSON.stringify(legacy));
     fs.rmSync(path.join(folder, scoped));
-    // A restart of the whole build has nothing of its own to discard, so it asks nothing, and the page review survives it.
-    const asked: string[] = [];
-    const restarted = await ctx.registry.call('smartui_get_review_next', { ...at, restart: true }, { confirm: async (action) => (asked.push(action), 'accepted') });
-    expect(asked).toEqual([]);
-    expect(data(restarted)).toMatchObject({ scope: { screenshot_name: null }, progress: { total: 2, reviewed: 0 } });
-    expect(data(restarted).discarded_findings).toBeUndefined();
-    const kept = await ctx.registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' });
-    expect(data(kept).progress).toMatchObject({ total: 1, reviewed: 1 });
-    // Its group has the id of a page review now, so it cannot be mistaken for g1 of the whole build.
-    expect(JSON.stringify(data(await ctx.registry.call('smartui_finish_review', { ...at, screenshot_name: 'Account' })).changes)).toMatch(/"group_id":"g1-[0-9a-f]{6}"/);
+    return folder;
+  };
+  // A new server process, as after an upgrade: what is kept in memory starts empty.
+  const restarted = (ctx: ReturnType<typeof setup>) => {
+    const fresh = testContext({ writes: 'confirm' });
+    fresh.api.screenshots = ctx.api.screenshots;
+    fs.rmSync(fresh.reviewDir, { recursive: true, force: true });
+    fs.cpSync(ctx.reviewDir, fresh.reviewDir, { recursive: true });
+    return fresh;
+  };
+
+  it('keeps a page review an earlier release saved under the build\'s own file name, whatever is asked first', async () => {
+    for (const first of ['restart', 'page', 'submit', 'finish'] as const) {
+      const old = setup('confirm');
+      await legacyPageReview(old);
+      const ctx = restarted(old);
+      const asked: string[] = [];
+      const confirm = { confirm: async (action: string) => (asked.push(action), 'accepted' as const) };
+      if (first === 'restart') {
+        // A restart of the whole build has nothing of its own to discard, so it asks nothing.
+        const whole = await ctx.registry.call('smartui_get_review_next', { ...at, restart: true }, confirm);
+        expect(data(whole), first).toMatchObject({ scope: { screenshot_name: null }, progress: { total: 2, reviewed: 0 } });
+        expect(data(whole).discarded_findings, first).toBeUndefined();
+      }
+      if (first === 'submit') {
+        // The id it had before the upgrade names no review now, and the answer says where to find the right one.
+        expect(data(await ctx.registry.call('smartui_submit_review_finding', judge('g1'))).error, first).toMatchObject({ code: 'not_found' });
+      }
+      if (first === 'finish') expect(data(await ctx.registry.call('smartui_finish_review', { ...at, screenshot_name: 'Account' })).outcome, first).toBe('pass');
+      expect(asked, first).toEqual([]);
+      const kept = await ctx.registry.call('smartui_get_review_next', { ...at, screenshot_name: 'Account' });
+      expect(data(kept).progress, first).toMatchObject({ total: 1, reviewed: 1 });
+      expect(fs.existsSync(path.join(ctx.reviewDir, P, `${BID}.json`)) ? JSON.parse(fs.readFileSync(path.join(ctx.reviewDir, P, `${BID}.json`), 'utf8')).scope.screenshotName : null, first).toBeNull();
+      expect(JSON.stringify(data(await ctx.registry.call('smartui_finish_review', { ...at, screenshot_name: 'Account' })).changes), first).toMatch(/"group_id":"g1-[0-9a-f]{12}"/);
+    }
   });
 
   it('is deleted with the reviews of its pages when the build is cleaned up, and the question counts them all', async () => {

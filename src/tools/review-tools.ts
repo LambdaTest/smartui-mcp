@@ -11,7 +11,7 @@ import { buildId, projectId } from './inputs.js';
 // Starting a review writes a local review file, so these tools are not read-only; nothing in SmartUI changes.
 const WRITES_LOCAL_FILE = { readOnly: false, destructive: false, idempotent: true, openWorld: false };
 
-const groupId = z.string().regex(/^g\d{1,4}(-[0-9a-f]{6})?$/).describe('Group id such as g2 or g2-5f3a1c, exactly as smartui_get_review_next returned it; it also says which review of the build the group is in');
+const groupId = z.string().regex(/^g\d{1,4}(-[0-9a-f]{12})?$/).describe('Group id such as g2 or g2-5f3a1c9b2e7d, exactly as smartui_get_review_next returned it; it also says which review of the build the group is in');
 
 // Which review of the build a call is about: the one of the whole build when both are left out.
 const reviewScope = {

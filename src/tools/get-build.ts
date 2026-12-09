@@ -141,6 +141,7 @@ function affectedScreenshots(issue: BuildIssue, inBuild: readonly Screenshot[]) 
 
 const SEARCH_PAGE = 100;
 const SEARCH_PAGES = 5;
+const SCAN_PAGES = 50;
 const MAX_SUGGESTED = 5;
 const NUMBER_WINDOW = 50;
 const NUMBER_STEPS = 12;
@@ -152,8 +153,8 @@ async function findBuild(api: SmartUIApi, projectId: string, wanted: { number?: 
 // Builds are listed newest first and numbered in the order they were made, so a number is found by its place in the
 // list: the first window says about how far down to look, and each window after that halves what is left, which
 // also copes with numbers that have gaps. Should the list not be in number order after all, the place means
-// nothing, so a miss is confirmed by SmartUI's own search before it is reported. The search alone would not do: it
-// also matches the digits inside names, branches and commit ids, and returns the newest of those first.
+// nothing, so a miss is confirmed by reading the list through. SmartUI's search would not do: it also matches the
+// digits inside names, branches and commit ids, and returns the newest of those first.
 async function findBuildByNumber(api: SmartUIApi, projectId: string, number: number): Promise<Build> {
   const tried = new Set<number>();
   let offset = 0;
@@ -177,13 +178,16 @@ async function findBuildByNumber(api: SmartUIApi, projectId: string, number: num
     const byDistance = offset + (newest - number) - Math.floor(NUMBER_WINDOW / 2);
     offset = step === 0 ? Math.min(Math.max(byDistance, low), high - 1) : Math.floor((low + high) / 2);
   }
-  for (let page = 0; page < SEARCH_PAGES; page++) {
-    const { builds, total } = await api.findBuilds(projectId, { limit: SEARCH_PAGE, offset: page * SEARCH_PAGE, search: String(number) });
+  // The place of the number said nothing, so the list is read through, up to a limit.
+  for (let page = 0; page < SCAN_PAGES; page++) {
+    const { builds, total } = await api.findBuilds(projectId, { limit: SEARCH_PAGE, offset: page * SEARCH_PAGE });
     const match = builds.find((build) => build.number === number);
     if (match) return match;
-    if (builds.length < SEARCH_PAGE || (page + 1) * SEARCH_PAGE >= total) break;
+    if (builds.length < SEARCH_PAGE || (page + 1) * SEARCH_PAGE >= total) {
+      throw new NotFoundError(`Project ${projectId} has no build number ${number}.`, 'List its builds with last and page to see the numbers there are.');
+    }
   }
-  throw new NotFoundError(`Project ${projectId} has no build number ${number} that could be found.`, 'List its builds with last and page to see the numbers there are.');
+  throw new NotFoundError(`Build number ${number} is not among the newest ${SCAN_PAGES * SEARCH_PAGE} builds of project ${projectId}.`, 'List its builds with last and page, or look it up by build_name.');
 }
 
 // SmartUI searches builds by a word their name, number, branch or commit contains, so the builds it returns are

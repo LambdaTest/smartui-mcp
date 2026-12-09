@@ -1,7 +1,7 @@
 import { REVIEW } from '../constants/index.js';
 import type { Area, Screenshot } from '../domain/types.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
-import { InvalidInputError, NotFoundError } from '../errors.js';
+import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { planAIGroups, type AIPlanShot } from '../review/ai-planning.js';
 import type { HistoryRead, ReviewFile, ReviewGroup } from '../review/model.js';
 import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
@@ -58,6 +58,7 @@ export class ReviewService {
   }
 
   async next(scope: ReviewScope, restart = false): Promise<ReviewProgress> {
+    await this.migrate(scope.projectId, scope.buildId);
     const progress = await this.nextLocked(scope, restart);
     // Asked outside the lock: it is a request to SmartUI, and other calls on this review must not wait for it.
     return progress.created ? progress : { ...progress, changed: await this.changedSince(progress.file) };
@@ -71,14 +72,8 @@ export class ReviewService {
       async () => {
         // A restart replaces the file whatever state it is in; otherwise one that cannot be read is reported.
         let found = await (restart ? this.deps.store.load(scope.projectId, scope.buildId, key).catch(() => null) : this.deps.store.load(scope.projectId, scope.buildId, key));
-        // An earlier release kept one review per build, whatever its scope. One found under another scope's name is
-        // put where it belongs first, so asking for the whole build neither resumes nor overwrites a review of one page.
-        if (found && !sameScope(found.scope, key)) {
-          // Its groups get the ids of a page review, so they cannot be taken for the whole-build review's.
-          const tag = groupTag(found.scope);
-          await this.deps.store.save({ ...found, groups: found.groups.map((group) => (group.id.includes('-') ? group : { ...group, id: `${group.id}-${tag}` })) });
-          found = null;
-        }
+        // Only a client of the earlier release, writing at this moment, could put a review of one page here.
+        if (found && !sameScope(found.scope, key)) throw new AppError(ErrorCode.Upstream, 'Another client is updating the reviews of this build.', { retryable: true });
         if (found && !restart) return { file: found, next: found.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null, discardedFindings: 0 };
         const replaced = found;
         const { file, ai } = await this.plan(scope);
@@ -92,6 +87,7 @@ export class ReviewService {
 
   async recordEvidence(projectId: string, buildId: string, screenshotId: string, areaIds: readonly string[]): Promise<void> {
     if (areaIds.length === 0) return;
+    await this.migrate(projectId, buildId);
     await this.inEveryReview(projectId, buildId, (file) => {
       const seen = new Set([...(file.evidence[screenshotId] ?? []), ...areaIds]);
       file.evidence[screenshotId] = [...seen];
@@ -102,6 +98,7 @@ export class ReviewService {
   // is checked against. Of two reads of one element the one over more builds is kept: a later read over fewer
   // builds must not undo what a longer one showed.
   async recordHistory(projectId: string, buildId: string, screenshotId: string, read: HistoryRead): Promise<void> {
+    await this.migrate(projectId, buildId);
     await this.inEveryReview(projectId, buildId, (file) => {
       const elements = { ...file.history[screenshotId]?.elements };
       for (const [id, element] of Object.entries(read.elements)) {
@@ -115,7 +112,7 @@ export class ReviewService {
   // verdicts against what was read. A review file that cannot be read is the review tools' to report; reading
   // evidence or history must not fail over it.
   private async inEveryReview(projectId: string, buildId: string, note: (file: ReviewFile) => void): Promise<void> {
-    const reviews = await this.deps.store.all(projectId, buildId).catch(() => [] as ReviewFile[]);
+    const reviews = await this.listed(projectId, buildId);
     for (const { scope } of reviews) {
       await this.deps.store.withLock(
         projectId,
@@ -135,6 +132,7 @@ export class ReviewService {
   // A group id names its review as well as its group, so a verdict cannot land on a group of another review of the
   // same build that happens to have the same number.
   async submit(projectId: string, buildId: string, groupId: string, input: FindingInput): Promise<ReviewProgress> {
+    await this.migrate(projectId, buildId);
     const key = await this.reviewOf(projectId, buildId, groupId);
     return this.deps.store.withLock(
       projectId,
@@ -153,18 +151,23 @@ export class ReviewService {
     );
   }
 
-  // Which review of the build a group id belongs to. It is resolved before the lock is taken, so the lock is that
-  // review's own. A review of one page planned by an earlier release has plain ids; it is found by holding the group.
+  // Which review of the build a group id belongs to: a plain id is the whole build's, a suffixed one names a review of
+  // one page. It is resolved before the lock is taken, so the lock is that review's own.
   private async reviewOf(projectId: string, buildId: string, groupId: string): Promise<ReviewScopeKey> {
-    const reviews = await this.savedAll(projectId, buildId);
+    const reviews = await this.listed(projectId, buildId);
     const tag = groupId.split('-')[1] ?? '';
-    const owner = reviews.find((file) => groupTag(file.scope) === tag) ?? (tag === '' && reviews.length === 1 ? reviews[0] : undefined);
+    const owner = reviews.find((file) => groupTag(file.scope) === tag);
     if (owner) return owner.scope;
     if (reviews.length === 0) throw new NotFoundError(`No review has been started for build ${buildId}.`, 'Start one with smartui_get_review_next.');
-    throw new NotFoundError(`Group ${groupId} is in no review of build ${buildId}.`, 'Use a group_id that smartui_get_review_next returned for this build.');
+    const pages = reviews.filter((file) => !sameScope(file.scope, WHOLE_BUILD)).map((file) => describeScope(file.scope));
+    throw new NotFoundError(
+      `Group ${groupId} is in no review of build ${buildId}.`,
+      `A group of a review of one page has an id that ends in -<12 characters>, and a group of the whole-build review has none. Call smartui_get_review_next${pages.length > 0 ? ` with the screenshot_name and variant of the review (this build has a review of ${pages.join(', and one of ')})` : ''} to get the group ids as they are now.`,
+    );
   }
 
   async finish(projectId: string, buildId: string, scope: ScopeLike = {}): Promise<{ file: ReviewFile; summary: ReviewSummary; changed: BuildChange | null }> {
+    await this.migrate(projectId, buildId);
     const file = await this.requireFile(projectId, buildId, keyOf(scope));
     const changed = await this.changedSince(file);
     return { file, summary: summarize(file, changed), changed };
@@ -191,6 +194,7 @@ export class ReviewService {
 
   // The saved review of a build or of one part of it, if there is one; nothing is changed.
   async saved(projectId: string, buildId: string, scope: ScopeLike = {}): Promise<ReviewFile | null> {
+    await this.migrate(projectId, buildId);
     const key = keyOf(scope);
     const file = await this.deps.store.load(projectId, buildId, key).catch(() => null);
     return file && sameScope(file.scope, key) ? file : null;
@@ -198,12 +202,48 @@ export class ReviewService {
 
   // Every saved review of a build: the one of the whole build and those of single pages.
   async savedAll(projectId: string, buildId: string): Promise<ReviewFile[]> {
-    return this.deps.store.all(projectId, buildId).catch(() => []);
+    await this.migrate(projectId, buildId);
+    return this.listed(projectId, buildId);
+  }
+
+  private listed(projectId: string, buildId: string): Promise<ReviewFile[]> {
+    return this.deps.store.all(projectId, buildId).catch(() => [] as ReviewFile[]);
+  }
+
+  // An earlier release kept one review per build under the build's own file name, whatever its scope. A review of one
+  // page found there is moved to its own file, with group ids that name it, before anything else reads or writes the
+  // reviews of the build: otherwise a request for the whole build would resume or overwrite it, and its plain ids
+  // would be taken for the whole-build review's. It is checked on every call, at the cost of one file read, since a
+  // client of the earlier release can still be writing. Done under both locks, the build's first, as every other path
+  // takes one lock at a time. Should a review of the same page already exist, the one with more findings is kept.
+  private async migrate(projectId: string, buildId: string): Promise<void> {
+    const plain = await this.deps.store.load(projectId, buildId, WHOLE_BUILD).catch(() => null);
+    if (plain && !sameScope(plain.scope, WHOLE_BUILD)) {
+      await this.deps.store.withLock(projectId, buildId, async () => {
+        const legacy = await this.deps.store.load(projectId, buildId, WHOLE_BUILD).catch(() => null);
+        if (!legacy || sameScope(legacy.scope, WHOLE_BUILD)) return;
+        await this.deps.store.withLock(
+          projectId,
+          buildId,
+          async () => {
+            const current = await this.deps.store.load(projectId, buildId, legacy.scope).catch(() => null);
+            const findings = (file: ReviewFile | null) => file?.groups.filter((g) => g.finding).length ?? 0;
+            if (!current || findings(legacy) > findings(current)) {
+              const tag = groupTag(legacy.scope);
+              await this.deps.store.save({ ...legacy, groups: legacy.groups.map((group) => ({ ...group, id: `${group.id.split('-')[0]}-${tag}` })) });
+            }
+            await this.deps.store.remove(projectId, buildId, WHOLE_BUILD);
+          },
+          legacy.scope,
+        );
+      });
+    }
   }
 
   // Removes every review of the build, readable or not.
   async reset(projectId: string, buildId: string): Promise<boolean> {
-    const reviews = await this.savedAll(projectId, buildId);
+    await this.migrate(projectId, buildId);
+    const reviews = await this.listed(projectId, buildId);
     let removed = false;
     for (const scope of [WHOLE_BUILD, ...reviews.map((file) => file.scope)]) {
       removed = (await this.deps.store.withLock(projectId, buildId, () => this.deps.store.remove(projectId, buildId, scope), scope)) || removed;
@@ -215,7 +255,7 @@ export class ReviewService {
   private async requireFile(projectId: string, buildId: string, key: ReviewScopeKey): Promise<ReviewFile> {
     const file = await this.deps.store.load(projectId, buildId, key);
     if (file && sameScope(file.scope, key)) return file;
-    const all = await this.savedAll(projectId, buildId);
+    const all = await this.listed(projectId, buildId);
     // With no scope given and one review of the build, that review is the one meant.
     if (sameScope(key, WHOLE_BUILD) && all.length === 1) return all[0]!;
     const others = all.map((other) => describeScope(other.scope)).sort();
@@ -339,11 +379,9 @@ interface ScopeLike {
   variant?: string | null | undefined;
 }
 
-const GROUP_TAG_CHARS = 6;
-
 // The part of a group id that names its review; empty for the review of the whole build.
 function groupTag(scope: ReviewScopeKey): string {
-  return scopeTag(scope).slice(0, GROUP_TAG_CHARS);
+  return scopeTag(scope);
 }
 
 function keyOf(scope: ScopeLike): ReviewScopeKey {
