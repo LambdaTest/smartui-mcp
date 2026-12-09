@@ -170,7 +170,7 @@ describe('links to the dashboard', () => {
     expect(links.build({ projectId: P, gdpr: false }, 'b3 same as b2')).toBe(`https://smartui.example.com/builds/${P}?searchBuild=b3%20same%20as%20b2`);
     const shot = { id: 'e08ed9fd-7e04-431b-bfba-09c8f9bcb6c8', name: 'Pricing', document: null };
     expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: false }, shot)).toBe(
-      `https://smartui.example.com/test/omni/${P}/${BID}/Pricing?pageNo=1&index=0&baseline=false&ssId=e08ed9fd-7e04-431b-bfba-09c8f9bcb6c8&status=null&testStatus=All`,
+      `https://smartui.example.com/test/omni/${P}/${BID}/Pricing?pageNo=1&index=0&baseline=false&ssId=e08ed9fd-7e04-431b-bfba-09c8f9bcb6c8&status=null&testStatus=All&search=Pricing`,
     );
     // Encoded once, as the dashboard's own links are (TE-39672 QA): "Broken%2520assets" opened another screenshot.
     const at = { projectId: P, buildId: BID, category: 'omni', gdpr: false };
@@ -178,21 +178,45 @@ describe('links to the dashboard', () => {
     expect(links.screenshot(at, { ...shot, name: 'Broken assets/a' })).toContain(`/${BID}/Broken%20assets%2Fa?`);
     expect(links.screenshot(at, { ...shot, name: 'Plan #2 (50%)' })).toContain(`/${BID}/Plan%20%232%20(50%25)?`);
     expect(links.screenshot(at, { ...shot, name: 'Broken assets' })).not.toContain('%25');
+    // Without a search the viewer reloads its list once the feature flags arrive and falls back to the first screenshot
+    // when the name is past the first 12 (QA: Forms/Switch: Default in a 154-name build); with one it loads once.
+    const search = (name: string) => new URL(links.screenshot(at, { ...shot, name })!).searchParams.get('search');
+    expect(search('Forms/Switch: Default')).toBe('Forms/Switch: Default');
+    expect(links.screenshot(at, { ...shot, name: 'Forms/Switch: Default' })).toContain('&search=Forms%2FSwitch%3A%20Default');
+    expect(search('Plan #2 (50%)')).toBe('Plan #2 (50%)');
+    expect(search('UI')).toBe('UI');
+    // Spaces and % at either end are trimmed by the viewer or SmartUI, so the search leaves them out.
+    expect(search('  50% off %')).toBe('50% off');
+    // Only printable ASCII matches: the longest ASCII part, however short.
+    expect(search('Página de inicio')).toBe('gina de inicio');
+    expect(search('ログイン Login page')).toBe('Login page');
+    expect(search('ab ログイン')).toBe('ab');
+    // A search whose base64 holds a + is read by SmartUI as a space and fails: a part of the name without one is used.
+    const b64 = (text: string) => Buffer.from(text, 'latin1').toString('base64');
+    expect(b64('Tabs > Active')).toContain('+');
+    for (const name of ['Tabs > Active', 'Home > Nav', 'Breadcrumb > Item', 'a > b', 'ab~']) {
+      const key = search(name)!;
+      expect(name).toContain(key);
+      expect(b64(key)).not.toContain('+');
+    }
+    expect(search('Nav > Home')).toBe('Nav > Home');
+    // No printable ASCII at all: no link, rather than one to another screenshot.
+    expect(links.screenshot(at, { ...shot, name: 'ログイン' })).toBeNull();
   });
 
   it('open a project with GDPR compliance on in the EU dashboard', () => {
     const shot = { id: 's', name: 'Account', document: null };
     expect(links.build({ projectId: P, gdpr: true }, 'b1')).toBe(`https://eu-smartui.example.com/builds/${P}?searchBuild=b1`);
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web', gdpr: true }, shot)).toBe(`https://eu-smartui.example.com/test/web/${P}/${BID}/Account?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All`);
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web', gdpr: true }, shot)).toBe(`https://eu-smartui.example.com/test/web/${P}/${BID}/Account?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All&search=Account`);
     expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni', gdpr: true }, { ...shot, name: 'a.pdf#2', document: { name: 'a.pdf', page: 2 } })).toBe(
-      `https://eu-smartui.example.com/test/omni/${P}/${BID}/a.pdf?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All`,
+      `https://eu-smartui.example.com/test/omni/${P}/${BID}/a.pdf?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All&search=a.pdf`,
     );
   });
 
   it('name the project category in the address of a web or app screenshot', () => {
     const shot = { id: 's', name: 'Account', document: null };
     // As the stage dashboard opens a web project's screenshot: /test/web/<project>/<build>/<name>.
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web', gdpr: false }, shot)).toBe(`https://smartui.example.com/test/web/${P}/${BID}/Account?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All`);
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web', gdpr: false }, shot)).toBe(`https://smartui.example.com/test/web/${P}/${BID}/Account?pageNo=1&index=0&baseline=false&ssId=s&status=null&testStatus=All&search=Account`);
     expect(links.screenshot({ projectId: P, buildId: BID, category: 'app', gdpr: false }, shot)).toContain('/test/app/');
   });
 
@@ -222,7 +246,7 @@ describe('links to the dashboard', () => {
     const page = screenshot({ id: 'page-2', name: 'statement.pdf#2', browser: 'statement.pdf', status: 'new', document: { name: 'statement.pdf', page: 2 } });
     ctx.api.screenshots = { build: { id: BID, name: 'statements', type: 'omni', category: 'omni' }, screenshots: [page] };
     // As the stage dashboard opens page 2 of an omni PDF: the document's name in the path, the page's id as ssId.
-    const pageUrl = `https://smartui.example.com/test/omni/${P}/${BID}/statement.pdf?pageNo=1&index=0&baseline=false&ssId=page-2&status=null&testStatus=All`;
+    const pageUrl = `https://smartui.example.com/test/omni/${P}/${BID}/statement.pdf?pageNo=1&index=0&baseline=false&ssId=page-2&status=null&testStatus=All&search=statement.pdf`;
     expect(data(await ctx.registry.call('smartui_list_screenshots', at)).screenshots[0].dashboard_url).toBe(pageUrl);
     await ctx.registry.call('smartui_get_review_next', at);
     const finished = data(await ctx.registry.call('smartui_finish_review', at));
@@ -249,7 +273,7 @@ describe('links to the dashboard', () => {
     ctx.api.screenshots = { build: { id: BID, name: 'release-42', type: 'smartui-cli', category: 'web' }, screenshots: [shot] };
     const buildUrl = `https://smartui.example.com/builds/${P}?searchBuild=release-42`;
     // A web project's build: the address names the project's category, not the build's type.
-    const shotUrl = `https://smartui.example.com/test/web/${P}/${BID}/Pricing?pageNo=1&index=0&baseline=false&ssId=ss-new&status=null&testStatus=All`;
+    const shotUrl = `https://smartui.example.com/test/web/${P}/${BID}/Pricing?pageNo=1&index=0&baseline=false&ssId=ss-new&status=null&testStatus=All&search=Pricing`;
     expect(data(await ctx.registry.call('smartui_get_build', at)).build.dashboard_url).toBe(buildUrl);
     const listed = data(await ctx.registry.call('smartui_list_screenshots', at));
     expect(listed).toMatchObject({ build_dashboard_url: buildUrl, screenshots: [{ screenshot_id: 'ss-new', dashboard_url: shotUrl }] });
