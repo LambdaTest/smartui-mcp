@@ -170,6 +170,39 @@ describe('smartui_ai_summary_action', () => {
     expect(data(again).overturned).toBeUndefined();
   });
 
+  it('counts moved as approved and an unknown status as no decision, and names an agreeing approval on undo (TE-39748 review)', async () => {
+    const ctx = withSummary('auto');
+    ctx.api.screenshots = {
+      build: { id: BUILD_ID, name: 'release-42' },
+      screenshots: [screenshot({ id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', status: 'moved' }), screenshot({ id: 'ss-2', name: 'Account', browser: 'firefox', viewport: '1280', status: 'other' })],
+    };
+    const approved = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'approve_group', group_id: 'g1' });
+    expect(data(approved).error).toBeUndefined();
+    expect(data(approved).overturned).toBeUndefined();
+    // ss-1 was approved (and moved) before; SmartUI's undo puts it back to changes found, so it is named.
+    const undone = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'undo', action_id: 'act-1' });
+    expect(data(undone).decided_before_action).toEqual([{ screenshot_id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', status_before: 'moved' }]);
+  });
+
+  it('refuses when a screenshot of the group was decided while the user was being asked (TE-39748 review)', async () => {
+    const ctx = withSummary();
+    const open = (id: string, browser: string) => screenshot({ id, name: 'Account', browser, viewport: '1280', status: 'changes_found' });
+    ctx.api.screenshots = { build: { id: BUILD_ID, name: 'release-42' }, screenshots: [open('ss-1', 'chrome'), open('ss-2', 'firefox')] };
+    const result = await ctx.registry.call(
+      'smartui_ai_summary_action',
+      { ...at, action: 'reject_group', group_id: 'g1', include_decided: true },
+      {
+        confirm: async () => {
+          // Someone approves ss-2 in the dashboard before the user answers.
+          ctx.api.screenshots.screenshots[1] = screenshot({ id: 'ss-2', name: 'Account', browser: 'firefox', viewport: '1280', status: 'approved' });
+          return 'accepted';
+        },
+      },
+    );
+    expect(data(result).error).toMatchObject({ code: 'invalid_input', message: expect.stringContaining('Since the question was asked, 1 more screenshot(s)') });
+    expect(ctx.api.aiActions).toEqual([]);
+  });
+
   it('says in the question that an ignore rule is not an ignore region', async () => {
     const ctx = withSummary();
     const asked: string[] = [];

@@ -89,6 +89,9 @@ export interface ActionsServiceDeps {
 export type Decision = 'approve' | 'reject' | 'approve-move';
 
 const OPEN_STATUSES = new Set<ScreenshotStatus>(['changes_found', 'under_review', 'new']);
+const APPROVED_STATUSES = new Set<ScreenshotStatus>(['approved', 'moved']);
+const REJECTED_STATUSES = new Set<ScreenshotStatus>(['rejected']);
+const DECIDED_STATUSES = new Set<ScreenshotStatus>([...APPROVED_STATUSES, ...REJECTED_STATUSES]);
 // The status that means the decision is fully applied (polled for, counted as changed); for approve-move that is moved alone, so approved-not-moved reads as not done.
 const DONE_STATUS: Record<Decision, ScreenshotStatus> = {
   approve: 'approved',
@@ -478,24 +481,31 @@ export class ActionsService {
 
   // Before an AI group approve or reject: the group's screenshots that already have another decision. SmartUI's group
   // action changes every screenshot of the group, so these would be overturned; the caller says so or refuses.
-  async aiGroupDecision(projectId: string, buildId: string, groupId: string, decision: 'approve' | 'reject'): Promise<{ build: Build; group: AISummaryChange; overturned: Screenshot[] }> {
+  // decided is every member with a decision of its own (approved, moved, rejected): SmartUI's undo of the group action
+  // returns all of them to changes found, even those whose decision the action agreed with. An unknown status is no decision.
+  async aiGroupDecision(
+    projectId: string,
+    buildId: string,
+    groupId: string,
+    decision: 'approve' | 'reject',
+  ): Promise<{ build: Build; group: AISummaryChange; overturned: Screenshot[]; decided: Screenshot[] }> {
     const { build, group } = await this.aiGroup(projectId, buildId, groupId);
     const members = new Set(group.screenshots.map((s) => s.id));
     const { screenshots } = await this.deps.api.getBuildScreenshots(projectId, buildId, undefined, { fresh: true });
-    const done = DONE_STATUS[decision];
-    const overturned = screenshots.filter((s) => members.has(s.id) && !OPEN_STATUSES.has(s.status) && s.status !== done);
-    return { build, group, overturned };
+    const decided = screenshots.filter((s) => members.has(s.id) && DECIDED_STATUSES.has(s.status));
+    const agrees = decision === 'approve' ? APPROVED_STATUSES : REJECTED_STATUSES;
+    return { build, group, overturned: decided.filter((s) => !agrees.has(s.status)), decided };
   }
 
-  // Screenshots an AI group action of this process overturned, by action id, so an undo can say what they were before:
-  // SmartUI's undo returns every screenshot of the action to changes found, whatever it was before.
+  // Screenshots of an AI group action of this process that had a decision before it, by action id, so an undo can say
+  // what they were: SmartUI's undo returns every screenshot of the action to changes found, whatever it was before.
   private readonly overturnedBy = new Map<string, Screenshot[]>();
 
-  rememberOverturned(actionId: string, overturned: Screenshot[]): void {
-    if (actionId && overturned.length > 0) this.overturnedBy.set(actionId, overturned);
+  rememberDecidedBefore(actionId: string, decided: Screenshot[]): void {
+    if (actionId && decided.length > 0) this.overturnedBy.set(actionId, decided);
   }
 
-  overturnedByAction(actionId: string): Screenshot[] {
+  decidedBeforeAction(actionId: string): Screenshot[] {
     return this.overturnedBy.get(actionId) ?? [];
   }
 
