@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { KEPT_SUFFIX } from '../artefacts/artefact-store.js';
 import { safeSegment } from '../artefacts/file-names.js';
 import { LOCAL_FILES } from '../constants/index.js';
 import { reviewFileSchema, type ReviewFile } from '../review/model.js';
@@ -117,7 +118,8 @@ export class LocalFilesService {
         const file = path.join(this.deps.cacheDir, name);
         report.bytesFreed += await sizeOf(file);
         await fs.rm(file, { recursive: true, force: true });
-        report.cacheFiles += 1;
+        // The record kept beside a cached file goes with it and is not a file of its own to the user.
+        if (!name.endsWith(KEPT_SUFFIX)) report.cacheFiles += 1;
       }
     }
     return report;

@@ -33,6 +33,7 @@ export function planAIGroups(summary: AISummary, shots: ReadonlyMap<string, AIPl
           variant: shot.variant,
           areaIds: areas.map((area) => area.id),
           rects: on.boxes.length > 0 ? on.boxes.map(plain) : areas.map((area) => area.rect),
+          document: shot.screenshot.document !== null,
         });
       }
       if (members.length === 0) continue;

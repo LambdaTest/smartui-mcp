@@ -8,6 +8,12 @@ export const API_BASE_URL: Record<Environment, string> = {
   stage: 'https://stage-api.lambdatestinternal.com',
 };
 
+// Where a person opens the same account in a browser.
+export const DASHBOARD_BASE_URL: Record<Environment, string> = {
+  prod: 'https://smartui.lambdatest.com',
+  stage: 'https://stage-smartui.lambdatestinternal.com',
+};
+
 export const API_PATH = {
   PROJECTS: '/des-smartui/3.0/project',
   BUILDS: '/des-smartui/3.0/build',
@@ -52,6 +58,11 @@ export const CACHE = {
   MAX_AGE_MS: 7 * 24 * 60 * 60 * 1000,
   // The size limit is applied again each time this much has been written.
   PRUNE_EVERY_BYTES: 64 * 1024 * 1024,
+  // A kept file is checked against SmartUI once it has gone this long unconfirmed, whatever its screenshot's row says.
+  RECHECK_MS: 24 * 60 * 60 * 1000,
+  // How many screenshot revisions a kept file remembers being confirmed under; one file serves several rows (a
+  // PDF, every page of it).
+  MAX_REVISIONS: 1024,
 } as const;
 
 // How long an answer from SmartUI is reused instead of asked for again.

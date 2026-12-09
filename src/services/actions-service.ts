@@ -24,6 +24,8 @@ export interface StatusPlan {
   alreadyDone: Screenshot[];
   decidedOtherwise: Screenshot[];
   notFound: string[];
+  // For a whole build or a whole document: every screenshot the request covered, waiting for a decision or not.
+  inScope: Screenshot[] | null;
 }
 
 export interface StatusChangeResult {
@@ -34,6 +36,8 @@ export interface StatusChangeResult {
   decidedOtherwise: Screenshot[];
   // Set when the change was sent but could not be completed or confirmed; says what is known.
   incomplete: string | null;
+  // For a whole build or a whole document: every screenshot the request covered, so an empty result can say why it is empty.
+  inScope: Screenshot[] | null;
 }
 
 // Many MCP clients give up on a call after 60 seconds, and a call that is given up on is lost even if it finishes.
@@ -137,17 +141,18 @@ export class ActionsService {
     if (screenshots.length > MAX_STATUS_CHANGE) {
       throw new InvalidInputError(`This would change ${screenshots.length} screenshots; one call changes at most ${MAX_STATUS_CHANGE}.`, 'Narrow it with document or screenshot_ids and repeat.');
     }
-    return { build, screenshots, alreadyDone, decidedOtherwise: targets.includeDecided ? [] : decided, notFound };
+    const inScope = named ? null : before.filter((s) => !targets.document || s.document?.name === targets.document);
+    return { build, screenshots, alreadyDone, decidedOtherwise: targets.includeDecided ? [] : decided, notFound, inScope };
   }
 
   // With confirmedIds, the change is made to exactly the screenshots the user was shown, minus any that have been
   // decided since; nothing that appeared in the build after the question is swept in.
   async changeStatus(projectId: string, buildId: string, decision: Decision, targets: StatusTargets, confirmedIds?: readonly string[]): Promise<StatusChangeResult> {
     const plan = await this.statusTargets(projectId, buildId, decision, targets);
-    const { build, notFound, alreadyDone, decidedOtherwise } = plan;
+    const { build, notFound, alreadyDone, decidedOtherwise, inScope } = plan;
     const screenshots = confirmedIds ? plan.screenshots.filter((s) => confirmedIds.includes(s.id)) : plan.screenshots;
     const known = screenshots.map((s) => s.id);
-    const nothing = { changed: [], unchanged: [], notFound, alreadyDone, decidedOtherwise, incomplete: null };
+    const nothing = { changed: [], unchanged: [], notFound, alreadyDone, decidedOtherwise, incomplete: null, inScope };
     if (known.length === 0) return nothing;
     if (decision === 'approve-move' && !build.baselineBuildId) {
       throw new AppError(ErrorCode.InvalidInput, `Build ${buildId} has no baseline build to move screenshots into.`);
@@ -193,6 +198,7 @@ export class ActionsService {
       alreadyDone,
       decidedOtherwise,
       incomplete,
+      inScope,
     };
   }
 
@@ -205,6 +211,7 @@ export class ActionsService {
     ref: ScreenshotRef,
     type: RegionType,
     areaIds?: readonly string[],
+    elementIds?: readonly string[],
   ): Promise<{ screenshot: Screenshot; canAnchor: boolean; proposals: RegionProposal[]; skipped: SkippedProposal[] }> {
     const screenshot = await this.deps.evidence.findScreenshot(ref);
     const { areas } = await this.deps.evidence.areas(screenshot);
@@ -218,7 +225,9 @@ export class ActionsService {
     const canAnchor = canAnchorProject && elements !== null;
     const perArea = selected.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null }));
     const result = proposeRegions(perArea, elements, { screenshotName: screenshot.name, regionType: type, canAnchor, image, isDocument: screenshot.document !== null });
-    return { screenshot, canAnchor, ...result };
+    // An area can hold several changes; a caller that names elements wants a region for those and no others.
+    const wanted = (elementId: string | null | undefined) => !elementIds || (elementId != null && elementIds.includes(elementId));
+    return { screenshot, canAnchor, proposals: result.proposals.filter((p) => wanted(p.element?.elementId)), skipped: result.skipped.filter((s) => wanted(s.elementId)) };
   }
 
   async addRegion(

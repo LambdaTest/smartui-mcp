@@ -1,16 +1,26 @@
 import fs from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { safeSegment } from '../artefacts/file-names.js';
 import { AppError, ErrorCode } from '../errors.js';
 import { reviewFileSchema, type ReviewFile } from './model.js';
 
+// What a review covers: the whole build (both null), one screenshot name, or some of its variants.
+export type ReviewScopeKey = ReviewFile['scope'];
+
+export const WHOLE_BUILD: ReviewScopeKey = { screenshotName: null, variant: null };
+
+// A build has one review of the whole build and, beside it, one for each page or variant reviewed on its own, so
+// looking at one page never costs the review of the build.
 export interface ReviewStore {
-  load(projectId: string, buildId: string): Promise<ReviewFile | null>;
+  load(projectId: string, buildId: string, scope?: ReviewScopeKey): Promise<ReviewFile | null>;
+  // Saved under the file's own scope.
   save(file: ReviewFile): Promise<void>;
-  remove(projectId: string, buildId: string): Promise<boolean>;
-  // Runs one read-modify-write at a time per build, so two clients cannot overwrite each other's findings.
-  withLock<T>(projectId: string, buildId: string, work: () => Promise<T>): Promise<T>;
+  remove(projectId: string, buildId: string, scope?: ReviewScopeKey): Promise<boolean>;
+  // Every review of the build that can be read.
+  all(projectId: string, buildId: string): Promise<ReviewFile[]>;
+  // Runs one read-modify-write at a time per review, so two clients cannot overwrite each other's findings.
+  withLock<T>(projectId: string, buildId: string, work: () => Promise<T>, scope?: ReviewScopeKey): Promise<T>;
 }
 
 const LOCK_STALE_MS = 30_000;
@@ -33,44 +43,45 @@ export class FileReviewStore implements ReviewStore {
     this.timing = { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, beatMs: LOCK_BEAT_MS, ...timing };
   }
 
-  async load(projectId: string, buildId: string): Promise<ReviewFile | null> {
-    const text = await fs.readFile(this.fileFor(projectId, buildId), 'utf8').catch(() => null);
+  async load(projectId: string, buildId: string, scope: ReviewScopeKey = WHOLE_BUILD): Promise<ReviewFile | null> {
+    const text = await fs.readFile(this.fileFor(projectId, buildId, scope), 'utf8').catch(() => null);
     if (text === null) return null;
-    // Corrupt JSON must give the same "start it again" guidance, not a raw SyntaxError that loses the restart hint.
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
-    }
-    const parsed = reviewFileSchema.safeParse(json);
-    if (!parsed.success) {
+    const file = parseReview(text);
+    if (!file) {
       throw new AppError(ErrorCode.Internal, `The saved review of build ${buildId} is unreadable.`, {
         hint: 'Start it again with restart set to true.',
       });
     }
-    return parsed.data;
+    return file;
+  }
+
+  async all(projectId: string, buildId: string): Promise<ReviewFile[]> {
+    const folder = path.join(this.dir, safe(projectId));
+    const names = await fs.readdir(folder).catch(() => [] as string[]);
+    const own = new RegExp(`^${escapeRegExp(safe(buildId))}(\\.[0-9a-f]{${SCOPE_TAG_CHARS}})?\\.json$`);
+    const files = await Promise.all(names.filter((name) => own.test(name)).map(async (name) => parseReview(await fs.readFile(path.join(folder, name), 'utf8').catch(() => ''))));
+    return files.filter((file): file is ReviewFile => file !== null && file.buildId === buildId);
   }
 
   async save(file: ReviewFile): Promise<void> {
-    await fs.mkdir(path.dirname(this.fileFor(file.projectId, file.buildId)), { recursive: true, mode: 0o700 });
-    const target = this.fileFor(file.projectId, file.buildId);
+    const target = this.fileFor(file.projectId, file.buildId, file.scope);
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
     const temp = `${target}.${process.pid}.tmp`;
     await fs.writeFile(temp, JSON.stringify(file, null, 1), { mode: 0o600 });
     await fs.rename(temp, target);
   }
 
-  async remove(projectId: string, buildId: string): Promise<boolean> {
+  async remove(projectId: string, buildId: string, scope: ReviewScopeKey = WHOLE_BUILD): Promise<boolean> {
     try {
-      await fs.rm(this.fileFor(projectId, buildId));
+      await fs.rm(this.fileFor(projectId, buildId, scope));
       return true;
     } catch {
       return false;
     }
   }
 
-  async withLock<T>(projectId: string, buildId: string, work: () => Promise<T>): Promise<T> {
-    const lock = `${this.fileFor(projectId, buildId)}.lock`;
+  async withLock<T>(projectId: string, buildId: string, work: () => Promise<T>, scope: ReviewScopeKey = WHOLE_BUILD): Promise<T> {
+    const lock = `${this.fileFor(projectId, buildId, scope)}.lock`;
     await fs.mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
     const owner = randomUUID();
     await acquire(lock, owner, this.timing);
@@ -87,9 +98,35 @@ export class FileReviewStore implements ReviewStore {
     }
   }
 
-  private fileFor(projectId: string, buildId: string): string {
-    return path.join(this.dir, safe(projectId), `${safe(buildId)}.json`);
+  // The review of the whole build keeps the plain name it always had; a narrower one adds a tag made from its scope.
+  private fileFor(projectId: string, buildId: string, scope: ReviewScopeKey): string {
+    const tag = scopeTag(scope);
+    return path.join(this.dir, safe(projectId), `${safe(buildId)}${tag ? `.${tag}` : ''}.json`);
   }
+}
+
+const SCOPE_TAG_CHARS = 12;
+
+// Names a scope in file names and in the group ids of its review; empty for the whole build.
+export function scopeTag(scope: ReviewScopeKey): string {
+  if (!scope.screenshotName && !scope.variant) return '';
+  return createHash('sha256').update(`${(scope.screenshotName ?? '').toLowerCase()}\n${(scope.variant ?? '').toLowerCase()}`).digest('hex').slice(0, SCOPE_TAG_CHARS);
+}
+
+// Corrupt JSON and a file of another shape are the same thing to the caller: a review that cannot be read.
+function parseReview(text: string): ReviewFile | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = reviewFileSchema.safeParse(json);
+  return parsed.success ? parsed.data : null;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 async function acquire(lock: string, owner: string, timing: LockTiming): Promise<void> {

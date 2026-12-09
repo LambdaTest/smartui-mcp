@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { CachedArtefactStore } from '../../src/artefacts/artefact-store.js';
+import { dashboardLinks } from '../../src/domain/dashboard.js';
 import type { Box } from '../../src/domain/types.js';
 import type { Crop, ImageCropper } from '../../src/imaging/cropper.js';
 import type { PageElement } from '../../src/domain/elements.js';
@@ -38,9 +40,12 @@ export class FakeDiffer implements PixelDiffer {
   boxes: Box[] = [];
   calls = 0;
 
-  async diffBoxes(): Promise<Box[]> {
+  // Set to work the boxes out from the two images, as the real one does; otherwise boxes is returned.
+  compare: ((baseline: Buffer, current: Buffer) => Box[]) | null = null;
+
+  async diffBoxes(baseline: Buffer, current: Buffer): Promise<Box[]> {
     this.calls += 1;
-    return this.boxes;
+    return this.compare ? this.compare(baseline, current) : this.boxes;
   }
 }
 
@@ -51,15 +56,17 @@ export class FakePdfText implements PdfTextReader {
   }
 }
 
-export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; maxScreenshots?: number; writes?: WriteMode; now?: () => number } = {}) {
+// keptFiles puts the real download cache between the tools and the fake API, as the server has it.
+export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; maxScreenshots?: number; writes?: WriteMode; now?: () => number; keptFiles?: boolean } = {}) {
   const api = new FakeSmartUIApi();
+  if (options.now) api.now = options.now;
   const cropper = new FakeCropper();
   const differ = new FakeDiffer();
   const pdfText = new FakePdfText();
   const cropDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-crops-'));
   const evidence = new EvidenceService({
     api,
-    artefacts: { get: (key) => api.getArtefact(key) },
+    artefacts: options.keptFiles ? new CachedArtefactStore(api, { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')), ...(options.now ? { now: options.now } : {}) }) : { get: (key) => api.getArtefact(key) },
     cropper,
     differ,
     pdfText,
@@ -88,7 +95,7 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
   });
   const files = new LocalFilesService({ cropDir, reviewDir, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')) });
   const history = new HistoryService({ api, evidence });
-  const context: ToolContext = { api, evidence, review, actions, history, files, log: silentLogger };
+  const context: ToolContext = { api, evidence, review, actions, history, files, links: dashboardLinks('https://smartui.example.com'), log: silentLogger };
   return { api, cropper, differ, pdfText, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context, options.writes ?? 'auto', options.now) };
 }
 

@@ -14,10 +14,14 @@ function review(buildId: string, screenshotId: string, judged: boolean): ReviewF
     projectId: 'p',
     buildId,
     buildName: buildId,
+    buildType: null,
+    projectCategory: null,
     scope: { screenshotName: null, variant: null },
     createdAt: '2026-11-01T00:00:00Z',
     updatedAt: '2026-11-01T00:00:00Z',
     evidence: {},
+    history: {},
+    planned: null,
     groups: [
       {
         id: 'g1',

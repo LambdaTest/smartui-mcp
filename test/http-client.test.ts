@@ -70,13 +70,24 @@ describe('artefact downloads', () => {
 
   it('downloads a signed link without sending our credentials', async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response('{"a":1}'));
-    const bytes = await client(fetchImpl as typeof fetch).downloadSignedUrl('https://bucket.s3.amazonaws.com/k?sig=1');
-    expect(bytes.toString()).toBe('{"a":1}');
+    const download = await client(fetchImpl as typeof fetch).downloadIfChanged('https://bucket.s3.amazonaws.com/k?sig=1', null);
+    expect(download?.bytes.toString()).toBe('{"a":1}');
     expect(fetchImpl.mock.calls[0]?.[1]?.headers).toBeUndefined();
+  });
+
+  it('asks for a file only if it changed when the caller holds a version, and gives the new version back', async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+      (init?.headers as Record<string, string> | undefined)?.['if-none-match'] === '"v2"' ? new Response(null, { status: 304 }) : new Response('new bytes', { headers: { etag: '"v2"' } }),
+    );
+    const http = client(fetchImpl as typeof fetch);
+    const changed = await http.downloadIfChanged('https://bucket.s3.amazonaws.com/k?sig=1', '"v1"');
+    expect(changed).toEqual({ bytes: Buffer.from('new bytes'), version: '"v2"' });
+    expect(fetchImpl.mock.calls[0]?.[1]?.headers).toEqual({ 'if-none-match': '"v1"' });
+    await expect(http.downloadIfChanged('https://bucket.s3.amazonaws.com/k?sig=1', '"v2"')).resolves.toBeNull();
   });
 
   it('enforces the size limit', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response('x'.repeat(20)));
-    await expect(client(fetchImpl).downloadSignedUrl('https://bucket.s3.amazonaws.com/k', 10)).rejects.toThrow('limit');
+    await expect(client(fetchImpl).downloadIfChanged('https://bucket.s3.amazonaws.com/k', null, 10)).rejects.toThrow('limit');
   });
 });

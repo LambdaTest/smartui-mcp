@@ -50,6 +50,21 @@ describe('toScreenshot', () => {
     expect(screenshot.status).toBe('changes_found');
   });
 
+  it('gives a new revision when SmartUI rewrote something stored for the screenshot, and only then', () => {
+    const base = 'https://cdn.example.com/org-1/p/base/base-screenshots/Login_chrome.png';
+    const row = smartIgnoreScreenshotDto({ captured_image: 'https://cdn.example.com/org-1/p/b/base-screenshots/Login_chrome.png', baseline_image: base, compared_image_id: 'cmp-1', captured_image_timestamp: '2026-12-09 08:48:27', compared_image_timestamp: '2026-12-09 08:48:27' });
+    const revision = (over: Partial<typeof row>) => toScreenshot({ ...row, ...over }).revision;
+    const first = revision({});
+    expect(revision({ status: 'Approved', mismatch_percentage: 0 })).toBe(first);
+    expect(revision({ captured_image: row.captured_image!.replace('cdn.example.com', 'cdn2.example.com') })).toBe(first);
+    // Uploaded again under the same build name.
+    expect(revision({ captured_image: `${row.captured_image}?x=1`, captured_image_timestamp: '2026-12-09 08:52:44' })).not.toBe(first);
+    // Compared again, as after a region change.
+    expect(revision({ compared_image_id: 'cmp-2', compared_image_timestamp: '2026-12-09 08:54:11' })).not.toBe(first);
+    // Its baseline was replaced by another build's screenshot.
+    expect(revision({ baseline_image: `${base}?buildId=b1&x=1` })).not.toBe(first);
+  });
+
   it('prefers an explicit compared_image_id', () => {
     expect(toScreenshot(smartIgnoreScreenshotDto({ compared_image_id: 'explicit' })).comparisonId).toBe('explicit');
   });

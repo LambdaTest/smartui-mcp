@@ -4,6 +4,7 @@ import { InvalidInputError } from '../errors.js';
 import { cleanString } from '../mcp/results.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
 import type { ActionsService, Decision, ScreenshotAfter, StatusChangeResult } from '../services/actions-service.js';
+import { BASELINE_STRATEGIES } from '../smartui/smartui-api.js';
 import { areaIds, buildId, projectId, screenshotId } from './inputs.js';
 import { presentProject, presentScreenshot, variantLabel } from './present.js';
 import type { Screenshot } from '../domain/types.js';
@@ -37,10 +38,25 @@ function presentStatusChange(result: StatusChangeResult) {
     ...(result.alreadyDone.length ? { already_in_that_status: result.alreadyDone.map(presentScreenshot) } : {}),
     ...(result.decidedOtherwise.length ? { left_as_decided: result.decidedOtherwise.map(presentScreenshot) } : {}),
     ...(result.incomplete ? { incomplete: result.incomplete } : {}),
+    ...(nothingWaiting(result) ? { nothing_waiting: { screenshots: result.inScope!.length, by_status: statusCounts(result.inScope!) } } : {}),
   };
 }
 
+// A whole-build or whole-document decision that found no screenshot waiting for one: nothing was sent.
+const nothingWaiting = (result: StatusChangeResult) => result.inScope !== null && result.changed.length + result.unchanged.length === 0 && !result.incomplete;
+
+// The statuses there are, most frequent first, leaving out those with none.
+function statusCounts(screenshots: readonly Screenshot[]): Record<string, number> {
+  const counts = new Map<string, number>();
+  for (const screenshot of screenshots) counts.set(screenshot.status, (counts.get(screenshot.status) ?? 0) + 1);
+  return Object.fromEntries([...counts].sort((a, b) => b[1] - a[1]));
+}
+
 function statusSummary(verb: string, result: StatusChangeResult): string {
+  if (nothingWaiting(result)) {
+    const by = Object.entries(statusCounts(result.inScope!)).map(([status, count]) => `${count} ${status.replace('_', ' ')}`).join(', ');
+    return result.inScope!.length === 0 ? 'There are no screenshots here, so nothing was changed.' : `No screenshot is waiting for a decision, so nothing was changed: ${by}.`;
+  }
   const parts = [`${verb} ${result.changed.length} screenshot(s).`];
   if (result.unchanged.length) parts.push(`${result.unchanged.length} did not change; check their status.`);
   if (result.notFound.length) parts.push(`${result.notFound.length} id(s) are not in this build.`);
@@ -115,6 +131,8 @@ export const setScreenshotStatus = defineTool({
     async describe(input, { actions }) {
       const { decision } = DECISION[input.decision];
       const plan = await actions.statusTargets(input.project_id, input.build_id, decision, targetsOf(input));
+      // With no screenshot to change there is nothing to agree to; the result says why there is none.
+      if (plan.screenshots.length === 0) return null;
       const { verb: action, effect } = STATUS_ACTION[decision];
       const scope = input.whole_build ? 'every screenshot still waiting for a decision' : input.document ? `every open page of ${quoted(input.document)}` : 'the screenshots named';
       const flipped = plan.screenshots.filter((s) => s.status === 'approved' || s.status === 'rejected' || s.status === 'moved');
@@ -201,13 +219,21 @@ export const proposeRegions = defineTool({
     'selectDOM options to the snapshot call in the test code, using snippet), or pixel_region (smartui_edit_region with ' +
     'x, y, width and height, for screenshots without page structure). Nothing is applied: show the proposals to the ' +
     'user and apply only the ones they approve. Read-only.',
-  input: z.object({ ...ref, region_type: regionType.default('ignore'), area_ids: areaIds }).strict(),
+  input: z
+    .object({
+      ...ref,
+      region_type: regionType.default('ignore'),
+      area_ids: areaIds,
+      element_ids: z.array(elementId).min(1).max(50).optional().describe('Propose only for these elements, as smartui_finish_review names them in propose_regions_for; left out, for every changed element in the areas'),
+    })
+    .strict(),
   hints: READ_ONLY,
   async run(input, { actions }) {
     const result = await actions.proposeRegions(
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
       input.region_type,
       input.area_ids,
+      input.element_ids,
     );
     const methods = [...new Set(result.proposals.map((p) => p.method))].join(', ') || 'none';
     const skipped = result.skipped.length > 0 ? ` ${result.skipped.length} skipped.` : '';
@@ -402,26 +428,39 @@ export const createProject = defineTool({
   name: 'smartui_create_project',
   title: 'Create a SmartUI project',
   description:
-    'Create a SmartUI project for web or app screenshots. Returns the project id. Organisations on unified projects ' +
-    'get an omni project, which takes both. Not needed before a first run: the SmartUI CLI creates the project from ' +
-    'PROJECT_NAME with LT_USERNAME and LT_ACCESS_KEY. No project token is returned.',
+    'Create a SmartUI project for web or app screenshots. Returns the project id, the category SmartUI gave it and ' +
+    'its baseline_strategy. Organisations on unified projects get an omni project, which takes both, whatever ' +
+    'category was asked for; the result says so. baseline_strategy decides what later builds are compared against ' +
+    'and cannot be changed afterwards: single_baseline keeps one baseline that approved screenshots are moved into ' +
+    '(omni projects only), git_branching takes the baseline from the latest build of the baseline branch. Ask the ' +
+    'user which they want; left out, SmartUI uses its default for the kind of project. Not needed before a first ' +
+    'run: the SmartUI CLI creates the project from PROJECT_NAME with LT_USERNAME and LT_ACCESS_KEY. No project token is returned.',
   input: z
     .object({
       name: z.string().trim().min(1).max(100).describe('Project name'),
       category: z.enum(['web', 'app']).describe('web for browser screenshots, app for mobile app screenshots'),
+      baseline_strategy: z.enum(BASELINE_STRATEGIES).optional().describe('single_baseline or git_branching; it cannot be changed after the project is created'),
     })
     .strict(),
   hints: { readOnly: false, destructive: false, idempotent: false, openWorld: false },
   write: {
     async describe(input) {
-      return `Create a SmartUI ${input.category} project named "${input.name}".`;
+      const strategy = input.baseline_strategy ? ` with the ${input.baseline_strategy} baseline strategy, which cannot be changed later` : ", with SmartUI's default baseline strategy, which cannot be changed later";
+      return `Create a SmartUI ${input.category} project named "${input.name}"${strategy}.`;
     },
   },
   async run(input, { api }) {
-    const project = await api.createProject({ name: input.name, category: input.category });
+    const project = await api.createProject({ name: input.name, category: input.category, baselineStrategy: input.baseline_strategy });
+    // The create answer does not always carry the strategy, so the project is read back for it.
+    const listed = project.baselineStrategy ? null : (await api.listProjects(project.name).catch(() => [])).find((p) => p.id === project.id);
+    const strategy = project.baselineStrategy ?? listed?.baselineStrategy ?? null;
+    const replaced = project.category && project.category !== input.category ? ` SmartUI gave it the category ${project.category}, not ${input.category}: this organisation is on unified projects, which take both web and app screenshots.` : '';
     return {
-      summary: `Created project ${project.name} (${project.id}).`,
-      data: { project: { project_id: project.id, name: project.name, category: project.category, platform: project.platform } },
+      summary: `Created project ${project.name} (${project.id}).${replaced}${strategy ? ` Baseline strategy: ${strategy}.` : ''}`,
+      data: {
+        project: { project_id: project.id, name: project.name, category: project.category, platform: project.platform, baseline_strategy: strategy },
+        ...(replaced ? { requested_category: input.category, category_note: replaced.trim() } : {}),
+      },
     };
   },
 });

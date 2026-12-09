@@ -28,7 +28,7 @@ function setup(writes: WriteMode, now?: () => number) {
 describe('which tools change the account', () => {
   it('are exactly the ones that are gated; review progress and local files are not', () => {
     expect(allTools.filter((tool) => tool.write && !tool.write.local).map((tool) => tool.name).sort()).toEqual(WRITE_TOOLS);
-    expect(allTools.filter((tool) => tool.write?.local).map((tool) => tool.name)).toEqual(['smartui_clean_local_files']);
+    expect(allTools.filter((tool) => tool.write?.local).map((tool) => tool.name).sort()).toEqual(['smartui_clean_local_files', 'smartui_get_review_next']);
   });
 });
 
@@ -134,7 +134,7 @@ describe('the other modes', () => {
 
   it('confirm offers confirmation_id on the tools that change the account, and nowhere else', () => {
     const withId = setup('confirm').registry.list().filter((tool) => 'confirmation_id' in (tool.inputSchema as { properties: Record<string, unknown> }).properties).map((tool) => tool.name);
-    expect(withId.sort()).toEqual(['smartui_clean_local_files', ...WRITE_TOOLS].sort());
+    expect(withId.sort()).toEqual(['smartui_clean_local_files', 'smartui_get_review_next', ...WRITE_TOOLS].sort());
   });
 
   it('off lists no tool that changes the account, and says so when one is called anyway', async () => {

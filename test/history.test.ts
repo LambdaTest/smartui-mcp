@@ -141,7 +141,7 @@ describe('smartui_get_screenshot_history', () => {
 describe('reading a run of values', () => {
   const b = (n: number) => build({ id: `b-${n}`, number: n });
   const values = (...texts: (string | null)[]): ElementValue[] => texts.map((t, i) => ({ build: b(texts.length - i), state: t === null ? 'absent' : 'present', text: t }));
-  const pattern = (...texts: (string | null)[]) => summarise({ elementId: 'e', tag: 'div' }, values(...texts)).pattern;
+  const pattern = (...texts: (string | null)[]) => summarise({ elementId: 'e', tag: 'div', box: { x: 0, y: 0, width: 10, height: 10 } }, values(...texts)).pattern;
 
   it('names each pattern', () => {
     expect(pattern('a', 'a', 'a')).toBe('stable');

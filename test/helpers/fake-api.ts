@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { ArtefactRead } from '../../src/artefacts/artefact-store.js';
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
 import type { Build, BuildIssues, BuildScreenshots, Project, Screenshot, ScreenshotNetworkErrors } from '../../src/domain/types.js';
@@ -11,6 +13,7 @@ import type {
   AISummaryResult,
   AISummaryStatus,
   ComparisonRequest,
+  BuildPage,
   ComparisonState,
   CreatedProject,
   CreateProjectRequest,
@@ -27,6 +30,7 @@ export class FakeSmartUIApi implements SmartUIApi {
   screenshots: BuildScreenshots = { build: { id: '', name: '' }, screenshots: [] };
   readonly artefacts = new Map<string, Buffer>();
   readonly artefactRequests: string[] = [];
+  readonly artefactDownloads: string[] = [];
   mappings: ScreenshotMapping[] = [];
   // Set to answer per screenshot name; otherwise every name gets `mappings`.
   mappingsFor: ((screenshotName: string) => ScreenshotMapping[]) | null = null;
@@ -40,6 +44,8 @@ export class FakeSmartUIApi implements SmartUIApi {
   aiDiffResults: AIDiffResult[] = [];
   readonly aiDiffRequests: AIDiffRequest[] = [];
   readonly createdProjects: CreateProjectRequest[] = [];
+  createdAs: string | null = null;
+  defaultStrategy: string | null = 'single_baseline';
 
   async listProjects(search?: string): Promise<Project[]> {
     return search ? this.projects.filter((p) => p.name.toLowerCase().includes(search.toLowerCase())) : this.projects;
@@ -59,20 +65,44 @@ export class FakeSmartUIApi implements SmartUIApi {
   buildList: Build[] = [];
   readonly screenshotListRequests: { buildId: string; screenshotName: string | undefined }[] = [];
 
+  // The clock rows are stamped with, as the real client stamps each row with when it was read.
+  now: () => number = Date.now;
+
   async getBuildScreenshots(_projectId?: string, buildId?: string, screenshotName?: string): Promise<BuildScreenshots> {
     if (buildId) this.screenshotListRequests.push({ buildId, screenshotName });
     const other = buildId ? this.screenshotsByBuild.get(buildId) : undefined;
-    if (!other) return this.screenshots;
-    return { build: { id: buildId!, name: '' }, screenshots: other.filter((s) => !screenshotName || s.name === screenshotName) };
+    const listed = other ? { build: { id: buildId!, name: '' }, screenshots: other.filter((s) => !screenshotName || s.name === screenshotName) } : this.screenshots;
+    const listedAt = this.now();
+    return { ...listed, screenshots: listed.screenshots.map((s) => ({ ...s, listedAt })) };
   }
 
   async listBuilds(_projectId: string, limit: number, offset: number): Promise<Build[]> {
     return this.buildList.slice(offset, offset + limit);
   }
 
+  readonly buildSearches: string[] = [];
+
+  // As SmartUI does: search matches any build whose name, number, branch or commit contains the word.
+  async findBuilds(_projectId: string, page: { limit: number; offset: number; search?: string | undefined }): Promise<BuildPage> {
+    if (page.search) this.buildSearches.push(page.search);
+    const word = page.search?.toLowerCase();
+    const matching = this.buildList.filter((b) => !word || [b.name, String(b.number ?? ''), b.branch ?? '', b.commitId ?? ''].some((value) => value.toLowerCase().includes(word)));
+    return { builds: matching.slice(page.offset, page.offset + page.limit), total: matching.length };
+  }
+
   async getArtefact(key: string): Promise<Buffer | null> {
     this.artefactRequests.push(key);
     return this.artefacts.get(key) ?? null;
+  }
+
+  // As the storage behind SmartUI does: a version per content, and no bytes for a caller that already has that version.
+  async readArtefact(key: string, knownVersion: string | null = null): Promise<ArtefactRead> {
+    const bytes = await this.getArtefact(key);
+    if (!bytes) return { status: 'missing' };
+    const version = `"${createHash('sha1').update(bytes).digest('hex')}"`;
+    if (knownVersion === version) return { status: 'unchanged' };
+    this.artefactDownloads.push(key);
+    return { status: 'fresh', bytes, version };
   }
 
   async getScreenshotMappings(_projectId: string, _buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {
@@ -179,7 +209,9 @@ export class FakeSmartUIApi implements SmartUIApi {
 
   async createProject(request: CreateProjectRequest): Promise<CreatedProject> {
     this.createdProjects.push(request);
-    return { id: 'new-project', name: request.name, category: request.category, platform: request.category };
+    // An organisation on unified projects gets an omni project whatever was asked for, when createdAs says so.
+    const category = this.createdAs ?? request.category;
+    return { id: 'new-project', name: request.name, category, platform: category, baselineStrategy: request.baselineStrategy ?? this.defaultStrategy };
   }
 
   // Answers for getComparison, oldest first; "ready" with the screenshot's own status once the queue is empty.

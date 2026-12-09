@@ -63,7 +63,8 @@ describe('DesSmartUIApi', () => {
       (url) => (url.pathname === '/des-smartui/3.0/serve-screenshot' ? new Response(null, { status: 302, headers: { location: signed } }) : undefined),
       (url) => (url.hostname === 'bucket.s3.amazonaws.com' ? json({ baselineDiffs: [{ x: 1, y: 2, width: 3, height: 4 }], capturedDiffs: [] }) : undefined),
     );
-    expect(JSON.parse(String(await api.getArtefact(key)))).toEqual({ baselineDiffs: [{ x: 1, y: 2, width: 3, height: 4 }], capturedDiffs: [] });
+    const read = await api.readArtefact(key, null);
+    expect(read.status === 'fresh' && JSON.parse(String(read.bytes))).toEqual({ baselineDiffs: [{ x: 1, y: 2, width: 3, height: 4 }], capturedDiffs: [] });
     expect(Buffer.from(calls[0]?.url.searchParams.get('path') ?? '', 'base64url').toString()).toBe(key);
     expect(calls[1]?.init?.headers).toBeUndefined();
   });
@@ -73,7 +74,7 @@ describe('DesSmartUIApi', () => {
       (url) => (url.pathname.endsWith('serve-screenshot') ? new Response(null, { status: 302, headers: { location: 'https://b.s3.amazonaws.com/x' } }) : undefined),
       (url) => (url.hostname === 'b.s3.amazonaws.com' ? new Response('<Error/>', { status: 403 }) : undefined),
     );
-    await expect(api.getArtefact('org-1/p/b/diffs/x.json')).resolves.toBeNull();
+    await expect(api.readArtefact('org-1/p/b/diffs/x.json', null)).resolves.toEqual({ status: 'missing' });
   });
 
   describe('a wrong project or build id', () => {

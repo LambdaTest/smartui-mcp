@@ -67,7 +67,7 @@ describe('downloads', () => {
       },
     });
     const fetchImpl = vi.fn(async () => new Response(body));
-    await expect(client(fetchImpl as unknown as typeof fetch).downloadSignedUrl('https://bucket.s3.amazonaws.com/k', 4096)).rejects.toThrow('over the 4096 byte limit');
+    await expect(client(fetchImpl as unknown as typeof fetch).downloadIfChanged('https://bucket.s3.amazonaws.com/k', null, 4096)).rejects.toThrow('over the 4096 byte limit');
     expect(sent).toBeLessThan(20);
   });
 
@@ -84,8 +84,8 @@ describe('downloads', () => {
 describe('disk use', () => {
   it('keeps the download cache under its limit while the server runs, not only at the first write', async () => {
     const dir = temp('cache');
-    const store = new CachedArtefactStore({ getArtefact: async () => Buffer.alloc(40 * 1024 * 1024) }, { dir, maxBytes: 100 * 1024 * 1024 });
-    for (let i = 0; i < 6; i++) await store.get(`org-1/p/b/file-${i}.png`);
+    const store = new CachedArtefactStore({ readArtefact: async () => ({ status: 'fresh' as const, bytes: Buffer.alloc(40 * 1024 * 1024), version: null }) }, { dir, maxBytes: 100 * 1024 * 1024 });
+    for (let i = 0; i < 6; i++) await store.get(`org-1/p/b/file-${i}.png`, { revision: 'r1', listedAt: Date.now() });
     const total = fs.readdirSync(dir).reduce((sum, name) => sum + fs.statSync(path.join(dir, name)).size, 0);
     expect(total).toBeLessThanOrEqual(140 * 1024 * 1024);
   });

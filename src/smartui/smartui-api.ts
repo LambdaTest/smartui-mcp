@@ -1,3 +1,4 @@
+import type { ArtefactRead } from '../artefacts/artefact-store.js';
 import { API_PATH, REUSE } from '../constants/index.js';
 import type { z } from 'zod/v4';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
@@ -19,8 +20,12 @@ export interface SmartUIApi {
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options?: { fresh?: boolean }): Promise<BuildScreenshots>;
   // Builds of a project, newest created first.
   listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]>;
-  // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
-  getArtefact(key: string): Promise<Buffer | null>;
+  // One page of a project's builds, newest created first, with how many there are in all. search narrows them to
+  // builds whose name, number, branch or commit contains it, and total then counts those.
+  findBuilds(projectId: string, page: { limit: number; offset: number; search?: string | undefined }): Promise<BuildPage>;
+  // An artefact (image or JSON) by its key. knownVersion is the version of a copy the caller already holds, or null:
+  // "unchanged" means that copy is still what SmartUI stores, and "missing" that the file does not exist.
+  readArtefact(key: string, knownVersion: string | null): Promise<ArtefactRead>;
   getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]>;
   saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport>;
   updateScreenshots(request: ScreenshotUpdate): Promise<string>;
@@ -204,6 +209,16 @@ export interface AIGroupActionResult {
 export interface CreateProjectRequest {
   name: string;
   category: 'web' | 'app';
+  // Left out, SmartUI picks its default for the kind of project.
+  baselineStrategy?: BaselineStrategy | undefined;
+}
+
+export const BASELINE_STRATEGIES = ['single_baseline', 'git_branching'] as const;
+export type BaselineStrategy = (typeof BASELINE_STRATEGIES)[number];
+
+export interface BuildPage {
+  builds: Build[];
+  total: number;
 }
 
 export interface CreatedProject {
@@ -211,6 +226,7 @@ export interface CreatedProject {
   name: string;
   category: string | null;
   platform: string | null;
+  baselineStrategy: string | null;
 }
 
 export class DesSmartUIApi implements SmartUIApi {
@@ -255,8 +271,18 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   async listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]> {
-    const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit, offset } }));
-    return (parse(buildListDto, raw, API_PATH.BUILDS).data ?? []).map(toBuild);
+    return (await this.findBuilds(projectId, { limit, offset })).builds;
+  }
+
+  async findBuilds(projectId: string, page: { limit: number; offset: number; search?: string | undefined }): Promise<BuildPage> {
+    // The build list takes its keyword in base64.
+    const search = page.search ? { base64Query: { keyword: Buffer.from(page.search).toString('base64') } } : {};
+    const raw = await this.explained(projectId, null, () => this.http.json('GET', API_PATH.BUILDS, { query: { projectId, limit: page.limit, offset: page.offset }, ...search }));
+    const dto = parse(buildListDto, raw, API_PATH.BUILDS);
+    const builds = (dto.data ?? []).map(toBuild);
+    const total = (page.search ? dto.filteredTotalBuilds : dto.total) ?? 0;
+    // A count that lags behind the list is corrected by the builds in hand, never by a page past the end.
+    return { builds, total: builds.length > 0 ? Math.max(total, page.offset + builds.length) : total };
   }
 
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options: { fresh?: boolean } = {}): Promise<BuildScreenshots> {
@@ -289,15 +315,16 @@ export class DesSmartUIApi implements SmartUIApi {
       // one name, that means the build has no screenshot of that name. Otherwise the ids are checked, and a build
       // that does exist is an empty list, not a missing build.
       if (!isUnknownId(error)) throw error;
-      if (screenshotName) return { build: { id: buildId, name: '' }, screenshots: [] };
+      if (screenshotName) return { build: { id: buildId, name: '', type: null }, screenshots: [] };
       const wrong = await this.whichIdIsWrong(projectId, buildId);
       if (wrong) throw wrong;
-      return { build: { id: buildId, name: '' }, screenshots: [] };
+      return { build: { id: buildId, name: '', type: null }, screenshots: [] };
     }
     const dto = parse(buildScreenshotsDto, raw, API_PATH.SCREENSHOTS);
+    const listedAt = this.now();
     return {
-      build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '' },
-      screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null)),
+      build: { id: dto.build?.build_id ?? buildId, name: dto.build?.name ?? '', type: dto.build?.build_type ?? null, category: dto.project?.projectCategory || null },
+      screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null, listedAt)),
     };
   }
 
@@ -332,19 +359,22 @@ export class DesSmartUIApi implements SmartUIApi {
     );
   }
 
-  async getArtefact(key: string): Promise<Buffer | null> {
+  // SmartUI writes a new file to the same key when a screenshot is uploaded again or moved to the baseline, so a
+  // kept copy is checked against the stored file's version instead of being trusted.
+  async readArtefact(key: string, knownVersion: string | null): Promise<ArtefactRead> {
     let location: string;
     try {
       location = await this.http.redirectLocation(API_PATH.ARTEFACT, { path: Buffer.from(key).toString('base64url') });
     } catch (error) {
-      if (error instanceof ApiError && error.code === ErrorCode.NotFound) return null;
+      if (error instanceof ApiError && error.code === ErrorCode.NotFound) return { status: 'missing' };
       throw error;
     }
     try {
-      return await this.http.downloadSignedUrl(location);
+      const download = await this.http.downloadIfChanged(location, knownVersion);
+      return download ? { status: 'fresh', bytes: download.bytes, version: download.version } : { status: 'unchanged' };
     } catch (error) {
       // A signed link to a missing object answers 403 or 404 from S3.
-      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return { status: 'missing' };
       throw error;
     }
   }
@@ -728,10 +758,10 @@ export class DesSmartUIApi implements SmartUIApi {
     this.projectLists.clear();
     const raw = await this.http.json('POST', API_PATH.CREATE_PROJECT, {
       write: true,
-      body: { name: request.name, projectCategory: request.category, platform: request.category },
+      body: { name: request.name, projectCategory: request.category, platform: request.category, ...(request.baselineStrategy ? { baselineStrategy: request.baselineStrategy } : {}) },
     });
     const data = parse(createdProjectDto, raw, API_PATH.CREATE_PROJECT, { write: true }).data;
-    return { id: data.projectId, name: data.name ?? request.name, category: data.projectCategory ?? null, platform: data.platform ?? null };
+    return { id: data.projectId, name: data.name ?? request.name, category: data.projectCategory ?? null, platform: data.platform ?? null, baselineStrategy: data.baselineStrategy || null };
   }
 }
 

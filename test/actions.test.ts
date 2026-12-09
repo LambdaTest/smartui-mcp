@@ -254,7 +254,9 @@ describe('DesSmartUIApi writes', () => {
     const { api, calls } = apiWith(() => json({ data: { projectId: 'p9', name: 'Docs', projectCategory: 'web', platform: 'web', token: 'creator-key', projectToken: 'tok' } }));
     const project = await api.createProject({ name: 'Docs', category: 'web' });
     expect(bodyOf(calls[0]?.init)).toEqual({ name: 'Docs', projectCategory: 'web', platform: 'web' });
-    expect(project).toEqual({ id: 'p9', name: 'Docs', category: 'web', platform: 'web' });
+    expect(project).toEqual({ id: 'p9', name: 'Docs', category: 'web', platform: 'web', baselineStrategy: null });
+    await api.createProject({ name: 'Docs 2', category: 'web', baselineStrategy: 'git_branching' });
+    expect(bodyOf(calls[1]?.init)).toEqual({ name: 'Docs 2', projectCategory: 'web', platform: 'web', baselineStrategy: 'git_branching' });
     expect(JSON.stringify(project)).not.toMatch(/creator-key|tok/);
   });
 

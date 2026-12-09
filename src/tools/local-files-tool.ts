@@ -23,19 +23,22 @@ export const cleanLocalFiles = defineTool({
     // Cleaning up never touches a review that is still open. Deleting one build's review does, so that asks first.
     async describe(input, { review }) {
       if (!input.project_id || !input.build_id) return null;
-      const saved = await review.saved(input.project_id, input.build_id);
-      const judged = saved?.groups.filter((g) => g.finding !== null).length ?? 0;
-      if (!saved || judged === 0) return null;
-      return `Delete the saved review of build "${saved.buildName || input.build_id}": ${judged} of ${saved.groups.length} change group(s) have findings, and they are removed with its crops. Nothing in SmartUI changes.`;
+      const saved = await review.savedAll(input.project_id, input.build_id);
+      const judged = saved.reduce((sum, file) => sum + file.groups.filter((g) => g.finding !== null).length, 0);
+      const groups = saved.reduce((sum, file) => sum + file.groups.length, 0);
+      if (judged === 0) return null;
+      const count = saved.length > 1 ? `the ${saved.length} saved reviews` : 'the saved review';
+      return `Delete ${count} of build "${saved[0]?.buildName || input.build_id}": ${judged} of ${groups} change group(s) have findings, and they are removed with their crops. Nothing in SmartUI changes.`;
     },
   },
-  async run(input, { files, review }) {
+  async run(input, { files, review, evidence }) {
     if (input.project_id || input.build_id) {
       if (!input.project_id || !input.build_id) throw new InvalidInputError('Give project_id and build_id together, or neither.');
       const removed = await review.reset(input.project_id, input.build_id);
       return { summary: removed ? `Deleted the saved review of build ${input.build_id}.` : `There was no saved review of build ${input.build_id}.`, data: { deleted: removed } };
     }
     const report = await files.clean();
+    evidence.forgetAll();
     const kept = report.keptReviews.length > 0 ? ` Kept ${report.keptReviews.length} open review(s) and their crops.` : '';
     return {
       summary: `Freed ${formatBytes(report.bytesFreed)}: ${report.cropFolders} crop folder(s), ${report.reviewFiles} finished review(s), ${report.cacheFiles} cached file(s).${kept}`,

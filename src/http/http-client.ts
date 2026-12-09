@@ -82,16 +82,19 @@ export class HttpClient {
     return location;
   }
 
-  async downloadSignedUrl(url: string, maxBytes: number = HTTP.MAX_ARTEFACT_BYTES): Promise<Buffer> {
+  // The file with its version tag, or null when it still has the version the caller holds, in which case nothing is sent.
+  async downloadIfChanged(url: string, knownVersion: string | null, maxBytes: number = HTTP.MAX_ARTEFACT_BYTES): Promise<{ bytes: Buffer; version: string | null } | null> {
     assertArtefactHost(url);
     const where = describeUrl(url);
-    const response = await this.withTimeout((signal) => this.fetchImpl(url, { signal }));
+    const response = await this.withTimeout((signal) => this.fetchImpl(url, knownVersion ? { signal, headers: { 'if-none-match': knownVersion } } : { signal }));
+    if (knownVersion && response.status === 304) return null;
     if (!response.ok) throw new ApiError(`Download of ${where} failed (status ${response.status})`, { status: response.status, path: where });
     const declared = Number(response.headers.get('content-length') ?? '0');
     if (declared > maxBytes) throw new AppError(ErrorCode.Upstream, `${where} is ${declared} bytes, over the ${maxBytes} byte limit`);
     // The declared length can be missing or wrong, so the body is counted as it arrives and dropped at the limit.
+    const version = response.headers.get('etag');
     const reader = response.body?.getReader();
-    if (!reader) return Buffer.alloc(0);
+    if (!reader) return { bytes: Buffer.alloc(0), version };
     const chunks: Uint8Array[] = [];
     let received = 0;
     for (;;) {
@@ -104,7 +107,7 @@ export class HttpClient {
       }
       chunks.push(value);
     }
-    return Buffer.concat(chunks);
+    return { bytes: Buffer.concat(chunks), version };
   }
 
   private async send(method: HttpMethod, path: string, options: RequestOptions, redirect: RedirectMode): Promise<Response> {

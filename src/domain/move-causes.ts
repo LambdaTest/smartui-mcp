@@ -225,6 +225,55 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
     const parent = parentOf(p.current.elementId);
     currentChildren.set(parent, [...(currentChildren.get(parent) ?? []), p.current]);
   }
+  // The children whose own change sets the width of a container that takes its width from its content, or null
+  // when its width does not come from them: a narrower sidebar narrows the inline row around it, and that narrows a
+  // wrapper around the row.
+  const below = new Map<Matched, WidthSource | null>();
+  const fromBelow = (pair: Matched): WidthSource | null => {
+    const known = below.get(pair);
+    if (known !== undefined) return known;
+    const dw = pair.current.box.width - pair.baseline.box.width;
+    const found = ((): WidthSource | null => {
+      if (Math.abs(dw) < MIN_PX || !widthComesFromChildren(pair, currentChildren.get(pair.current.elementId) ?? [])) return null;
+      const scale = pair.current.tag === TEXT_RUN_TAG ? DOCUMENT_SCALE : 1;
+      const kids = (children.get(pair.current.elementId) ?? []).filter((c) => c.pair !== pair);
+      const account = accountFor(dw, kids, 'x', scale);
+      if (!account.accountsForIt) return null;
+      const drivers = kids.filter((kid) => pushOf(kid, 'x', scale).direction === Math.sign(dw)).flatMap((kid) => (isMatched(kid.pair) ? [kid.pair] : []));
+      return { causes: account.causes, drivers };
+    })();
+    below.set(pair, found);
+    return found;
+  };
+
+  // Each width change gets one source, and the two directions are never read at once: a container whose width comes
+  // from a child follows that child, so the child does not also follow the container. Read both ways, a narrower
+  // sidebar and the row around it would each be the other's cause, and no change would be left to start it. A width
+  // that can come from above does: the parent is asked first.
+  const widthSources = new Map<Matched, WidthSource>();
+  const widthSource = (pair: Matched): WidthSource => {
+    const known = widthSources.get(pair);
+    if (known) return known;
+    const dw = pair.current.box.width - pair.baseline.box.width;
+    const found = ((): WidthSource => {
+      const parent = nearestMatchedAncestor(pair.current.elementId, byCurrentId);
+      const parentDw = parent ? parent.current.box.width - parent.baseline.box.width : 0;
+      // A child takes its width from its parent, so it changes by no more than the parent did.
+      if (parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw) && Math.abs(dw) <= Math.abs(parentDw) + DRIFT_PX && !widthSource(parent).drivers.includes(pair)) {
+        return { causes: [{ kind: 'resized', ...describe(parent.current), dw: round(parentDw), dh: round(parent.current.box.height - parent.baseline.box.height) }], drivers: [] };
+      }
+      const upward = fromBelow(pair);
+      if (upward) return upward;
+      // Or a neighbour in the same row gave up, or took, exactly this much: a sidebar 40px narrower leaves the
+      // content beside it 40px wider. Of the two, the narrower one is taken to have started it, so only the other names a cause.
+      const neighbour = (children.get(parentOf(pair.current.elementId)) ?? []).find(
+        (c) => c.pair !== pair && c.kind === 'resized' && Math.abs((c.dw ?? 0) + dw) <= DRIFT_PX && sameLane(c.box, pair.baseline.box, 'x') && startedBefore(c, pair),
+      );
+      return neighbour ? { causes: [strip(neighbour)], drivers: [] } : NO_WIDTH_SOURCE;
+    })();
+    widthSources.set(pair, found);
+    return found;
+  };
   const explanations = new Map<string, MoveExplanation>();
   for (const pair of matched) {
     const dw = pair.current.box.width - pair.baseline.box.width;
@@ -240,25 +289,33 @@ export function explainResizes(pairs: readonly ElementPair[]): Map<string, MoveE
       if (!growth.accountsForIt) explained = false;
     }
     if (Math.abs(dw) >= MIN_PX) {
-      const parent = nearestMatchedAncestor(pair.current.elementId, byCurrentId);
-      const parentDw = parent ? parent.current.box.width - parent.baseline.box.width : 0;
-      // A child takes its width from its parent, so it changes by no more than the parent did.
-      const fromParent = parent && Math.abs(parentDw) >= MIN_PX && Math.sign(parentDw) === Math.sign(dw) && Math.abs(dw) <= Math.abs(parentDw) + DRIFT_PX;
-      const union = isUnionOf(pair.current.box, currentChildren.get(pair.current.elementId) ?? []);
-      const fromChildren = union ? accountFor(dw, kids, 'x', scale) : { causes: [], accountsForIt: false };
-      // Or a neighbour in the same row gave up, or took, exactly this much: a sidebar 40px narrower leaves the
-      // content beside it 40px wider.
-      const neighbour = (children.get(parentOf(pair.current.elementId)) ?? []).find(
-        (c) => c.pair !== pair && c.kind === 'resized' && Math.abs((c.dw ?? 0) + dw) <= DRIFT_PX && sameLane(c.box, pair.baseline.box, 'x'),
-      );
-      if (fromParent) causes.push({ kind: 'resized', ...describe(parent.current), dw: round(parentDw), dh: round(parent.current.box.height - parent.baseline.box.height) });
-      else if (fromChildren.accountsForIt) causes.push(...fromChildren.causes);
-      else if (neighbour) causes.push(strip(neighbour));
-      else explained = false;
+      const source = widthSource(pair);
+      causes.push(...source.causes);
+      if (source.causes.length === 0) explained = false;
     }
     if (causes.length > 0) explanations.set(pair.current.elementId, { explained, causes: dedupe(causes) });
   }
   return explanations;
+}
+
+// What a width change comes from. drivers are the children whose own change set a container's width.
+interface WidthSource {
+  causes: MoveCause[];
+  drivers: Matched[];
+}
+
+const NO_WIDTH_SOURCE: WidthSource = { causes: [], drivers: [] };
+
+function isMatched(pair: ElementPair | undefined): pair is Matched {
+  return pair !== undefined && pair.baseline !== null && pair.current !== null;
+}
+
+// Of two neighbours that traded width, whether this one is the one taken to have started it: the narrower, or the first when they are equal.
+function startedBefore(neighbour: Candidate, pair: Matched): boolean {
+  if (!isMatched(neighbour.pair)) return true;
+  const theirs = neighbour.pair.baseline.box;
+  const ours = pair.baseline.box;
+  return theirs.width < ours.width || (theirs.width === ours.width && theirs.x < ours.x);
 }
 
 // Whether what changed inside a container is enough for how much the container itself changed size: it grows by
@@ -275,10 +332,30 @@ function strip(candidate: Candidate): MoveCause {
   return cause;
 }
 
-// A wrapper that paints nothing itself is captured as the union of its children; padding or a fixed size breaks that.
-function isUnionOf(box: Box, kids: readonly PageElement[]): boolean {
+// Inline boxes are as wide as what is inside them unless given a width, which is why a page uses one.
+const INLINE_DISPLAYS: ReadonlySet<string> = new Set(['inline', 'inline-block', 'inline-flex', 'inline-grid', 'inline-table']);
+
+// Whether a container's captured width is set by its children. Boxes alone cannot tell a container that wraps its
+// content from one with a width of its own whose children fill it, so the page's own styles decide:
+// - a wrapper that paints nothing is captured as the union of its children, not as its CSS box, which shows when
+//   its box changed by a different amount than its CSS width did (a full-width flex row whose box grew with a child);
+// - an inline box wraps its content;
+// - anything else is taken to have a width of its own, so a change of it comes from above or starts there. That is
+//   the smaller claim where the styles do not say (a dialog, a table cell, a flex item): the container did change.
+// A capture without styles has only the boxes, and counts a container as a wrapper when its box is exactly that union.
+function widthComesFromChildren(pair: Matched, kids: readonly PageElement[]): boolean {
+  const before = pixels(pair.baseline.styles.width);
+  const after = pixels(pair.current.styles.width);
+  if (before !== null && after !== null && Math.abs(pair.current.box.width - pair.baseline.box.width - (after - before)) > UNION_TOLERANCE_PX) return true;
+  const display = pair.current.styles.display;
+  if (display !== undefined) return INLINE_DISPLAYS.has(display);
   if (kids.length === 0) return false;
   const left = Math.min(...kids.map((k) => k.box.x));
   const right = Math.max(...kids.map((k) => k.box.x + k.box.width));
-  return Math.abs(left - box.x) <= UNION_TOLERANCE_PX && Math.abs(right - (box.x + box.width)) <= UNION_TOLERANCE_PX;
+  return Math.abs(left - pair.current.box.x) <= UNION_TOLERANCE_PX && Math.abs(right - (pair.current.box.x + pair.current.box.width)) <= UNION_TOLERANCE_PX;
+}
+
+function pixels(value: string | undefined): number | null {
+  const match = value?.match(/^(-?\d+(\.\d+)?)px$/);
+  return match ? Number(match[1]) : null;
 }

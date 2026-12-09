@@ -11,6 +11,8 @@ export interface Project {
   platform: string | null;
   type: string | null;
   category: string | null;
+  // single_baseline or git_branching: what later builds are compared against. Set when the project is created.
+  baselineStrategy: string | null;
   buildCount: number | null;
   latestBuildStatus: string | null;
 }
@@ -95,6 +97,12 @@ export interface Screenshot {
   document: DocumentPage | null;
   // Kept only for endpoints that require it (AI diff); never returned to the agent.
   currentUrl: string | null;
+  // Differs whenever SmartUI has rewritten something stored for this screenshot: a new upload under the same build
+  // name, a new comparison (also after a region change), a baseline that was replaced. Files kept for one revision
+  // are not trusted for another. Never returned to the agent.
+  revision: string;
+  // When this row was read from SmartUI: a file confirmed after that is at least as new as the row.
+  listedAt: number;
 }
 
 export interface DocumentPage {
@@ -103,7 +111,8 @@ export interface DocumentPage {
 }
 
 export interface BuildScreenshots {
-  build: Pick<Build, 'id' | 'name'>;
+  // type is the kind of build (omni, pdf, smartui-cli, ...); category is the project's (web, app, omni, pdf), as the screenshot list reports them.
+  build: Pick<Build, 'id' | 'name'> & { type?: string | null; category?: string | null };
   screenshots: Screenshot[];
 }
 

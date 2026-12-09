@@ -32,6 +32,8 @@ export function screenshot(overrides: Partial<Screenshot> = {}): Screenshot {
     artefacts: { current: `${BUILD_PREFIX}/base-screenshots/pricing.png`, baseline: null, diff: null, baselineDiff: null },
     document: null,
     currentUrl: `https://cdn.example.com/${BUILD_PREFIX}/base-screenshots/pricing.png`,
+    revision: 'r1',
+    listedAt: 0,
     ...overrides,
   };
 }

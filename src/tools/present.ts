@@ -13,6 +13,7 @@ export function presentProject(project: Project) {
     platform: project.platform,
     project_type: project.type,
     category: project.category,
+    baseline_strategy: project.baselineStrategy,
     build_count: project.buildCount,
     latest_build_status: project.latestBuildStatus,
   };
@@ -31,7 +32,8 @@ export function presentNetworkErrors(errors: readonly NetworkError[]): { network
 
 export const failedToLoad = (errors: readonly NetworkError[]) => (errors.length > 0 ? ` ${errors.length} resource(s) failed to load on this page (network_errors).` : '');
 
-export function presentBuild(build: Build) {
+// url is the build's address in the dashboard, when it is known.
+export function presentBuild(build: Build, url: string | null = null) {
   return {
     build_id: build.id,
     build_number: build.number,
@@ -45,6 +47,7 @@ export function presentBuild(build: Build) {
     created_at: build.createdAt,
     comparison_strategy: build.comparisonStrategy,
     network_error_count: build.networkErrors,
+    ...(url ? { dashboard_url: url } : {}),
   };
 }
 

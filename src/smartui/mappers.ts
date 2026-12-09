@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { artefactKeyFromUrl, comparisonIdFromKey } from '../domain/artefact-path.js';
 import type { Build, DocumentPage, Project, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import type { BuildDto, ProjectDto, ScreenshotDto } from './dto.js';
@@ -10,6 +11,7 @@ export function toProject(dto: ProjectDto): Project {
     platform: dto.platform ?? null,
     type: dto.projectType ?? null,
     category: dto.projectCategory ?? null,
+    baselineStrategy: dto.baselineStrategy || null,
     buildCount: dto.total ?? null,
     latestBuildStatus: dto.recentBuildStatus?.status ?? null,
   };
@@ -33,7 +35,7 @@ export function toBuild(dto: BuildDto): Build {
   };
 }
 
-export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null): Screenshot {
+export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null, listedAt = 0): Screenshot {
   // Smart Ignore comparisons have no compared_image; their diff image is captured_diff.
   const diffKey = artefactKeyFromUrl(dto.compared_image) ?? artefactKeyFromUrl(dto.captured_diff);
   return {
@@ -53,7 +55,35 @@ export function toScreenshot(dto: ScreenshotDto, buildType: string | null = null
     },
     document: toDocumentPage(dto.screenshot_name ?? '', dto.browser_name ?? null, buildType),
     currentUrl: dto.captured_image ?? null,
+    revision: revisionOf(dto),
+    listedAt,
   };
+}
+
+// What SmartUI changes on a screenshot's row when it rewrites a stored file. A new upload moves the capture time and
+// the x counter on the image link; a new comparison gets a new id and time, or for Smart Ignore new diff images and
+// times; a replaced baseline changes the baseline link's file, buildId or x. Only those parts of a link are read, so
+// a host change alone is not a revision. Hashed: it is kept beside every file and in review files.
+function revisionOf(dto: ScreenshotDto): string {
+  const parts = [
+    dto.captured_image_timestamp,
+    dto.compared_image_timestamp,
+    dto.captured_diff_timestamp,
+    dto.baseline_diff_timestamp,
+    dto.compared_image_id,
+    ...[dto.captured_image, dto.baseline_image, dto.compared_image, dto.captured_diff, dto.baseline_diff].map(linkVersion),
+  ];
+  return createHash('sha256').update(parts.map((part) => part ?? '').join('|')).digest('hex').slice(0, 20);
+}
+
+function linkVersion(url: string | null | undefined): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    return [parsed.pathname, parsed.searchParams.get('buildId') ?? '', parsed.searchParams.get('x') ?? ''].join('?');
+  } catch {
+    return url;
+  }
 }
 
 // A PDF page is named "<document>#<page>". Legacy PDF builds hold only pages; in an omni build a page row carries its

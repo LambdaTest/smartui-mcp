@@ -1,4 +1,5 @@
 import type { z } from 'zod/v4';
+import type { DashboardLinks } from '../domain/dashboard.js';
 import type { Logger } from '../logging/logger.js';
 import type { ActionsService } from '../services/actions-service.js';
 import type { EvidenceService } from '../services/evidence-service.js';
@@ -21,6 +22,7 @@ export interface ToolContext {
   actions: ActionsService;
   history: HistoryService;
   files: LocalFilesService;
+  links: DashboardLinks;
   log: Logger;
 }
 
