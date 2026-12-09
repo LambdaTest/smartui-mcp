@@ -130,6 +130,46 @@ describe('smartui_ai_summary_action', () => {
     expect(ctx.api.aiActions).toEqual([{ kind: 'approve', id: 'g1' }]);
   });
 
+  it('refuses a group approve or reject that would overturn a screenshot decided by name, in every write mode (TE-39748)', async () => {
+    for (const writes of ['confirm', 'auto'] as const) {
+      const ctx = withSummary(writes);
+      ctx.api.screenshots = {
+        build: { id: BUILD_ID, name: 'release-42' },
+        screenshots: [screenshot({ id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', status: 'approved' }), screenshot({ id: 'ss-2', name: 'Account', browser: 'firefox', viewport: '1280', status: 'changes_found' })],
+      };
+      const refused = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'reject_group', group_id: 'g1' }, { confirm: async () => 'accepted' });
+      expect(data(refused).error).toMatchObject({
+        code: 'invalid_input',
+        message: expect.stringContaining('1 of the 2 screenshot(s) of group "Balance changed" already have another decision: "Account" (chrome 1280, approved)'),
+        hint: expect.stringContaining('include_decided: true'),
+      });
+      expect(ctx.api.aiActions).toEqual([]);
+    }
+  });
+
+  it('overturns a decided screenshot only when told to, says so, and names it again on undo (TE-39748)', async () => {
+    const ctx = withSummary();
+    ctx.api.screenshots = {
+      build: { id: BUILD_ID, name: 'release-42' },
+      screenshots: [screenshot({ id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', status: 'approved' }), screenshot({ id: 'ss-2', name: 'Account', browser: 'firefox', viewport: '1280', status: 'changes_found' })],
+    };
+    const asked: string[] = [];
+    const confirm = async (a: string) => (asked.push(a), 'accepted' as const);
+    const result = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'reject_group', group_id: 'g1', include_decided: true }, { confirm });
+    expect(asked[0]).toContain('1 of them already have another decision and will be rejected too: "Account" (chrome 1280, approved).');
+    expect(ctx.api.aiActions).toEqual([{ kind: 'reject', id: 'g1' }]);
+    expect(data(result).overturned).toEqual([{ screenshot_id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', status_before: 'approved' }]);
+    expect(text(result)).toContain('including 1 that had another decision before');
+    // SmartUI's undo puts ss-1 back to changes found, not to the approval it had.
+    const undone = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'undo', action_id: 'act-1' }, { confirm });
+    expect(data(undone).decided_before_action).toEqual([{ screenshot_id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', status_before: 'approved' }]);
+    expect(text(undone)).toContain('had a decision before the group action');
+    // A screenshot already rejected is not "another decision" for a reject.
+    ctx.api.screenshots.screenshots[0] = screenshot({ id: 'ss-1', name: 'Account', browser: 'chrome', viewport: '1280', status: 'rejected' });
+    const again = await ctx.registry.call('smartui_ai_summary_action', { ...at, action: 'reject_group', group_id: 'g1' }, { confirm });
+    expect(data(again).overturned).toBeUndefined();
+  });
+
   it('says in the question that an ignore rule is not an ignore region', async () => {
     const ctx = withSummary();
     const asked: string[] = [];

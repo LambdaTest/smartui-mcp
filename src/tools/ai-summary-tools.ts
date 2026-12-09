@@ -2,7 +2,8 @@ import { z } from 'zod/v4';
 import { ID_PATTERN } from '../constants/index.js';
 import { InvalidInputError, NotFoundError } from '../errors.js';
 import { defineTool, READ_ONLY, type Described, type ToolContext } from '../mcp/tool.js';
-import type { AISummaryView } from '../services/actions-service.js';
+import type { ActionsService, AISummaryView } from '../services/actions-service.js';
+import type { Screenshot } from '../domain/types.js';
 import { requireFound, type AIIgnoreRule, type AISummaryChange } from '../smartui/smartui-api.js';
 import { quoted } from './action-tools.js';
 import { buildId, projectId, screenshotId } from './inputs.js';
@@ -156,6 +157,12 @@ const actionInput = z
     change_id: anId('change_id').describe('For ignore_change: change_id of one change from smartui_get_ai_diff'),
     action_id: anId('action_id').describe('For undo: from the result of the action, or action_taken on a group or change'),
     rule_id: anId('rule_id').describe('For delete_rule: from action list_rules'),
+    include_decided: z
+      .boolean()
+      .optional()
+      .describe(
+        "For approve_group and reject_group: true to go ahead when some of the group's screenshots already have another decision, which the group action changes too. Refused otherwise",
+      ),
   })
   .strict();
 
@@ -182,6 +189,29 @@ function idFor(input: ActionInput): string {
   return value;
 }
 
+// The group's screenshots that already have another decision would be overturned by the group action, which SmartUI
+// applies to the whole group. That is refused unless include_decided says to go ahead, as for a status change by name.
+async function groupDecision(actions: ActionsService, input: ActionInput, groupId: string, decision: 'approve' | 'reject') {
+  const found = await actions.aiGroupDecision(input.project_id, input.build_id, groupId, decision);
+  if (found.overturned.length > 0 && !input.include_decided) {
+    throw new InvalidInputError(
+      `${found.overturned.length} of the ${found.group.screenshots.length} screenshot(s) of group ${quoted(found.group.title)} already have another decision: ${decidedList(found.overturned)}. The group action ${decision === 'approve' ? 'approves' : 'rejects'} every screenshot of the group, so they would be ${decision === 'approve' ? 'approved' : 'rejected'} too. Nothing was changed.`,
+      `Pass include_decided: true to change them as well, or decide the other screenshots by name with smartui_set_screenshot_status, which leaves decided screenshots alone.`,
+    );
+  }
+  return found;
+}
+
+function decidedList(screenshots: readonly Screenshot[]): string {
+  const shown = screenshots.slice(0, 20).map((s) => `${quoted(s.name)} (${[s.browser, s.viewport].filter(Boolean).join(' ')}, ${s.status})`);
+  const more = screenshots.length - shown.length;
+  return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
+function presentDecided(screenshot: Screenshot) {
+  return { screenshot_id: screenshot.id, name: screenshot.name, browser: screenshot.browser, viewport: screenshot.viewport, status_before: screenshot.status };
+}
+
 function shotsOf(group: AISummaryChange): string {
   const shown = group.screenshots.slice(0, 20).map((s) => `${quoted(s.name)} (${[s.browser, s.viewport].filter(Boolean).join(' ')})`);
   const more = group.screenshots.length - shown.length;
@@ -202,11 +232,12 @@ async function describeAction(input: ActionInput, context: ToolContext): Promise
     }
     case 'approve_group':
     case 'reject_group': {
-      const { build, group } = await actions.aiGroup(...at, id);
       const approve = input.action === 'approve_group';
+      const { build, group, overturned } = await groupDecision(actions, input, id, approve ? 'approve' : 'reject');
+      const overturning = overturned.length > 0 ? ` ${overturned.length} of them already have another decision and will be ${approve ? 'approved' : 'rejected'} too: ${decidedList(overturned)}.` : '';
       // A group can cover every changed screenshot, so it is a bulk change: a no-confirmation client may not self-confirm it, and the question is bound to these screenshot ids.
       return {
-        action: `${approve ? 'Approve' : 'Reject'} the ${group.screenshots.length} screenshot(s) of the AI summary group ${quoted(group.title)}. ${approve ? 'Their changes are accepted.' : 'Their changes are marked as bugs.'} A screenshot is approved or rejected as a whole, with every change on it, not only this group's. Build: ${quoted(build.name || build.id)}. Screenshots: ${shotsOf(group)}.`,
+        action: `${approve ? 'Approve' : 'Reject'} the ${group.screenshots.length} screenshot(s) of the AI summary group ${quoted(group.title)}. ${approve ? 'Their changes are accepted.' : 'Their changes are marked as bugs.'}${overturning} A screenshot is approved or rejected as a whole, with every change on it, not only this group's. Build: ${quoted(build.name || build.id)}. Screenshots: ${shotsOf(group)}.`,
         plan: { screenshotIds: group.screenshots.map((s) => s.id) },
         bulk: true,
       };
@@ -245,7 +276,9 @@ export const aiSummaryAction = defineTool({
   description:
     'One action on a build\'s AI summary, chosen with action. generate makes the summary when none is stored (spends ' +
     'AI credits; waits up to 40 seconds). approve_group and reject_group approve or reject every screenshot of one ' +
-    'group, as a whole screenshot each. ignore_group and ignore_change make an AI ignore rule, which leaves matching ' +
+    'group, as a whole screenshot each; when some of them already have another decision it is refused unless ' +
+    'include_decided is true, and the result lists the ones it changed. Undo returns every screenshot of the action ' +
+    'to changes found and names those that had a decision before. ignore_group and ignore_change make an AI ignore rule, which leaves matching ' +
     'changes out of the AI summary of later builds; it is not an ignore region and does not change how screenshots ' +
     'are compared or their status. undo takes back an approve, reject or ignore by its action_id. delete_rule ' +
     'deletes a rule, and list_rules lists the project\'s rules without changing anything. Each action takes exactly ' +
@@ -265,16 +298,21 @@ export const aiSummaryAction = defineTool({
       case 'reject_group':
       case 'ignore_group': {
         const decision = input.action === 'approve_group' ? 'approve' : input.action === 'reject_group' ? 'reject' : 'ignore';
-        const { group } = await actions.aiGroup(input.project_id, input.build_id, id);
+        // Checked here as well as in the question: with writes set to auto there is no question.
+        const { group, overturned } =
+          decision === 'ignore' ? { ...(await actions.aiGroup(input.project_id, input.build_id, id)), overturned: [] as Screenshot[] } : await groupDecision(actions, input, id, decision);
         const done = await api.aiGroupAction({ projectId: input.project_id, buildId: input.build_id, groupId: id, action: decision });
+        actions.rememberOverturned(done.actionId, overturned);
         const did = decision === 'ignore' ? `Made an AI ignore rule from group ${quoted(group.title)}` : `${decision === 'approve' ? 'Approved' : 'Rejected'} the ${done.screenshotIds.length} screenshot(s) of group ${quoted(group.title)}`;
+        const overturnedNote = overturned.length > 0 ? `, including ${overturned.length} that had another decision before (${decidedList(overturned)})` : '';
         return {
-          summary: `${did}${done.finished ? '' : '; SmartUI is still applying it, so read the build again in a minute'}. To take it back: action undo with action_id ${done.actionId}.`,
+          summary: `${did}${overturnedNote}${done.finished ? '' : '; SmartUI is still applying it, so read the build again in a minute'}. To take it back: action undo with action_id ${done.actionId}.`,
           data: {
             action: input.action,
             action_id: done.actionId,
             group_id: id,
             screenshot_ids: done.screenshotIds,
+            ...(overturned.length > 0 ? { overturned: overturned.map(presentDecided) } : {}),
             ...(done.ruleId ? { rule_id: done.ruleId, note: RULE_IS_NOT_A_REGION } : {}),
             ...(done.finished ? {} : { still_applying: true }),
           },
@@ -290,7 +328,17 @@ export const aiSummaryAction = defineTool({
       case 'undo': {
         const result = await api.aiUndoAction(input.project_id, id);
         const back = result.reverted.length + result.skipped.length > 0 ? ` ${result.reverted.length} screenshot(s) went back to changes found; ${result.skipped.length} were left because someone changed them since.` : '';
-        return { summary: `Undid action ${id}.${back}`, data: { action: input.action, action_id: id, reverted_screenshot_ids: result.reverted, left_as_they_are: result.skipped } };
+        // SmartUI returns every screenshot to changes found, so one that had a decision before the group action has lost it.
+        const reverted = new Set(result.reverted);
+        const lost = actions.overturnedByAction(id).filter((s) => reverted.has(s.id));
+        const lostNote =
+          lost.length > 0
+            ? ` ${lost.length} of them had a decision before the group action (${decidedList(lost)}) and are now changes found, not that decision; decide them again with smartui_set_screenshot_status if it still holds.`
+            : '';
+        return {
+          summary: `Undid action ${id}.${back}${lostNote}`,
+          data: { action: input.action, action_id: id, reverted_screenshot_ids: result.reverted, left_as_they_are: result.skipped, ...(lost.length > 0 ? { decided_before_action: lost.map(presentDecided) } : {}) },
+        };
       }
       case 'list_rules': {
         const rules = await api.listAIIgnoreRules(input.project_id);
