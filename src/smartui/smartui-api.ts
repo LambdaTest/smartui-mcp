@@ -374,7 +374,6 @@ export class DesSmartUIApi implements SmartUIApi {
         name: dto.build?.name ?? '',
         type: dto.build?.build_type ?? null,
         category: dto.project?.projectCategory || null,
-        comparisonStrategy: dto.build?.comparisonStrategy ?? null,
       },
       screenshots: (dto.screenshots ?? []).map((row) => toScreenshot(row, dto.build?.build_type ?? null, listedAt)),
     };
@@ -441,7 +440,8 @@ export class DesSmartUIApi implements SmartUIApi {
     // One request: SmartUI does the whole build's work for every page it serves, so pages would multiply the cost.
     const value = detached(async () => {
       const raw = await this.http.json('GET', API_PATH.TESTINFO, { query: { projectId, buildId, offset: 0, limit: LAYOUT_MODE_MAX_NAMES } });
-      const data = parse(testinfoDto, raw, API_PATH.TESTINFO).data;
+      const dto = parse(testinfoDto, raw, API_PATH.TESTINFO);
+      const data = dto.data;
       const names: string[] = [];
       const layout: string[] = [];
       for (const shot of data?.Screenshots ?? []) {
@@ -450,7 +450,7 @@ export class DesSmartUIApi implements SmartUIApi {
         names.push(name);
         if (parseIgnoreTypes(shot.ignoreType).includes('layout')) layout.push(name);
       }
-      return { names, layout, complete: typeof data?.total !== 'number' || names.length >= data.total };
+      return { names, layout, complete: typeof dto.total !== 'number' || names.length >= dto.total };
     });
     this.layoutModes.set(key, { at: this.now(), value });
     value.catch(() => this.layoutModes.delete(key));

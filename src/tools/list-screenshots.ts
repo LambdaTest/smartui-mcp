@@ -36,20 +36,24 @@ export const listScreenshots = defineTool({
   async run(args, { api, links }) {
     const latest = args.build_id ? null : requireFound(await api.getLatestBuild(args.project_id), `Project ${args.project_id} has no builds.`);
     const buildId = args.build_id ?? latest!.id;
-    const [{ build, screenshots }, gdpr, modes] = await Promise.all([
-      api.getBuildScreenshots(args.project_id, buildId, undefined, { fresh: true }),
-      api.projectGdpr(args.project_id),
-      // Without it each row just has no comparison field; the list itself does not depend on it.
-      api.getLayoutModeNames(args.project_id, buildId).catch((error: unknown) => {
+    // Without these each row just has no comparison field; the list itself does not depend on them.
+    const optional = <T>(read: Promise<T>) =>
+      read.catch((error: unknown) => {
         if (error instanceof AppError && error.code === ErrorCode.Cancelled) throw error;
         return null;
-      }),
+      });
+    const [{ build, screenshots }, gdpr, modes, stored] = await Promise.all([
+      api.getBuildScreenshots(args.project_id, buildId, undefined, { fresh: true }),
+      api.projectGdpr(args.project_id),
+      optional(api.getLayoutModeNames(args.project_id, buildId)),
+      // The build endpoint's strategy, which the diff tools go by; the screenshot list reports it differently.
+      latest ? Promise.resolve(latest) : optional(api.getBuild(args.project_id, buildId)),
     ]);
     // Read in part (a very large build), the modes are left out rather than guessed.
-    const known = modes?.complete ? modes : null;
+    const known = modes?.complete && stored ? modes : null;
     const layoutNames = new Set(known?.layout ?? []);
     // A page of a PDF is never compared in layout mode.
-    const comparisonOf = (screenshot: Screenshot) => (!screenshot.document && layoutNames.has(screenshot.name) ? 'layout' : defaultComparison(build.comparisonStrategy));
+    const comparisonOf = (screenshot: Screenshot) => (!screenshot.document && layoutNames.has(screenshot.name) ? 'layout' : defaultComparison(stored?.comparisonStrategy));
     // An omni build is in an omni project, which keeps its links should a response not name the project.
     const at = { projectId: args.project_id, buildId, category: build.category ?? (build.type === 'omni' ? 'omni' : null), gdpr };
     const buildUrl = links.build(at, build.name || latest?.name || '');

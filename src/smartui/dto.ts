@@ -102,7 +102,7 @@ export const screenshotDto = z.object({
 
 export const buildScreenshotsDto = z.object({
   screenshots: z.array(screenshotDto).nullish(),
-  build: z.object({ build_id: str, name: str, build_type: str, comparisonStrategy: str }).nullish(),
+  build: z.object({ build_id: str, name: str, build_type: str }).nullish(),
   project: z.object({ projectCategory: str }).nullish(),
 });
 
@@ -129,10 +129,10 @@ const rawRegion = z.object({
 const mappingSide = z.object({ screenshotId: str, rectangles: z.array(rawRegion).nullish(), baselineRectangles: z.array(rawRegion).nullish() }).nullish();
 
 export const testinfoDto = z.object({
+  // How many screenshot names the build has, whatever page was asked for; at the top level, not inside data.
+  total: num,
   data: z
     .object({
-      // How many screenshot names the build has, whatever page was asked for.
-      total: num,
       Screenshots: z
         .array(
           z.object({

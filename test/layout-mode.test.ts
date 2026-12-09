@@ -15,7 +15,7 @@ function setup(layout: string[] | null, strategy = 'p2p') {
   ctx.api.latest = build({ id: BID, name: 'g2-changes', comparisonStrategy: strategy });
   ctx.api.builds.set(BID, ctx.api.latest);
   ctx.api.screenshots = {
-    build: { id: BID, name: 'g2-changes', type: 'omni', category: 'omni', comparisonStrategy: strategy },
+    build: { id: BID, name: 'g2-changes', type: 'omni', category: 'omni' },
     screenshots: ['Checkout', 'Checkout layout', 'Pricing layout'].map((name, i) => screenshot({ id: `ss-${i}`, name, status: 'changes_found' })),
   };
   ctx.api.layoutModeNames = layout;
@@ -91,7 +91,7 @@ describe('reading the layout-mode names', () => {
 
   it('reads every name in one request, reads the ignore types, and reuses the answer', async () => {
     const shots = Array.from({ length: 60 }, (_, i) => ({ screenshotname: `page-${i}`, ignoreType: i === 3 ? '["layout"]' : i === 4 ? '["images"]' : i === 59 ? '["layout","text"]' : '' }));
-    const { api: smartui, urls } = api({ data: { total: 60, Screenshots: shots } });
+    const { api: smartui, urls } = api({ total: 60, data: { Screenshots: shots } });
     const modes = await smartui.getLayoutModeNames(P, BID);
     expect(modes).toMatchObject({ complete: true, layout: ['page-3', 'page-59'] });
     expect(modes.names).toHaveLength(60);
@@ -102,7 +102,7 @@ describe('reading the layout-mode names', () => {
   });
 
   it('says when the build has more names than one request returned', async () => {
-    const { api: smartui } = api({ data: { total: 1200, Screenshots: [{ screenshotname: 'a', ignoreType: '' }] } });
+    const { api: smartui } = api({ total: 1200, data: { Screenshots: [{ screenshotname: 'a', ignoreType: '' }] } });
     expect((await smartui.getLayoutModeNames(P, BID)).complete).toBe(false);
   });
 });
