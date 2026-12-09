@@ -1,7 +1,7 @@
 import type { ElementPair } from '../domain/dom-diff.js';
 import { pairElements } from '../domain/dom-diff.js';
 import type { PageElement } from '../domain/elements.js';
-import type { Build, Screenshot } from '../domain/types.js';
+import type { Box, Build, Screenshot } from '../domain/types.js';
 import { NotFoundError } from '../errors.js';
 import { pairTextElements } from '../pdf/pair-text.js';
 import type { SmartUIApi } from '../smartui/smartui-api.js';
@@ -34,6 +34,8 @@ export type HistoryPattern = 'stable' | 'changes_every_build' | 'new_in_this_bui
 export interface ElementHistory {
   elementId: string;
   tag: string;
+  // Where the element is on the screenshot of the build asked about (on its baseline, for one removed in this build).
+  box: Box;
   // Newest first; the first entry is the build asked about.
   values: ElementValue[];
   differentIn: number;
@@ -55,6 +57,8 @@ export interface ScreenshotHistory {
   elementsFrom: 'given' | 'changed_in_this_build' | 'none';
   unknownElementIds: string[];
   pageDataAvailable: boolean;
+  // Changed elements left out of a read that was not given ids, because one read follows a limited number.
+  changedElementsLeftOut: number;
 }
 
 export interface HistoryServiceDeps {
@@ -79,9 +83,9 @@ export class HistoryService {
     for (const build of earlier) builds.push({ build, screenshot: await this.sameScreenshot(ref.projectId, build, screenshot) });
 
     const [current, baseline] = await Promise.all([this.deps.evidence.elementsOf(screenshot, 'current'), this.deps.evidence.elementsOf(screenshot, 'baseline')]);
-    const { targets, from, unknown } = await this.targets(screenshot, current, baseline, options.elementIds);
+    const { targets, from, unknown, leftOut } = await this.targets(screenshot, current, baseline, options.elementIds);
     const elements = targets.length > 0 ? await this.elementHistories(screenshot, targets, { current, baseline }, builds) : [];
-    return { screenshot, builds, elements, elementsFrom: targets.length > 0 ? from : 'none', unknownElementIds: unknown, pageDataAvailable: current !== null };
+    return { screenshot, builds, elements, elementsFrom: targets.length > 0 ? from : 'none', unknownElementIds: unknown, pageDataAvailable: current !== null, changedElementsLeftOut: leftOut };
   }
 
   // The given build followed by the builds created before it on the same branch, newest first.
@@ -115,7 +119,7 @@ export class HistoryService {
     current: PageElement[] | null,
     baseline: PageElement[] | null,
     elementIds: readonly string[] | undefined,
-  ): Promise<{ targets: Target[]; from: 'given' | 'changed_in_this_build'; unknown: string[] }> {
+  ): Promise<{ targets: Target[]; from: 'given' | 'changed_in_this_build'; unknown: string[]; leftOut: number }> {
     // A removed element is looked up on the baseline side: on the current side its xpath now points at the sibling that took its place.
     const find = (id: string, prefer: 'current' | 'baseline' = 'current'): Target | null => {
       for (const side of prefer === 'baseline' ? (['baseline', 'current'] as const) : (['current', 'baseline'] as const)) {
@@ -127,9 +131,9 @@ export class HistoryService {
     if (elementIds?.length) {
       const ids = [...new Set(elementIds)];
       const targets = ids.map((id) => find(id));
-      return { targets: targets.filter((t): t is Target => t !== null), from: 'given', unknown: ids.filter((_, i) => targets[i] === null) };
+      return { targets: targets.filter((t): t is Target => t !== null), from: 'given', unknown: ids.filter((_, i) => targets[i] === null), leftOut: 0 };
     }
-    if (!current || !baseline) return { targets: [], from: 'changed_in_this_build', unknown: [] };
+    if (!current || !baseline) return { targets: [], from: 'changed_in_this_build', unknown: [], leftOut: 0 };
     // Without ids, the question is about what changed in this build: is each of those a one-off or a habit?
     const { areas } = await this.deps.evidence.areas(screenshot);
     const dom = await this.deps.evidence.domChanges(screenshot, areas);
@@ -139,8 +143,8 @@ export class HistoryService {
         if (OWN_CONTENT_KINDS.has(change.kind) && !change.knockOn && !wanted.has(change.elementId)) wanted.set(change.elementId, change.kind === 'missing' ? 'baseline' : 'current');
       }
     }
-    const targets = [...wanted].map(([id, side]) => find(id, side)).filter((t): t is Target => t !== null).slice(0, HISTORY.MAX_ELEMENTS);
-    return { targets, from: 'changed_in_this_build', unknown: [] };
+    const found = [...wanted].map(([id, side]) => find(id, side)).filter((t): t is Target => t !== null);
+    return { targets: found.slice(0, HISTORY.MAX_ELEMENTS), from: 'changed_in_this_build', unknown: [], leftOut: Math.max(0, found.length - HISTORY.MAX_ELEMENTS) };
   }
 
   private async elementHistories(
@@ -183,7 +187,7 @@ function valueOf(build: Build, element: PageElement | null): ElementValue {
 
 const signature = (value: ElementValue) => (value.state === 'present' ? `present|${value.text ?? ''}` : 'absent');
 
-export function summarise(element: Pick<PageElement, 'elementId' | 'tag'>, values: ElementValue[]): ElementHistory {
+export function summarise(element: Pick<PageElement, 'elementId' | 'tag' | 'box'>, values: ElementValue[]): ElementHistory {
   const known = values.filter((v) => v.state === 'present' || v.state === 'absent');
   const differs = known.slice(1).map((value, i) => signature(value) !== signature(known[i]!));
   const differentIn = differs.filter(Boolean).length;
@@ -198,5 +202,5 @@ export function summarise(element: Pick<PageElement, 'elementId' | 'tag'>, value
           : differentIn === 1 && differs[0] === true && values[0] === known[0]
             ? 'new_in_this_build'
             : 'changes_sometimes';
-  return { elementId: element.elementId, tag: element.tag, values, differentIn, compared, pattern };
+  return { elementId: element.elementId, tag: element.tag, box: element.box, values, differentIn, compared, pattern };
 }

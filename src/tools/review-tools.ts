@@ -76,8 +76,9 @@ export const submitReviewFinding = defineTool({
     'every run; reason must say what it is and why it varies, with an optional region to mask). Refused until the ' +
     'evidence the review asks for was fetched with smartui_get_change_evidence; a group from the AI summary needs it ' +
     'for one screenshot of every page in the group. dynamic is also refused until smartui_get_screenshot_history ' +
-    'was read for those screenshots, when that history shows the content changed only once, and for moves ' +
-    'over 3px. Saved in the local review file only.',
+    'was read for those screenshots, unless that history shows the changed text differed between builds at least ' +
+    'twice (a text that changed once, or a project with too few earlier builds, is not dynamic), and for moves over ' +
+    '3px. Saved in the local review file only.',
   input: z
     .object({
       project_id: projectId,
@@ -123,9 +124,10 @@ export const finishReview = defineTool({
     'Get the outcome of a review: fail when any change is a bug, pass when every change is expected or dynamic, ' +
     'needs_person otherwise. Lists each distinct change once with its verdict, and the proposed actions for the user ' +
     'to confirm before they are carried out: screenshots to reject, and, once every group is judged, screenshots to ' +
-    'approve, regions given with a dynamic finding, and propose_regions_for, the areas of the other dynamic changes ' +
-    'to pass to smartui_propose_regions for regions on the page elements. While groups are unjudged, or when the ' +
-    'build changed after the review was planned, approvals and regions are left out and withheld says why. Read-only.',
+    'approve, regions given with a dynamic finding, and propose_regions_for: the other dynamic changes, each as the ' +
+    'screenshot_id, area_ids and (when known) element_ids to pass to smartui_propose_regions for regions on the page ' +
+    'elements. While groups are unjudged, approvals and regions are left out; when the build changed after the ' +
+    'review was planned, nothing is proposed and the outcome is needs_person. withheld says why and what to do. Read-only.',
   input: z.object({ project_id: projectId, build_id: buildId }).strict(),
   hints: { readOnly: true, destructive: false, idempotent: true, openWorld: false },
   async run(input, context) {
@@ -136,7 +138,7 @@ export const finishReview = defineTool({
     const scopeNote = scopeLabel ? ` Scope: ${scopeLabel}.` : '';
     return {
       summary: `Review of ${file.buildName || input.build_id}:${scopeNote} ${summary.outcome}. ${summary.reviewed} of ${summary.total} change group(s) judged; propose rejecting ${summary.reject.length}${
-        summary.withheld ? `. ${summary.withheld}` : `, approving ${summary.approve.length}, adding ${summary.regions.length} region(s) and asking smartui_propose_regions about ${summary.regionAreas.length} screenshot(s).`
+        summary.withheld ? `. ${summary.withheld}` : `, approving ${summary.approve.length}, adding ${summary.regions.length} region(s) and asking smartui_propose_regions about ${summary.regionAreas.length} dynamic change(s).`
       }`,
       data: {
         outcome: summary.outcome,
@@ -157,7 +159,7 @@ export const finishReview = defineTool({
           approve_screenshot_ids: summary.approve,
           reject_screenshot_ids: summary.reject,
           regions: summary.regions.map((r) => ({ screenshot_id: r.screenshotId, rect: r.rect, group_id: r.groupId })),
-          propose_regions_for: summary.regionAreas.map((r) => ({ screenshot_id: r.screenshotId, area_ids: r.areaIds, group_id: r.groupId })),
+          propose_regions_for: summary.regionAreas.map((r) => ({ screenshot_id: r.screenshotId, area_ids: r.areaIds, ...(r.elementIds.length > 0 ? { element_ids: r.elementIds } : {}), group_id: r.groupId })),
           ...(summary.withheld ? { withheld: summary.withheld } : {}),
         },
         needs_person: summary.needsPerson.map((n) => ({ group_id: n.groupId, why: n.why })),

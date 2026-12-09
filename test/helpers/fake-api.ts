@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ArtefactRead } from '../../src/artefacts/artefact-store.js';
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
@@ -28,6 +29,7 @@ export class FakeSmartUIApi implements SmartUIApi {
   screenshots: BuildScreenshots = { build: { id: '', name: '' }, screenshots: [] };
   readonly artefacts = new Map<string, Buffer>();
   readonly artefactRequests: string[] = [];
+  readonly artefactDownloads: string[] = [];
   mappings: ScreenshotMapping[] = [];
   // Set to answer per screenshot name; otherwise every name gets `mappings`.
   mappingsFor: ((screenshotName: string) => ScreenshotMapping[]) | null = null;
@@ -76,9 +78,14 @@ export class FakeSmartUIApi implements SmartUIApi {
     return this.artefacts.get(key) ?? null;
   }
 
-  async readArtefact(key: string): Promise<ArtefactRead> {
+  // As the storage behind SmartUI does: a version per content, and no bytes for a caller that already has that version.
+  async readArtefact(key: string, knownVersion: string | null = null): Promise<ArtefactRead> {
     const bytes = await this.getArtefact(key);
-    return bytes ? { status: 'fresh', bytes, version: null } : { status: 'missing' };
+    if (!bytes) return { status: 'missing' };
+    const version = `"${createHash('sha1').update(bytes).digest('hex')}"`;
+    if (knownVersion === version) return { status: 'unchanged' };
+    this.artefactDownloads.push(key);
+    return { status: 'fresh', bytes, version };
   }
 
   async getScreenshotMappings(_projectId: string, _buildId: string, screenshotName: string): Promise<ScreenshotMapping[]> {

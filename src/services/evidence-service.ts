@@ -149,6 +149,14 @@ export class EvidenceService {
     return { boxes, areas, source };
   }
 
+  // What this service remembers between calls, dropped when the user clears the local files: the files themselves
+  // are gone then, and an answer worked out from them should not outlive them.
+  forgetAll(): void {
+    this.builds.clear();
+    this.strictBoxes.clear();
+    this.mappings.clear();
+  }
+
   // Regions change the comparison, so what was read for a screenshot name is dropped when its regions are saved. The
   // server also recomputes the screenshot's diff boxes, so the cached copies of those artefacts are invalidated too.
   async forgetRegions(buildId: string, screenshot: Screenshot): Promise<void> {
@@ -250,6 +258,7 @@ export class EvidenceService {
       if (!a || !b) return null;
       return { baseline: [], current: await this.deps.differ.diffBoxes(a, b) };
     });
+    for (const key of this.strictBoxes.keys()) if (key.startsWith(`${screenshot.id}|`)) this.strictBoxes.delete(key);
     this.strictBoxes.set(cacheKey, { at: Date.now(), value });
     value.catch(() => this.strictBoxes.delete(cacheKey));
     return raceCancel(value);

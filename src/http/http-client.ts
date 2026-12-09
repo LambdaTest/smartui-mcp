@@ -82,10 +82,6 @@ export class HttpClient {
     return location;
   }
 
-  async downloadSignedUrl(url: string, maxBytes: number = HTTP.MAX_ARTEFACT_BYTES): Promise<Buffer> {
-    return (await this.downloadIfChanged(url, null, maxBytes))?.bytes ?? Buffer.alloc(0);
-  }
-
   // The file with its version tag, or null when it still has the version the caller holds, in which case nothing is sent.
   async downloadIfChanged(url: string, knownVersion: string | null, maxBytes: number = HTTP.MAX_ARTEFACT_BYTES): Promise<{ bytes: Buffer; version: string | null } | null> {
     assertArtefactHost(url);

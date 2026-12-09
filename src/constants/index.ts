@@ -52,8 +52,10 @@ export const CACHE = {
   MAX_AGE_MS: 7 * 24 * 60 * 60 * 1000,
   // The size limit is applied again each time this much has been written.
   PRUNE_EVERY_BYTES: 64 * 1024 * 1024,
-  // A kept file whose screenshot row has not changed is still checked against SmartUI once it has gone this long unconfirmed.
-  RECHECK_MS: 60 * 60 * 1000,
+  // A kept file is checked against SmartUI once it has gone this long unconfirmed, whatever its screenshot's row says.
+  RECHECK_MS: 24 * 60 * 60 * 1000,
+  // How many screenshot revisions a kept file remembers being confirmed under; one file serves several rows.
+  MAX_REVISIONS: 32,
 } as const;
 
 // How long an answer from SmartUI is reused instead of asked for again.

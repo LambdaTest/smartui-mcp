@@ -43,6 +43,7 @@ export function planAIGroups(summary: AISummary, shots: ReadonlyMap<string, AIPl
         largestMovePx: 0,
         largestPushPx: 0,
         elements: [],
+        kinds: [],
         causes: [],
         members,
         finding: null,

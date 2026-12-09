@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { CACHE } from '../constants/index.js';
+import { CACHE, REUSE } from '../constants/index.js';
 import { silentLogger, type Logger } from '../logging/logger.js';
 import { cancelledIfAborted, detached, raceCancel } from '../mcp/cancellation.js';
 
@@ -30,19 +30,20 @@ export interface CacheOptions {
   now?: () => number;
 }
 
-// What is known of a kept copy: the version SmartUI's storage gave it, the screenshot revision it was last confirmed under, and when.
+// What is known of a kept copy: the version SmartUI's storage gave it, the screenshot revisions it was confirmed
+// under, and when it was last confirmed.
 interface Kept {
   version: string | null;
-  revision: string;
+  revisions: string[];
   checkedAt: number;
 }
 
 // A file can be rewritten under the same key: a screenshot uploaded again under the same build name, an image moved
-// to the baseline, diff boxes recomputed after a region change. Each of those changes the screenshot's row, so a kept
-// copy is served without asking only while the row's revision is the one it was confirmed under. When the revision
-// differs, SmartUI is asked whether the file changed, and it is downloaded only if it did. A copy not confirmed for
-// recheckMs is asked about once more, in case a file is ever rewritten without its row changing. The size and age
-// limits only bound disk use.
+// to the baseline, diff boxes recomputed after a region change. Each of those changes the row of a screenshot that
+// uses the file, so a kept copy is served without a request to a caller whose screenshot revision it was already
+// confirmed under. One file serves several rows (a baseline image, a PDF, a build that is another's baseline), so
+// every revision it was confirmed under is remembered. For a revision not seen before, SmartUI is asked whether the
+// file changed, and it is downloaded only if it did. The size and age limits only bound disk use.
 export class CachedArtefactStore implements ArtefactStore {
   private readonly dir: string;
   private readonly maxBytes: number;
@@ -51,6 +52,8 @@ export class CachedArtefactStore implements ArtefactStore {
   private readonly log: Logger;
   private readonly now: () => number;
   private readonly inFlight = new Map<string, Promise<Buffer | null>>();
+  // When each key was last confirmed by this process, so a burst of readers with different revisions asks once.
+  private readonly confirmedAt = new Map<string, number>();
   private writtenSincePrune = Number.POSITIVE_INFINITY;
 
   constructor(
@@ -68,17 +71,18 @@ export class CachedArtefactStore implements ArtefactStore {
   get(key: string, revision: string): Promise<Buffer | null> {
     const aborted = cancelledIfAborted<Buffer | null>();
     if (aborted) return aborted;
-    const flight = `${revision}\n${key}`;
-    const pending = this.inFlight.get(flight);
+    const pending = this.inFlight.get(key);
     if (pending) return raceCancel(pending);
-    // One download is shared between concurrent callers, so detach it from any one call's signal and race each caller against its own.
-    const request = detached(() => this.load(key, revision)).finally(() => this.inFlight.delete(flight));
-    this.inFlight.set(flight, request);
+    // One read is shared between concurrent callers, whatever their revisions, so it is detached from any one call's
+    // signal and each caller is raced against its own. A caller that joined under another revision asks again later.
+    const request = detached(() => this.load(key, revision)).finally(() => this.inFlight.delete(key));
+    this.inFlight.set(key, request);
     return raceCancel(request);
   }
 
   async invalidate(key: string): Promise<void> {
-    for (const flight of this.inFlight.keys()) if (flight.endsWith(`\n${key}`)) this.inFlight.delete(flight);
+    this.inFlight.delete(key);
+    this.confirmedAt.delete(key);
     await this.remove(this.fileFor(key));
   }
 
@@ -87,17 +91,32 @@ export class CachedArtefactStore implements ArtefactStore {
     const cached = await fs.readFile(file).catch(() => null);
     // A copy with nothing recorded beside it (one kept by an earlier release) cannot be checked, so it is downloaded again.
     const kept = cached ? await this.readKept(file) : null;
-    if (cached && kept && kept.revision === revision && this.now() - kept.checkedAt < this.recheckMs) return cached;
-    const read = await this.source.readArtefact(key, kept?.version ?? null);
+    const due = kept ? this.now() - kept.checkedAt >= this.recheckMs : true;
+    if (cached && kept && !due) {
+      if (kept.revisions.includes(revision)) return cached;
+      // The row that gave this revision was read no longer ago than this, so a copy confirmed within it is as current as the revision is.
+      if (this.now() - (this.confirmedAt.get(key) ?? Number.NEGATIVE_INFINITY) < REUSE.SCREENSHOT_LIST_MS) return cached;
+    }
+    let read: ArtefactRead;
+    try {
+      read = await this.source.readArtefact(key, kept?.version ?? null);
+    } catch (error) {
+      // The routine check of a copy whose row has not changed must not fail a call that has the file on disk.
+      if (cached && kept?.revisions.includes(revision)) return cached;
+      throw error;
+    }
     if (read.status === 'missing') {
+      this.confirmedAt.delete(key);
       await this.remove(file);
       return null;
     }
+    this.confirmedAt.set(key, this.now());
     if (read.status === 'unchanged') {
-      await this.writeKept(file, { version: kept?.version ?? null, revision, checkedAt: this.now() });
+      const revisions = [revision, ...(kept?.revisions ?? []).filter((r) => r !== revision)].slice(0, CACHE.MAX_REVISIONS);
+      await this.writeKept(file, { version: kept?.version ?? null, revisions, checkedAt: this.now() });
       return cached;
     }
-    await this.write(file, read.bytes, { version: read.version, revision, checkedAt: this.now() });
+    await this.write(file, read.bytes, { version: read.version, revisions: [revision], checkedAt: this.now() });
     return read.bytes;
   }
 
@@ -105,9 +124,9 @@ export class CachedArtefactStore implements ArtefactStore {
     try {
       const raw: unknown = JSON.parse(await fs.readFile(keptFile(file), 'utf8'));
       if (typeof raw !== 'object' || raw === null) return null;
-      const { version, revision, checkedAt } = raw as Record<string, unknown>;
-      if (typeof revision !== 'string' || typeof checkedAt !== 'number') return null;
-      return { version: typeof version === 'string' ? version : null, revision, checkedAt };
+      const { version, revisions, checkedAt } = raw as Record<string, unknown>;
+      if (!Array.isArray(revisions) || typeof checkedAt !== 'number') return null;
+      return { version: typeof version === 'string' ? version : null, revisions: revisions.filter((r): r is string => typeof r === 'string'), checkedAt };
     } catch {
       return null;
     }
@@ -149,6 +168,7 @@ export class CachedArtefactStore implements ArtefactStore {
   }
 
   async prune(): Promise<void> {
+    for (const [key, at] of this.confirmedAt) if (this.now() - at >= REUSE.SCREENSHOT_LIST_MS) this.confirmedAt.delete(key);
     const names = await fs.readdir(this.dir).catch(() => [] as string[]);
     const entries = await Promise.all(
       names.map(async (name) => {

@@ -201,13 +201,21 @@ export const proposeRegions = defineTool({
     'selectDOM options to the snapshot call in the test code, using snippet), or pixel_region (smartui_edit_region with ' +
     'x, y, width and height, for screenshots without page structure). Nothing is applied: show the proposals to the ' +
     'user and apply only the ones they approve. Read-only.',
-  input: z.object({ ...ref, region_type: regionType.default('ignore'), area_ids: areaIds }).strict(),
+  input: z
+    .object({
+      ...ref,
+      region_type: regionType.default('ignore'),
+      area_ids: areaIds,
+      element_ids: z.array(elementId).min(1).max(50).optional().describe('Propose only for these elements, as smartui_finish_review names them in propose_regions_for; left out, for every changed element in the areas'),
+    })
+    .strict(),
   hints: READ_ONLY,
   async run(input, { actions }) {
     const result = await actions.proposeRegions(
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
       input.region_type,
       input.area_ids,
+      input.element_ids,
     );
     const methods = [...new Set(result.proposals.map((p) => p.method))].join(', ') || 'none';
     const skipped = result.skipped.length > 0 ? ` ${result.skipped.length} skipped.` : '';

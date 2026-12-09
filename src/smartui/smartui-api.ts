@@ -20,9 +20,8 @@ export interface SmartUIApi {
   getBuildScreenshots(projectId: string, buildId: string, screenshotName?: string, options?: { fresh?: boolean }): Promise<BuildScreenshots>;
   // Builds of a project, newest created first.
   listBuilds(projectId: string, limit: number, offset: number): Promise<Build[]>;
-  // Raw bytes of an artefact (image or JSON) by its key; null when the file does not exist.
-  getArtefact(key: string): Promise<Buffer | null>;
-  // The same read for a caller that keeps a copy: knownVersion is the version of that copy, and "unchanged" means it is still current.
+  // An artefact (image or JSON) by its key. knownVersion is the version of a copy the caller already holds, or null:
+  // "unchanged" means that copy is still what SmartUI stores, and "missing" that the file does not exist.
   readArtefact(key: string, knownVersion: string | null): Promise<ArtefactRead>;
   getScreenshotMappings(projectId: string, buildId: string, screenshotName: string): Promise<ScreenshotMapping[]>;
   saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport>;
@@ -333,11 +332,6 @@ export class DesSmartUIApi implements SmartUIApi {
       `Build "${buildId}" was not found in this project.`,
       'Call smartui_get_build without build_id for the latest build and use the build_id it returns. Ids are read from tool results, never guessed.',
     );
-  }
-
-  async getArtefact(key: string): Promise<Buffer | null> {
-    const read = await this.readArtefact(key, null);
-    return read.status === 'fresh' ? read.bytes : null;
   }
 
   // SmartUI writes a new file to the same key when a screenshot is uploaded again or moved to the baseline, so a

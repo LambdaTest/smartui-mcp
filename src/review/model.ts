@@ -9,6 +9,18 @@ export type GroupKind = (typeof GROUP_KINDS)[number];
 
 const box = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
 
+// One element's history: in how many of the build-to-build comparisons looked at its text or presence differed, and
+// where it is on the screenshot.
+const elementHistorySchema = z.object({ differentIn: z.number(), compared: z.number(), box });
+
+export const historyReadSchema = z.object({
+  // True once the elements whose content changed in this build were followed, which a read with no element_ids does.
+  changedRead: z.boolean(),
+  // False when that read left changed elements out, because one read follows a limited number.
+  complete: z.boolean(),
+  elements: z.record(z.string(), elementHistorySchema),
+});
+
 export const memberSchema = z.object({
   screenshotId: z.string(),
   screenshotName: z.string(),
@@ -35,6 +47,8 @@ export const groupSchema = z.object({
   largestPushPx: z.number().default(0),
   // "<screenshot name>|<element id>" of the elements this group's own changes are on, and of the changes that pushed it.
   elements: z.array(z.string()).default([]),
+  // The kinds of this group's own changes (text, new, missing, state, style, moved, resized).
+  kinds: z.array(z.string()).default([]),
   causes: z.array(z.string()).default([]),
   members: z.array(memberSchema),
   finding: findingSchema.nullable(),
@@ -64,9 +78,8 @@ export const reviewFileSchema = z.object({
   updatedAt: z.string(),
   // Screenshot id -> area ids whose evidence the agent has received.
   evidence: z.record(z.string(), z.array(z.string())),
-  // Screenshot id -> element id -> in how many of the build-to-build comparisons looked at the element differed, as
-  // smartui_get_screenshot_history reported it during this review.
-  history: z.record(z.string(), z.record(z.string(), z.object({ differentIn: z.number(), compared: z.number() }))).default({}),
+  // Screenshot id -> what smartui_get_screenshot_history reported for it during this review.
+  history: z.record(z.string(), historyReadSchema).default({}),
   // Screenshot id -> its revision when the review was planned, for every screenshot that was open then. Null in a review planned before this was recorded.
   planned: z.record(z.string(), z.string()).nullable().default(null),
   groups: z.array(groupSchema),
@@ -95,4 +108,5 @@ export type ReviewMember = z.infer<typeof memberSchema>;
 export type Finding = z.infer<typeof findingSchema>;
 export type ReviewGroup = z.infer<typeof groupSchema>;
 export type ReviewFile = z.infer<typeof reviewFileSchema>;
-export type ElementHistoryRead = ReviewFile['history'][string][string];
+export type HistoryRead = z.infer<typeof historyReadSchema>;
+export type ElementHistoryRead = z.infer<typeof elementHistorySchema>;

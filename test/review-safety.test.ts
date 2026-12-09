@@ -86,7 +86,7 @@ describe('a pushed change is not content that varies', () => {
   it('can follow its cause when the cause is dynamic', () => {
     const groups = plan();
     groups[0]!.finding = finding('dynamic');
-    const read = file(groups, { history: { s1: {} } });
+    const read = file(groups, { history: { s1: { changedRead: true, complete: true, elements: {} } } });
     expect(() => checkFinding(read, groups[1]!, { verdict: 'dynamic', description: 'follows the rotating banner', reason: 'the banner rotates on every load' })).not.toThrow();
   });
 });

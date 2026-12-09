@@ -205,6 +205,7 @@ export class ActionsService {
     ref: ScreenshotRef,
     type: RegionType,
     areaIds?: readonly string[],
+    elementIds?: readonly string[],
   ): Promise<{ screenshot: Screenshot; canAnchor: boolean; proposals: RegionProposal[]; skipped: SkippedProposal[] }> {
     const screenshot = await this.deps.evidence.findScreenshot(ref);
     const { areas } = await this.deps.evidence.areas(screenshot);
@@ -218,7 +219,9 @@ export class ActionsService {
     const canAnchor = canAnchorProject && elements !== null;
     const perArea = selected.map((area) => ({ area, changes: dom.byArea.get(area.id)?.changes ?? null }));
     const result = proposeRegions(perArea, elements, { screenshotName: screenshot.name, regionType: type, canAnchor, image, isDocument: screenshot.document !== null });
-    return { screenshot, canAnchor, ...result };
+    // An area can hold several changes; a caller that names elements wants a region for those and no others.
+    const wanted = (elementId: string | null | undefined) => !elementIds || (elementId != null && elementIds.includes(elementId));
+    return { screenshot, canAnchor, proposals: result.proposals.filter((p) => wanted(p.element?.elementId)), skipped: result.skipped.filter((s) => wanted(s.elementId)) };
   }
 
   async addRegion(

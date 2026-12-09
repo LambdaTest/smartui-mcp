@@ -67,7 +67,7 @@ describe('downloads', () => {
       },
     });
     const fetchImpl = vi.fn(async () => new Response(body));
-    await expect(client(fetchImpl as unknown as typeof fetch).downloadSignedUrl('https://bucket.s3.amazonaws.com/k', 4096)).rejects.toThrow('over the 4096 byte limit');
+    await expect(client(fetchImpl as unknown as typeof fetch).downloadIfChanged('https://bucket.s3.amazonaws.com/k', null, 4096)).rejects.toThrow('over the 4096 byte limit');
     expect(sent).toBeLessThan(20);
   });
 

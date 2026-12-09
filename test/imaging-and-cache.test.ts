@@ -58,23 +58,83 @@ describe('CachedArtefactStore', () => {
     for (const name of fs.readdirSync(dir)) expect(fs.statSync(path.join(dir, name)).mode & 0o777).toBe(0o600);
   });
 
+  // A clock the tests move: a copy confirmed in the last 30 seconds is served to any revision without asking.
+  const clock = () => {
+    let at = 1_000_000;
+    return { now: () => at, later: (ms = 31_000) => (at += ms) };
+  };
+
   it('asks again when the screenshot has a new revision, and downloads only what changed', async () => {
     const dir = tempDir();
+    const time = clock();
     const stored = { text: 'green button', version: '"v1"' };
     const source = { readArtefact: vi.fn(async (_key: string, known: string | null): Promise<Read> => (known === stored.version ? { status: 'unchanged' } : fresh(stored.text, stored.version))) };
-    const store = new CachedArtefactStore(source, { dir });
+    const store = new CachedArtefactStore(source, { dir, now: time.now });
     expect(String(await store.get('org-1/p/b/login.png', 'r1'))).toBe('green button');
     // The screenshot was uploaded again under the same build name: same key, new file, new revision on its row.
     stored.text = 'red button';
     stored.version = '"v2"';
+    time.later();
     expect(String(await store.get('org-1/p/b/login.png', 'r1'))).toBe('green button');
     expect(String(await store.get('org-1/p/b/login.png', 'r2'))).toBe('red button');
     expect(source.readArtefact).toHaveBeenLastCalledWith('org-1/p/b/login.png', '"v1"');
-    // A new revision with the same stored file (another screenshot's row changed, this file did not) costs a check, not a download.
+    // A new revision with the same stored file (the row changed, this file did not) costs a check, not a download.
+    time.later();
     expect(String(await store.get('org-1/p/b/login.png', 'r3'))).toBe('red button');
     expect(source.readArtefact).toHaveBeenLastCalledWith('org-1/p/b/login.png', '"v2"');
     expect(String(await store.get('org-1/p/b/login.png', 'r3'))).toBe('red button');
     expect(source.readArtefact).toHaveBeenCalledTimes(3);
+  });
+
+  it('serves one file to the several screenshot rows that use it without asking again', async () => {
+    const dir = tempDir();
+    const time = clock();
+    const source = { readArtefact: vi.fn(async (_key: string, known: string | null): Promise<Read> => (known ? { status: 'unchanged' } : fresh('pdf', '"v1"'))) };
+    const store = new CachedArtefactStore(source, { dir, now: time.now });
+    const pages = ['page-1', 'page-2', 'page-3', 'page-4', 'page-5'];
+    const readAll = async () => {
+      for (const page of pages) await store.get('org-1/p/b/base-screenshots/doc.png', page);
+    };
+    // Read for five pages in one go: one download, and the pages that follow it within the same moment do not ask.
+    await readAll();
+    expect(source.readArtefact).toHaveBeenCalledTimes(1);
+    // Over later calls each page's revision is confirmed at most once, with a check and never a second download.
+    for (let pass = 0; pass < 8; pass++) {
+      time.later();
+      await readAll();
+    }
+    expect(source.readArtefact.mock.calls.length).toBeLessThanOrEqual(pages.length);
+    expect(source.readArtefact.mock.calls.filter(([, known]) => known === null)).toHaveLength(1);
+    // From then on nothing is asked, in this process or the next.
+    const settled = source.readArtefact.mock.calls.length;
+    time.later();
+    await readAll();
+    await new CachedArtefactStore(source, { dir, now: time.now }).get('org-1/p/b/base-screenshots/doc.png', 'page-3');
+    expect(source.readArtefact).toHaveBeenCalledTimes(settled);
+  });
+
+  it('shares one download between readers of different revisions that ask at the same time', async () => {
+    const dir = tempDir();
+    const source = { readArtefact: vi.fn(async () => fresh('pdf', '"v1"')) };
+    const store = new CachedArtefactStore(source, { dir });
+    const read = await Promise.all(['page-1', 'page-2', 'page-3'].map((page) => store.get('org-1/p/b/base-screenshots/doc.png', page)));
+    expect(read.map(String)).toEqual(['pdf', 'pdf', 'pdf']);
+    expect(source.readArtefact).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('serves the kept copy when the routine check of an unchanged screenshot cannot reach SmartUI', async () => {
+    const dir = tempDir();
+    const time = clock();
+    let down = false;
+    const source = { readArtefact: vi.fn(async (): Promise<Read> => { if (down) throw new Error('network'); return fresh('x', '"v1"'); }) };
+    const store = new CachedArtefactStore(source, { dir, now: time.now, recheckMs: 60_000 });
+    await store.get('k.png', 'r1');
+    down = true;
+    time.later(61_000);
+    expect(String(await store.get('k.png', 'r1'))).toBe('x');
+    // A revision the copy was never confirmed under cannot be answered from it.
+    await expect(store.get('k.png', 'r2')).rejects.toThrow('network');
   });
 
   it('downloads again a copy kept by an earlier release, which has no version to check', async () => {
@@ -92,9 +152,9 @@ describe('CachedArtefactStore', () => {
     const dir = tempDir();
     let now = 1_000_000;
     const source = { readArtefact: vi.fn(async (_key: string, known: string | null): Promise<Read> => (known ? { status: 'unchanged' } : fresh('x', '"v1"'))) };
-    const store = new CachedArtefactStore(source, { dir, recheckMs: 1000, now: () => now });
+    const store = new CachedArtefactStore(source, { dir, recheckMs: 100_000, now: () => now });
     await store.get('k.png', 'r1');
-    now += 999;
+    now += 99_999;
     await store.get('k.png', 'r1');
     expect(source.readArtefact).toHaveBeenCalledTimes(1);
     now += 2;
@@ -106,11 +166,13 @@ describe('CachedArtefactStore', () => {
 
   it('drops the kept copy when the file is gone from SmartUI', async () => {
     const dir = tempDir();
+    const time = clock();
     let gone = false;
     const source = { readArtefact: vi.fn(async (): Promise<Read> => (gone ? { status: 'missing' } : fresh('x', '"v1"'))) };
-    const store = new CachedArtefactStore(source, { dir });
+    const store = new CachedArtefactStore(source, { dir, now: time.now });
     await store.get('k.png', 'r1');
     gone = true;
+    time.later();
     await expect(store.get('k.png', 'r2')).resolves.toBeNull();
     expect(fs.readdirSync(dir)).toEqual([]);
   });

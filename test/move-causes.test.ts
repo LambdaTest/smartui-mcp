@@ -91,6 +91,35 @@ describe('explainResizes', () => {
     expect(changes.get(`moved ${row}/form`)).toEqual({ label: 'knock_on', causedBy: [`${row}/div`] });
   });
 
+  it('finds the sidebar through a wrapper around its row, and when the diff area leaves the wrappers out', () => {
+    const wrap = '/html/body/main/section';
+    const inner = `${wrap}/div`;
+    const before = [el('/html/body/main', 0, 0, 1000, 600), el(wrap, 64, 92, 672, 300), el(inner, 64, 92, 672, 300), el(`${inner}/div`, 64, 92, 352, 300, 'Order summary'), el(`${inner}/form`, 416, 92, 320, 300)];
+    const after = [el('/html/body/main', 0, 0, 1000, 600), el(wrap, 64, 92, 572, 300), el(inner, 64, 92, 572, 300), el(`${inner}/div`, 64, 92, 252, 300, 'Order summary'), el(`${inner}/form`, 316, 92, 320, 300)];
+    const changes = changesIn(before, after);
+    expect(changes.get(`resized ${inner}/div`)).toEqual({ label: 'bug_candidate', causedBy: [] });
+    expect(changes.get(`resized ${inner}`)).toEqual({ label: 'knock_on', causedBy: [`${inner}/div`] });
+    expect(changes.get(`resized ${wrap}`)).toEqual({ label: 'knock_on', causedBy: [inner] });
+    // The strip the sidebar gave up: the wrappers are too large for it and are not reported, yet a change still starts it.
+    const pairs = pairElements(before, after);
+    const strip = diffArea(pairs, { x: 316, y: 92, width: 100, height: 300 }, undefined, { moves: explainMoves(pairs), resizes: explainResizes(pairs) }).changes;
+    expect(strip.filter((c) => labelChange(c) !== 'knock_on').map((c) => c.elementId)).toEqual([`${inner}/div`]);
+  });
+
+  it('finds the sidebar in a row that has padding around its children', () => {
+    const before = [el('/html/body/main', 0, 0, 1000, 600), el(row, 48, 92, 704, 300), el(`${row}/div`, 64, 92, 352, 300, 'Order summary'), el(`${row}/form`, 416, 92, 320, 300)];
+    const after = [el('/html/body/main', 0, 0, 1000, 600), el(row, 48, 92, 604, 300), el(`${row}/div`, 64, 92, 252, 300, 'Order summary'), el(`${row}/form`, 316, 92, 320, 300)];
+    const changes = changesIn(before, after);
+    expect(changes.get(`resized ${row}/div`)).toEqual({ label: 'bug_candidate', causedBy: [] });
+    expect(changes.get(`resized ${row}`)).toEqual({ label: 'knock_on', causedBy: [`${row}/div`] });
+  });
+
+  it('names a container of a fixed size as the start when its children did not change with it', () => {
+    const before = [el('/html/body/main', 0, 0, 1000, 600), el(row, 0, 0, 800, 300), el(`${row}/div`, 0, 0, 300, 300, 'Menu')];
+    const after = [el('/html/body/main', 0, 0, 1000, 600), el(row, 0, 0, 700, 300), el(`${row}/div`, 0, 0, 300, 300, 'Menu')];
+    expect(changesIn(before, after).get(`resized ${row}`)).toEqual({ label: 'bug_candidate', causedBy: [] });
+  });
+
   it('lets what is inside the sidebar follow it', () => {
     const before = [el(row, 64, 92, 672, 300), el(`${row}/div`, 64, 92, 352, 300), el(`${row}/div/p`, 84, 112, 312, 20, 'Team plan'), el(`${row}/form`, 416, 92, 320, 300)];
     const after = [el(row, 64, 92, 572, 300), el(`${row}/div`, 64, 92, 252, 300), el(`${row}/div/p`, 84, 112, 212, 20, 'Team plan'), el(`${row}/form`, 316, 92, 320, 300)];

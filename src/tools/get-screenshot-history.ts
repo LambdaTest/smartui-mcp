@@ -68,8 +68,14 @@ export const getScreenshotHistory = defineTool({
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
       { builds: input.builds, elementIds: input.element_ids },
     );
-    // An open review of this build checks a dynamic verdict against what was read here.
-    await review.recordHistory(input.project_id, input.build_id, input.screenshot_id, Object.fromEntries(result.elements.map((element) => [element.elementId, { differentIn: element.differentIn, compared: element.compared }])));
+    // An open review of this build checks a dynamic verdict against what was read here. The history follows text and
+    // presence, so an element with neither (an image, an empty box) says nothing either way and is left out.
+    const followed = result.elements.filter((element) => element.values.some((value) => value.state === 'absent' || (value.state === 'present' && value.text)));
+    await review.recordHistory(input.project_id, input.build_id, input.screenshot_id, {
+      changedRead: input.element_ids === undefined,
+      complete: result.changedElementsLeftOut === 0,
+      elements: Object.fromEntries(followed.map((element) => [element.elementId, { differentIn: element.differentIn, compared: element.compared, box: element.box }])),
+    });
     return {
       summary: summary(result),
       data: {
@@ -84,6 +90,7 @@ export const getScreenshotHistory = defineTool({
         elements_from: result.elementsFrom,
         elements: result.elements.map(presentElement),
         ...(result.unknownElementIds.length ? { element_ids_not_found: result.unknownElementIds } : {}),
+        ...(result.changedElementsLeftOut > 0 ? { more_changed_elements: result.changedElementsLeftOut } : {}),
       },
     };
   },

@@ -29,13 +29,14 @@ export const cleanLocalFiles = defineTool({
       return `Delete the saved review of build "${saved.buildName || input.build_id}": ${judged} of ${saved.groups.length} change group(s) have findings, and they are removed with its crops. Nothing in SmartUI changes.`;
     },
   },
-  async run(input, { files, review }) {
+  async run(input, { files, review, evidence }) {
     if (input.project_id || input.build_id) {
       if (!input.project_id || !input.build_id) throw new InvalidInputError('Give project_id and build_id together, or neither.');
       const removed = await review.reset(input.project_id, input.build_id);
       return { summary: removed ? `Deleted the saved review of build ${input.build_id}.` : `There was no saved review of build ${input.build_id}.`, data: { deleted: removed } };
     }
     const report = await files.clean();
+    evidence.forgetAll();
     const kept = report.keptReviews.length > 0 ? ` Kept ${report.keptReviews.length} open review(s) and their crops.` : '';
     return {
       summary: `Freed ${formatBytes(report.bytesFreed)}: ${report.cropFolders} crop folder(s), ${report.reviewFiles} finished review(s), ${report.cacheFiles} cached file(s).${kept}`,

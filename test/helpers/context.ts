@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { CachedArtefactStore } from '../../src/artefacts/artefact-store.js';
 import type { Box } from '../../src/domain/types.js';
 import type { Crop, ImageCropper } from '../../src/imaging/cropper.js';
 import type { PageElement } from '../../src/domain/elements.js';
@@ -51,7 +52,8 @@ export class FakePdfText implements PdfTextReader {
   }
 }
 
-export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; maxScreenshots?: number; writes?: WriteMode; now?: () => number } = {}) {
+// keptFiles puts the real download cache between the tools and the fake API, as the server has it.
+export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGroups?: number; maxScreenshots?: number; writes?: WriteMode; now?: () => number; keptFiles?: boolean } = {}) {
   const api = new FakeSmartUIApi();
   const cropper = new FakeCropper();
   const differ = new FakeDiffer();
@@ -59,7 +61,7 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
   const cropDir = fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-crops-'));
   const evidence = new EvidenceService({
     api,
-    artefacts: { get: (key) => api.getArtefact(key) },
+    artefacts: options.keptFiles ? new CachedArtefactStore(api, { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')), ...(options.now ? { now: options.now } : {}) }) : { get: (key) => api.getArtefact(key) },
     cropper,
     differ,
     pdfText,

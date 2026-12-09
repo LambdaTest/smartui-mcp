@@ -153,6 +153,34 @@ describe('smartui_get_change_evidence', () => {
   });
 });
 
+describe('files kept on disk', () => {
+  const crop = { ...REF, x: 0, y: 0, width: 50, height: 50 };
+  const current = (ctx: ReturnType<typeof setup>) => fs.readFileSync(`${ctx.cropDir}/ss-1/r0-0-50x50-current.png`, 'utf8');
+
+  it('are read once, and again only when the screenshot was uploaded again', async () => {
+    let now = 1_000_000;
+    const ctx = setup({ keptFiles: true, now: () => now });
+    await ctx.registry.call('smartui_get_crops', crop);
+    expect(current(ctx)).toContain('current@');
+    const firstRead = ctx.api.artefactRequests.length;
+    now += 60_000;
+    await ctx.registry.call('smartui_get_crops', crop);
+    await ctx.registry.call('smartui_get_dom_changes', REF);
+    await ctx.registry.call('smartui_get_crops', crop);
+    // Nothing is asked of SmartUI for a file already kept, beyond the page data the second tool reads for the first time.
+    expect(ctx.api.artefactRequests.filter((key) => /\.png$/.test(key))).toHaveLength(firstRead);
+    // The same screenshot id and the same key, with a new image behind them and a new revision on the row.
+    ctx.api.artefacts.set(CURRENT, Buffer.from('uploaded again'));
+    ctx.api.screenshots = { ...ctx.api.screenshots, screenshots: ctx.api.screenshots.screenshots.map((s) => ({ ...s, revision: 'r2' })) };
+    now += 60_000;
+    ctx.api.artefactDownloads.length = 0;
+    await ctx.registry.call('smartui_get_crops', crop);
+    expect(current(ctx)).toContain('uploaded again@');
+    // The baseline and diff images did not change, so they were asked about and not downloaded again.
+    expect(ctx.api.artefactDownloads).toEqual([CURRENT]);
+  });
+});
+
 describe('smartui_get_crops', () => {
   it('crops an area by id', async () => {
     const { registry, cropper } = setup();

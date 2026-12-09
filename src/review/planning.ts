@@ -72,6 +72,7 @@ interface Draft {
   largestMovePx: number;
   largestPushPx: number;
   elements: Set<string>;
+  kinds: Set<string>;
   causes: Set<string>;
   members: Map<string, ReviewMember>;
 }
@@ -92,6 +93,7 @@ function addMember(
     largestMovePx: 0,
     largestPushPx: 0,
     elements: new Set<string>(),
+    kinds: new Set<string>(),
     causes: new Set<string>(),
     members: new Map<string, ReviewMember>(),
   };
@@ -107,6 +109,7 @@ function addMember(
     } else {
       draft.largestMovePx = Math.max(draft.largestMovePx, moved);
       draft.elements.add(`${name}|${change.elementId}`);
+      draft.kinds.add(change.kind);
     }
   }
   const member = draft.members.get(input.screenshot.id) ?? {
@@ -135,6 +138,7 @@ function toGroup(draft: Draft, index: number): ReviewGroup {
     largestMovePx: draft.largestMovePx,
     largestPushPx: draft.largestPushPx,
     elements: [...draft.elements],
+    kinds: [...draft.kinds],
     causes: [...draft.causes],
     members: [...draft.members.values()],
     finding: null,

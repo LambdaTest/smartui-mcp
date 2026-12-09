@@ -70,8 +70,8 @@ describe('artefact downloads', () => {
 
   it('downloads a signed link without sending our credentials', async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response('{"a":1}'));
-    const bytes = await client(fetchImpl as typeof fetch).downloadSignedUrl('https://bucket.s3.amazonaws.com/k?sig=1');
-    expect(bytes.toString()).toBe('{"a":1}');
+    const download = await client(fetchImpl as typeof fetch).downloadIfChanged('https://bucket.s3.amazonaws.com/k?sig=1', null);
+    expect(download?.bytes.toString()).toBe('{"a":1}');
     expect(fetchImpl.mock.calls[0]?.[1]?.headers).toBeUndefined();
   });
 
@@ -88,6 +88,6 @@ describe('artefact downloads', () => {
 
   it('enforces the size limit', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response('x'.repeat(20)));
-    await expect(client(fetchImpl).downloadSignedUrl('https://bucket.s3.amazonaws.com/k', 10)).rejects.toThrow('limit');
+    await expect(client(fetchImpl).downloadIfChanged('https://bucket.s3.amazonaws.com/k', null, 10)).rejects.toThrow('limit');
   });
 });

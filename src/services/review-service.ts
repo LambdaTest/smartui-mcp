@@ -3,7 +3,7 @@ import type { Area, Screenshot } from '../domain/types.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
 import { InvalidInputError, NotFoundError } from '../errors.js';
 import { planAIGroups, type AIPlanShot } from '../review/ai-planning.js';
-import type { ElementHistoryRead, ReviewFile, ReviewGroup } from '../review/model.js';
+import type { HistoryRead, ReviewFile, ReviewGroup } from '../review/model.js';
 import { planGroups, type ScreenshotPlanInput } from '../review/planning.js';
 import type { ReviewStore } from '../review/review-store.js';
 import { checkFinding, summarize, toFinding, type BuildChange, type FindingInput, type ReviewSummary } from '../review/verdicts.js';
@@ -56,6 +56,12 @@ export class ReviewService {
   }
 
   async next(scope: ReviewScope, restart = false): Promise<ReviewProgress> {
+    const progress = await this.nextLocked(scope, restart);
+    // Asked outside the lock: it is a request to SmartUI, and other calls on this review must not wait for it.
+    return progress.created ? progress : { ...progress, changed: await this.changedSince(progress.file) };
+  }
+
+  private async nextLocked(scope: ReviewScope, restart: boolean): Promise<ReviewProgress> {
     return this.deps.store.withLock(scope.projectId, scope.buildId, async () => {
       const existing = restart ? null : await this.deps.store.load(scope.projectId, scope.buildId);
       if (existing) {
@@ -67,7 +73,7 @@ export class ReviewService {
             'Finish or read that review, or pass restart: true to start one for the new scope (this discards the current findings).',
           );
         }
-        return { file: existing, next: existing.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: await this.changedSince(existing) };
+        return { file: existing, next: existing.groups.find((g) => !g.finding) ?? null, created: false, ai: null, changed: null };
       }
       const { file, ai } = await this.plan(scope);
       await this.deps.store.save(file);
@@ -87,12 +93,23 @@ export class ReviewService {
     });
   }
 
-  // What smartui_get_screenshot_history reported for a screenshot of a build under review, which a dynamic verdict is checked against.
-  async recordHistory(projectId: string, buildId: string, screenshotId: string, elements: Readonly<Record<string, ElementHistoryRead>>): Promise<void> {
+  // What smartui_get_screenshot_history reported for a screenshot of a build under review, which a dynamic verdict is
+  // checked against. Reads add up, and of two reads of one element the one over more builds is kept: a later read
+  // over fewer builds must not undo what a longer one showed.
+  async recordHistory(projectId: string, buildId: string, screenshotId: string, read: HistoryRead): Promise<void> {
     await this.deps.store.withLock(projectId, buildId, async () => {
       const file = await this.deps.store.load(projectId, buildId);
       if (!file) return;
-      file.history[screenshotId] = { ...file.history[screenshotId], ...elements };
+      const known = file.history[screenshotId];
+      const elements = { ...known?.elements };
+      for (const [id, element] of Object.entries(read.elements)) {
+        if (!elements[id] || element.compared >= elements[id].compared) elements[id] = element;
+      }
+      file.history[screenshotId] = {
+        changedRead: read.changedRead || known?.changedRead === true,
+        complete: read.changedRead ? read.complete : (known?.complete ?? true),
+        elements,
+      };
       file.updatedAt = this.now().toISOString();
       await this.deps.store.save(file);
     });
@@ -117,16 +134,20 @@ export class ReviewService {
     return { file, summary: summarize(file, changed), changed };
   }
 
-  // A review is a plan made from the build at one moment. A screenshot uploaded or compared again since then is not
-  // what its groups describe, and one that became open since is in no group, so a result from the old plan would
-  // cover a build that no longer exists.
+  // A review is a plan made from the build at one moment. An open screenshot uploaded or compared again since then
+  // is not what its groups describe, and one that became open since is in no group, so a result from the old plan
+  // would cover a build that no longer exists. A screenshot that was settled in the meantime (approved, rejected,
+  // moved to the baseline) is not a change to the plan: that is the review being acted on.
   private async changedSince(file: ReviewFile): Promise<BuildChange | null> {
     const planned = file.planned;
     if (!planned) return null;
     const { screenshots } = await this.deps.api.getBuildScreenshots(file.projectId, file.buildId, undefined, { fresh: true });
     const current = new Map(screenshots.map((s) => [s.id, s]));
     const scope = { screenshotName: file.scope.screenshotName ?? undefined, variant: file.scope.variant ?? undefined };
-    const changedScreenshotIds = Object.keys(planned).filter((id) => current.get(id)?.revision !== planned[id]);
+    const changedScreenshotIds = Object.keys(planned).filter((id) => {
+      const now = current.get(id);
+      return !now || (NEEDS_REVIEW.has(now.status) && now.revision !== planned[id]);
+    });
     const newOpenScreenshotIds = screenshots.filter((s) => NEEDS_REVIEW.has(s.status) && matchesScope(s, scope) && !(s.id in planned)).map((s) => s.id);
     return changedScreenshotIds.length + newOpenScreenshotIds.length > 0 ? { changedScreenshotIds, newOpenScreenshotIds } : null;
   }
