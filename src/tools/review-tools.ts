@@ -261,11 +261,14 @@ function progressCounts(file: ReviewFile) {
 // One address per change, so a person can open an example of it and check what the agent says about it.
 function exampleUrl(context: ToolContext, file: ReviewFile, group: ReviewGroup): string | null {
   const member = group.members[0];
-  // A page of a PDF is opened through its document, at an address this package does not know.
-  if (!member || member.document) return null;
+  if (!member) return null;
+  // A page of a PDF is named "<document>#<page>" and opened through its document.
+  const page = member.document ? member.screenshotName.match(/^(.+)#(\d+)$/) : null;
+  if (member.document && !page) return null;
+  const document = page ? { name: page[1]!, page: Number(page[2]) } : null;
   // An omni build is in an omni project, so a review planned before the category was recorded still gets its links.
   const category = file.projectCategory ?? (file.buildType === 'omni' ? 'omni' : null);
-  return context.links.screenshot({ projectId: file.projectId, buildId: file.buildId, category }, { id: member.screenshotId, name: member.screenshotName, document: null });
+  return context.links.screenshot({ projectId: file.projectId, buildId: file.buildId, category }, { id: member.screenshotId, name: member.screenshotName, document });
 }
 
 function presentGroup(group: ReviewGroup, example: string | null) {

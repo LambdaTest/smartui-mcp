@@ -171,7 +171,9 @@ describe('links to the dashboard', () => {
     const shot = { id: 's', name: 'Pricing', document: null };
     expect(links.screenshot({ projectId: P, buildId: BID, category: 'pdf' }, shot)).toBeNull();
     expect(links.screenshot({ projectId: P, buildId: BID, category: null }, shot)).toBeNull();
-    expect(links.screenshot({ projectId: P, buildId: BID, category: 'omni' }, { ...shot, document: { name: 'a.pdf', page: 1 } })).toBeNull();
+    // A page of an uploaded PDF in a project of category pdf opens by an id the screenshot list does not carry.
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'pdf' }, { ...shot, document: { name: 'a.pdf', page: 1 } })).toBeNull();
+    expect(links.screenshot({ projectId: P, buildId: BID, category: 'web' }, { ...shot, document: { name: 'a.pdf', page: 1 } })).toBeNull();
     expect(dashboardLinks(null).build(P, 'b1')).toBeNull();
     expect(dashboardLinks(null).screenshot({ projectId: P, buildId: BID, category: 'omni' }, shot)).toBeNull();
   });
@@ -182,16 +184,30 @@ describe('links to the dashboard', () => {
     expect(data(await ctx.registry.call('smartui_list_screenshots', at)).screenshots[0].dashboard_url).toContain(`/test/omni/${P}/${BID}/Pricing?`);
   });
 
-  it('give a page of a PDF no viewer link in a review result either', async () => {
+  it('open a page of a PDF in an omni project by its document, in a list and in a review result', async () => {
     const ctx = testContext();
     ctx.api.builds.set(BID, build({ id: BID, name: 'statements' }));
-    const page = screenshot({ id: 'page-1', name: 'statement.pdf#1', browser: 'statement.pdf', status: 'new', document: { name: 'statement.pdf', page: 1 } });
+    const page = screenshot({ id: 'page-2', name: 'statement.pdf#2', browser: 'statement.pdf', status: 'new', document: { name: 'statement.pdf', page: 2 } });
     ctx.api.screenshots = { build: { id: BID, name: 'statements', type: 'omni', category: 'omni' }, screenshots: [page] };
-    expect(data(await ctx.registry.call('smartui_list_screenshots', at)).screenshots[0].dashboard_url).toBeUndefined();
+    // As the stage dashboard opens page 2 of an omni PDF: the document's name in the path, the page's id as ssId.
+    const pageUrl = `https://smartui.example.com/test/omni/${P}/${BID}/statement.pdf?pageNo=1&index=0&baseline=false&ssId=page-2&status=null&testStatus=All`;
+    expect(data(await ctx.registry.call('smartui_list_screenshots', at)).screenshots[0].dashboard_url).toBe(pageUrl);
     await ctx.registry.call('smartui_get_review_next', at);
     const finished = data(await ctx.registry.call('smartui_finish_review', at));
-    expect(finished.changes[0].example_url).toBeUndefined();
+    expect(finished.changes[0].example_url).toBe(pageUrl);
     expect(finished.build_dashboard_url).toContain('searchBuild=statements');
+  });
+
+  it('give a page of a PDF project no viewer link, only the build link', async () => {
+    const ctx = testContext();
+    ctx.api.builds.set(BID, build({ id: BID, name: 'pdf-run' }));
+    const page = screenshot({ id: 'page-1', name: 'pdf1.pdf#1', status: 'new', document: { name: 'pdf1.pdf', page: 1 } });
+    ctx.api.screenshots = { build: { id: BID, name: 'pdf-run', type: 'pdf', category: 'pdf' }, screenshots: [page] };
+    const listed = data(await ctx.registry.call('smartui_list_screenshots', at));
+    expect(listed.screenshots[0].dashboard_url).toBeUndefined();
+    expect(listed.build_dashboard_url).toContain('searchBuild=pdf-run');
+    await ctx.registry.call('smartui_get_review_next', at);
+    expect(data(await ctx.registry.call('smartui_finish_review', at)).changes[0].example_url).toBeUndefined();
   });
 
   it('come with a build, with each screenshot of a list, and with each change of a review result', async () => {
