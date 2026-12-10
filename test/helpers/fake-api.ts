@@ -35,6 +35,8 @@ export class FakeSmartUIApi implements SmartUIApi {
   // Set to answer per screenshot name; otherwise every name gets `mappings`.
   mappingsFor: ((screenshotName: string) => ScreenshotMapping[]) | null = null;
   readonly savedRegions: SaveRegionsRequest[] = [];
+  // Set to make a save reach only the screenshot it names, as SmartUI does when it ignores the scope of a new region.
+  dropOtherBrowsers = false;
   anchorReport: RegionSaveReport['anchored'] = null;
   readonly updates: ScreenshotUpdate[] = [];
   // Applies each update to the stored screenshots, like DES does, unless set to false to simulate a write that did not land.
@@ -134,6 +136,16 @@ export class FakeSmartUIApi implements SmartUIApi {
     this.savedRegions.push(request);
     const mapping = this.mappings.find((m) => m.currentScreenshotId === request.currentScreenshotId);
     if (mapping) mapping.regions = request.regions.map((r) => toRegion(r as never));
+    // As SmartUI does for an "apply to all" save: the regions saved for every browser are merged into the other browsers named.
+    if (!this.dropOtherBrowsers) {
+      for (const other of request.otherBrowsers ?? []) {
+        const target = this.mappings.find((m) => m.currentScreenshotId === other.currentScreenshotId);
+        if (!target) continue;
+        const shared = request.regions.filter((r) => r['applyToAll'] === true).map((r) => toRegion(r as never));
+        const kept = target.regions.filter((r) => !shared.some((x) => x.id === r.id) && !(request.propagateDeletions && r.raw['applyToAll'] === true && !request.regions.some((x) => x['id'] === r.id)));
+        target.regions = [...kept, ...shared];
+      }
+    }
     return { anchored: this.anchorReport };
   }
 

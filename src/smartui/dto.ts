@@ -126,7 +126,7 @@ const rawRegion = z.object({
   id: str,
 }).passthrough();
 
-const mappingSide = z.object({ screenshotId: str, rectangles: z.array(rawRegion).nullish(), baselineRectangles: z.array(rawRegion).nullish() }).nullish();
+const mappingSide = z.object({ screenshotId: str, testType: str, rectangles: z.array(rawRegion).nullish(), baselineRectangles: z.array(rawRegion).nullish() }).nullish();
 
 export const testinfoDto = z.object({
   // How many screenshot names the build has, whatever page was asked for; at the top level, not inside data.

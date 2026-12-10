@@ -103,6 +103,8 @@ export interface SaveRegionsRequest {
   regions: Record<string, unknown>[];
   // Also removes, from every other browser and resolution, the saved-for-all regions missing from this list.
   propagateDeletions: boolean;
+  // Other browsers of this screenshot at the same viewport: the save also reaches them, for a region saved for every browser.
+  otherBrowsers?: { browser: string; currentScreenshotId: string; baselineScreenshotId: string | null }[];
   // Set for a PDF page: regions are stored per document page, on this page or on every page.
   document?: { name: string; id: string; page: number; totalPages: number; allPages: boolean; baselineBuildId: string | null };
 }
@@ -479,6 +481,7 @@ export class DesSmartUIApi implements SmartUIApi {
           totalPages: pages,
           ignoreTypes: parseIgnoreTypes(shot?.ignoreType),
           currentScreenshotId: currentId,
+          testType: mapping.tobeComparedScreenshotData?.testType || null,
           baselineScreenshotId: mapping.baselineScreenshotData?.screenshotId || null,
           regions: (mapping.tobeComparedScreenshotData?.rectangles ?? []).map((r) => toRegion(r as never)),
         });
@@ -528,6 +531,12 @@ export class DesSmartUIApi implements SmartUIApi {
         rectangles: request.regions,
         tobeComparedScreenshotids: [
           { configuration: request.browser, ...pair, isActive: true },
+          ...(request.otherBrowsers ?? []).map((other) => ({
+            configuration: other.browser,
+            tobeComparedScreenshotId: other.currentScreenshotId,
+            baselineScreenshotId: other.baselineScreenshotId ?? '',
+            isActive: false,
+          })),
         ],
         applyToAllPages: request.propagateDeletions,
       },

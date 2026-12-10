@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { REGION_ID_PATTERN, REGION_TYPES, type Region, type RegionType } from '../domain/regions.js';
+import { REGION_ID_PATTERN, REGION_TYPE_NAMES, typedRegionIdleIn, type Region, type RegionType } from '../domain/regions.js';
 import { InvalidInputError } from '../errors.js';
 import { cleanString } from '../mcp/results.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
@@ -174,16 +174,34 @@ function targetsOf(input: { screenshot_ids?: string[] | undefined; whole_build?:
 
 const ref = { project_id: projectId, build_id: buildId, screenshot_id: screenshotId };
 
+// The tool's names for SmartUI's region types.
+const TYPE_NAMES = REGION_TYPE_NAMES;
+const fromTypeName = (name: string): RegionType => (Object.entries(TYPE_NAMES).find(([, n]) => n === name)?.[0] ?? name) as RegionType;
+// What each region type does to changes inside it, for questions and results.
+const TYPE_EFFECT: Record<RegionType, string> = {
+  ignore: 'Changes inside it are no longer compared, in this build and later ones.',
+  select: 'Only changes inside it are compared, in this build and later ones.',
+  ignoreColors:
+    'Inside it SmartUI compares a black-and-white version of the page, so changes that keep the same light and dark pattern (most colour changes) are no longer flagged; a change from light to dark still is, and so is any change that alters that pattern.',
+  layout: 'Inside it only the structure is compared (elements added, removed or moved), not their content.',
+  floating: 'The content inside it may move within it without being flagged; other changes still are.',
+};
+// Said whenever such a region is added to a build that is compared strictly.
+const STRICT_NOTE =
+  ' This build is compared pixel by pixel (strict), where SmartUI applies only ignore and select regions: the region is saved, but it changes nothing in this comparison. It takes effect in builds compared with Smart Ignore.';
+const ARTICLE: Record<RegionType, string> = { ignore: 'an ignore', select: 'a select', ignoreColors: 'an ignore-colours', layout: 'a layout', floating: 'a floating' };
+
 function presentRegion(region: Region) {
-  return { region_id: region.id, type: region.type, rect: region.rect };
+  return { region_id: region.id, type: TYPE_NAMES[region.type], rect: region.rect, ...(region.floating && region.floating.length > 0 ? { floating_content: region.floating } : {}) };
 }
 
 export const getScreenshotRegions = defineTool({
   name: 'smartui_get_screenshot_regions',
   title: 'Get the regions of a screenshot',
   description:
-    'List the ignore and select regions saved on a screenshot, with their region ids and rectangles in screenshot ' +
-    'pixels. Use a region_id with smartui_edit_region (action remove). Read-only.',
+    'List the regions saved on a screenshot, with their region ids, type (ignore, select, ignore_colors, layout or ' +
+    'floating, with floating_content) and rectangles in screenshot pixels. Use a region_id with smartui_edit_region ' +
+    '(action remove). Read-only.',
   input: z.object(ref).strict(),
   hints: READ_ONLY,
   async run(input, { actions }) {
@@ -213,7 +231,10 @@ function afterSentence(after: ScreenshotAfter): string {
 }
 
 const pixels = (what: string, min = 0) => z.number().int().min(min).max(100_000).optional().describe(what);
-const regionType = z.enum(REGION_TYPES).describe('ignore to skip changes inside the region, select to compare only inside it');
+const regionType = z
+  .enum(['ignore', 'select', 'ignore_colors', 'layout', 'floating'])
+  .describe('ignore skips changes inside the region; select compares only inside it; ignore_colors skips changes that keep the same light and dark pattern; layout compares only structure inside it (screenshots taken with their page structure); floating lets the content move within float_by pixels. ignore_colors, layout and floating take effect only in Smart Ignore comparisons');
+const proposalType = z.enum(['ignore', 'select', 'ignore_colors']).describe('ignore to skip changes, select to compare only there, ignore_colors to skip colour-only changes');
 const elementId = z
   .string()
   .regex(/^\/[\w\-/[\]:.]{1,1000}$/)
@@ -232,24 +253,27 @@ export const proposeRegions = defineTool({
   input: z
     .object({
       ...ref,
-      region_type: regionType.default('ignore'),
+      region_type: proposalType.default('ignore'),
       area_ids: areaIds,
       element_ids: z.array(elementId).min(1).max(50).optional().describe('Propose only for these elements, as smartui_finish_review names them in propose_regions_for; left out, for every changed element in the areas'),
     })
     .strict(),
   hints: READ_ONLY,
-  async run(input, { actions }) {
+  async run(input, { actions, evidence }) {
+    const type = fromTypeName(input.region_type);
     const result = await actions.proposeRegions(
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
-      input.region_type,
+      type,
       input.area_ids,
       input.element_ids,
     );
     const methods = [...new Set(result.proposals.map((p) => p.method))].join(', ') || 'none';
     const skipped = result.skipped.length > 0 ? ` ${result.skipped.length} skipped.` : '';
+    const strict = typedRegionIdleIn(type, await evidence.buildStrategy(result.screenshot));
     return {
-      summary: `${result.screenshot.name}: ${result.proposals.length} ${input.region_type} region proposal(s) (${methods}).${skipped} Apply only what the user approves.`,
+      summary: `${result.screenshot.name}: ${result.proposals.length} ${input.region_type} region proposal(s) (${methods}).${skipped}${strict ? STRICT_NOTE : ''} Apply only what the user approves.`,
       data: {
+        ...(strict ? { takes_effect_in_this_build: false } : {}),
         screenshot: presentScreenshot(result.screenshot),
         anchoring_available: result.canAnchor,
         proposals: result.proposals.map((p) => ({
@@ -270,24 +294,34 @@ export const editRegion = defineTool({
   name: 'smartui_edit_region',
   title: 'Add or remove a region on a screenshot',
   description:
-    'action add saves an ignore region (changes inside it are not compared) or a select region (only changes inside it ' +
-    'are compared): give region_type and either element_id to cover a page element (on omni projects SmartUI anchors ' +
+    'action add saves a region of one of SmartUI\'s types: ignore (changes inside are not compared), select (only ' +
+    'changes inside are compared), ignore_colors (changes that keep the same light and dark pattern, such as most ' +
+    'colour changes, are not flagged), layout (only structure is compared inside; for screenshots taken with their page structure, such as web and PDF), or floating (the ' +
+    'content may move by up to float_by pixels without being flagged; give the content as element_id or rectangle). ' +
+    'SmartUI applies ignore_colors, layout and floating only in Smart Ignore comparisons; on a strict build they are ' +
+    'saved but change nothing there. Give region_type and either ' +
+    'element_id to cover a page element (on omni projects SmartUI anchors ' +
     'the region to that element in every browser, resolution and later build) or x, y, width and height in ' +
-    'current-screenshot pixels. On a PDF page, all_pages: true saves it on every page of the document. A screenshot ' +
-    'holds either ignore or select regions, not both. action remove deletes one saved region by its region_id, from ' +
+    'current-screenshot pixels. On a PDF page, all_pages: true saves it on every page of the document. On a web or ' +
+    'app screenshot, all_browsers: true also saves a pixel region on the same screenshot of every other browser at ' +
+    'this viewport, at the same position. A screenshot ' +
+    'holds either ignore or select regions, not both; the other types sit beside either. action remove deletes one ' +
+    'saved region by its region_id, from ' +
     'smartui_get_screenshot_regions; the other regions are kept. Either way it waits for SmartUI to compare the ' +
     'screenshot again and returns its new status in screenshot_after.',
   input: z
     .object({
       ...ref,
       action: z.enum(['add', 'remove']).describe('add a region, or remove one by region_id'),
-      region_type: regionType.optional().describe('For add: ignore to skip changes inside the region, select to compare only inside it'),
+      region_type: regionType.optional(),
+      float_by: z.number().int().min(1).max(500).optional().describe('For a floating region: how far, in pixels, the content may move in any direction'),
       element_id: elementId.optional(),
       x: pixels('For add: left edge in pixels, with y, width and height instead of element_id'),
       y: pixels('Top edge in pixels'),
       width: pixels('Width in pixels', 1),
       height: pixels('Height in pixels', 1),
       all_pages: z.boolean().optional().describe('For add on PDF pages only: true to save the region on every page of the document'),
+      all_browsers: z.boolean().optional().describe('For add on web or app screenshots: true to also save the region on every other browser at this viewport'),
       region_id: z.string().regex(REGION_ID_PATTERN).optional().describe('For remove: region id, from smartui_get_screenshot_regions'),
     })
     .strict(),
@@ -298,41 +332,72 @@ export const editRegion = defineTool({
       const where = await screenshotOf(input, context);
       if (input.action === 'remove') {
         const regionId = requireRegionId(input);
-        const { everywhere } = await context.actions.reachOfRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, regionId);
-        const reach = everywhere ? ' It was saved for every browser, viewport or page of this screenshot, and is removed from all of them.' : '';
+        const { everywhere, sameViewportOnly, resolution } = await context.actions.reachOfRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, regionId);
+        const reach = sameViewportOnly
+          ? ` It was saved for every browser at ${resolution}, and is removed from all of them.`
+          : everywhere
+            ? ' It was saved for every browser, viewport or page of this screenshot, and is removed from all of them.'
+            : '';
         return `Remove region ${regionId} from ${where}.${reach} What it covered is compared again.`;
       }
       const { type, target: place } = requireAddInput(input);
-      await context.actions.checkAdd({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, place, type, { allPages: input.all_pages });
+      const check = await context.actions.checkAdd({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, place, type, { allPages: input.all_pages, allBrowsers: input.all_browsers, floatBy: input.float_by });
       const target = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
-      const reach = input.all_pages ? ' It is saved on every page of the document.' : input.element_id ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.' : '';
-      const effect = type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
+      const reach = input.all_pages
+        ? ' It is saved on every page of the document.'
+        : check.otherBrowsers.length > 0
+          ? ` It is also saved, at the same position, on ${check.otherBrowsers.join(', ')} at ${check.resolution}.${check.skipped.length > 0 ? ` Not on ${check.skipped.map((b) => `${b.browser} (${b.reason})`).join(', ')}.` : ''}`
+          : check.anchored
+            ? ' SmartUI also applies it to the other browsers and viewports of this screenshot, where it finds the element.'
+            : '';
+      const content = type === 'floating' ? `, with the content allowed to move up to ${input.float_by} pixels in any direction` : '';
       const share = type === 'select' ? await comparedShare(input, context) : '';
-      return `Add ${type === 'ignore' ? 'an ignore' : 'a select'} region to ${where}, ${target}. ${effect}${share}${reach}`;
+      const action = `Add ${ARTICLE[type]} region to ${where}, ${target}${content}. ${TYPE_EFFECT[type]}${share}${check.strictBuild ? STRICT_NOTE : ''}${reach}`;
+      return input.all_browsers ? { action, plan: { otherScreenshotIds: check.otherScreenshotIds } } : action;
     },
   },
-  async run(input, { actions }) {
+  async run(input, { actions }, plan) {
     const at = { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id };
     if (input.action === 'remove') {
       const regionId = requireRegionId(input);
       const result = await actions.removeRegion(at, regionId);
+      const left = result.leftOn.length > 0 ? ` It is still on ${result.leftOn.join(', ')}; remove it there too.` : '';
+      const code = result.coveredByCode ? ' A region from the test code (ignoreDOM or selectDOM) still covers the same place; change it there.' : '';
       return {
-        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left. ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
-        data: { regions: result.regions.map(presentRegion), screenshot_after: presentAfter(result.after), ...(result.verified ? {} : { saved_but_not_confirmed: true }) },
+        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left.${left}${code} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
+        data: {
+          regions: result.regions.map(presentRegion),
+          screenshot_after: presentAfter(result.after),
+          ...(result.leftOn.length > 0 ? { still_on: result.leftOn } : {}),
+          ...(result.verified ? {} : { saved_but_not_confirmed: true }),
+        },
       };
     }
     const { type, target } = requireAddInput(input);
-    const result = await actions.addRegion(at, target, type, { allPages: input.all_pages });
+    const asked = (plan as { otherScreenshotIds?: string[] } | undefined)?.otherScreenshotIds;
+    const result = await actions.addRegion(at, target, type, { allPages: input.all_pages, allBrowsers: input.all_browsers, expectedBrowsers: asked, floatBy: input.float_by });
     const how = result.anchored ? ' anchored to the element' : '';
     // An anchored region lands only where SmartUI finds the element again, so "every page" may mean fewer.
-    const reach = result.appliedTo ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).` : '';
+    const reach = result.appliedTo
+      ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).`
+      : [
+          result.otherBrowsers.savedOn.length > 0 ? ` Also saved on ${result.otherBrowsers.savedOn.join(', ')}.` : '',
+          result.otherBrowsers.notSavedOn.length > 0 ? ` Sent to ${result.otherBrowsers.notSavedOn.join(', ')}, but not there when read back.` : '',
+          result.otherBrowsers.unconfirmedOn.length > 0 ? ` Sent to ${result.otherBrowsers.unconfirmedOn.join(', ')}; could not read them back.` : '',
+          result.otherBrowsers.skipped.length > 0 ? ` Not sent to ${result.otherBrowsers.skipped.map((b) => `${b.browser} (${b.reason})`).join(', ')}.` : '',
+        ].join('');
     return {
-      summary: `${result.screenshot.name}: added ${type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
+      summary: `${result.screenshot.name}: added ${TYPE_NAMES[type]} region ${result.added.id}${how};${result.strictBuild ? STRICT_NOTE : ''} ${result.regions.length} region(s) now.${reach} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
       data: {
         ...(result.verified ? {} : { saved_but_not_confirmed: true }),
         added: presentRegion(result.added),
         anchored: result.anchored,
+        ...(result.strictBuild ? { takes_effect_in_this_build: false } : {}),
         ...(result.appliedTo ? { applied_to: result.appliedTo } : {}),
+        ...(result.otherBrowsers.savedOn.length > 0 ? { also_saved_on: result.otherBrowsers.savedOn } : {}),
+        ...(result.otherBrowsers.notSavedOn.length > 0 ? { not_saved_on: result.otherBrowsers.notSavedOn } : {}),
+        ...(result.otherBrowsers.unconfirmedOn.length > 0 ? { not_confirmed_on: result.otherBrowsers.unconfirmedOn } : {}),
+        ...(result.otherBrowsers.skipped.length > 0 ? { not_sent_to: result.otherBrowsers.skipped } : {}),
         regions: result.regions.map(presentRegion),
         screenshot_after: presentAfter(result.after),
       },
@@ -354,7 +419,7 @@ async function comparedShare(input: RegionInput & { project_id: string; build_id
 }
 
 interface RegionInput {
-  region_type?: RegionType | undefined;
+  region_type?: string | undefined;
   element_id?: string | undefined;
   x?: number | undefined;
   y?: number | undefined;
@@ -369,7 +434,7 @@ function requireRegionId(input: RegionInput): string {
 }
 
 function requireAddInput(input: RegionInput): { type: RegionType; target: { elementId: string } | { rect: { x: number; y: number; width: number; height: number } } } {
-  if (!input.region_type) throw new InvalidInputError('action add needs region_type: ignore or select.');
+  if (!input.region_type) throw new InvalidInputError('action add needs region_type: ignore, select, ignore_colors, layout or floating.');
   if (input.region_id) throw new InvalidInputError('region_id is for action remove; leave it out when adding.');
   const rect = [input.x, input.y, input.width, input.height];
   const hasRect = rect.every((v) => v !== undefined);
@@ -377,7 +442,7 @@ function requireAddInput(input: RegionInput): { type: RegionType; target: { elem
     throw new InvalidInputError('Give either element_id, or all of x, y, width and height.');
   }
   const target = input.element_id ? { elementId: input.element_id } : { rect: { x: input.x!, y: input.y!, width: input.width!, height: input.height! } };
-  return { type: input.region_type, target };
+  return { type: fromTypeName(input.region_type), target };
 }
 
 function aiDiffOutput(result: Awaited<ReturnType<ActionsService['aiDiff']>>) {

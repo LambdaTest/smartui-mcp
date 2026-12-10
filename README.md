@@ -112,16 +112,17 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_get_review_next` | Starts or resumes a review, and is the way to see what changed in a build or summarise it. Uses the build's AI summary (overview, risk score, groups) when one is stored, and groups the page changes itself otherwise |
 | `smartui_submit_review_finding` | Records bug, expected (with a cited reason) or dynamic for a group |
 | `smartui_finish_review` | Pass, fail or needs a person, each distinct change once, and the actions it proposes |
-| `smartui_get_screenshot_regions` | The ignore and select regions saved on a screenshot |
+| `smartui_get_screenshot_regions` | The regions saved on a screenshot, with their type (ignore, select, ignore_colors, layout, floating) |
 | `smartui_propose_regions` | Regions that would stop a change from being flagged again, with selectors and how to apply each |
 | `smartui_get_ai_diff` | The stored Visual AI description of a screenshot's changes; spends nothing |
 | `smartui_get_setup_guide` | Steps to add SmartUI to a project, for Playwright, Selenium, Cypress, Puppeteer, WebdriverIO or a plain list of URLs |
 | `smartui_clean_local_files` | Deletes local crops, finished reviews and the download cache, or the saved review of one build |
 | `smartui_set_screenshot_status` | Approve, reject, or approve and move screenshots to the baseline |
-| `smartui_edit_region` | Add or remove an ignore or select region on a screenshot |
+| `smartui_edit_region` | Add or remove a region: ignore, select, ignore_colors (colour-only changes not flagged), layout (structure only; screenshots with page structure, such as web and PDF) or floating (content may move by `float_by` pixels); `all_browsers` also saves a pixel region on every other browser at the same viewport |
 | `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes; can spend AI credits |
 | `smartui_ai_summary_action` | One action on a build's AI summary: generate it (spends AI credits), approve or reject a group, make an AI ignore rule from a group or a change, undo, delete a rule, list the rules |
 | `smartui_create_project` | Creates a SmartUI project |
+| `smartui_check_setup` | Whether the credentials are set and accepted, the environment and API host, the write mode, and whether the Node.js version is supported |
 
 The server also offers two resources, `smartui://guide` and `smartui://dom-fields`, for clients that attach reference text.
 

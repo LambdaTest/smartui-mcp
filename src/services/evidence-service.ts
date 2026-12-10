@@ -194,6 +194,17 @@ export class EvidenceService {
     return raceCancel(value);
   }
 
+  // The build's comparison strategy as SmartUI stores it (null when none is stored), or undefined when it cannot be read.
+  async buildStrategy(screenshot: Screenshot): Promise<string | null | undefined> {
+    const location = screenshotLocation(screenshot.artefacts);
+    if (!location) return undefined;
+    try {
+      return await this.strategyOf(location.projectId, location.buildId);
+    } catch {
+      return undefined;
+    }
+  }
+
   // Layout mode is set per screenshot when it is taken, so it is read from the screenshot, never from the build:
   // a build reports the layout strategy only when every one of its screenshots is in layout mode.
   async diffSource(screenshot: Screenshot): Promise<DiffSource> {
