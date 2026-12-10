@@ -1,6 +1,6 @@
 import { screenshotLocation } from '../domain/artefact-path.js';
-import { MAX_REGION_FRACTION, MIN_REGION_SIDE_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
-import { layoutRegionsOffered, newRegionRecord, REGION_TYPE_NAMES, regionTypesConflict, SMART_IGNORE_ONLY_TYPES, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
+import { MAX_REGION_FRACTION, MIN_REGION_AREA_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
+import { layoutRegionsOffered, newRegionRecord, REGION_TYPE_NAMES, regionTypesConflict, toRegion, typedRegionIdleIn, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
@@ -360,8 +360,8 @@ export class ActionsService {
     if (rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
       throw new InvalidInputError('The region covers more than half of the screenshot, which would hide real changes.', 'Pick a smaller element or rectangle.');
     }
-    if (rect.width < MIN_REGION_SIDE_PX || rect.height < MIN_REGION_SIDE_PX) {
-      throw new InvalidInputError(`The region is narrower or shorter than ${MIN_REGION_SIDE_PX} pixels, the smallest the dashboard allows.`, 'Pick the element or area that actually changes.');
+    if (rect.width * rect.height < MIN_REGION_AREA_PX) {
+      throw new InvalidInputError(`The region is smaller than ${MIN_REGION_AREA_PX} square pixels.`, 'Pick the element or area that actually changes.');
     }
     // The same place is often asked for twice: once per browser, though one save reaches them all, or again after
     // a save whose answer was lost. A second copy would also share the first one's id.
@@ -398,7 +398,7 @@ export class ActionsService {
       }
     }
     // Saved either way, as later builds may be compared with Smart Ignore; but on a strict build it changes nothing now.
-    const strictBuild = SMART_IGNORE_ONLY_TYPES.includes(type) && (await this.deps.evidence.diffSource(screenshot)) !== 'smart_ignore';
+    const strictBuild = typedRegionIdleIn(type, await this.deps.evidence.buildStrategy(screenshot));
     return { screenshot, mapping, image, rect, anchored, siblings, skipped, content, strictBuild };
   }
 

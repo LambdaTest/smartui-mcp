@@ -13,6 +13,12 @@ export const REGION_TYPE_NAMES: Record<RegionType, string> = { ignore: 'ignore',
 // ignore and select regions alone.
 export const SMART_IGNORE_ONLY_TYPES: readonly RegionType[] = ['ignoreColors', 'layout', 'floating'];
 
+// Whether a region of this type changes nothing in a build with this stored strategy. SmartUI runs Smart Ignore only
+// for the strategy "smart-ignore"; any other value, or none, is compared pixel by pixel. Unknown (undefined): say nothing.
+export function typedRegionIdleIn(type: RegionType, strategy: string | null | undefined): boolean {
+  return SMART_IGNORE_ONLY_TYPES.includes(type) && strategy !== undefined && strategy !== 'smart-ignore';
+}
+
 // The dashboard offers layout regions only on screenshots taken with their page structure. These test types have
 // none: Storybook, Figma, single API uploads, real devices, Espresso, XCUI and the app SDKs. An unknown type counts
 // as having it, as in the dashboard.

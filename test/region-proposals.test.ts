@@ -64,11 +64,11 @@ describe('proposeRegions', () => {
     expect(proposeRegions([{ area, changes: onlyNoise }], [price], context).proposals[0]?.method).toBe('pixel_region');
   });
 
-  it('skips regions over half the screenshot or narrower than the dashboard\'s 10 pixels', () => {
+  it('skips regions over half the screenshot or under 16 square pixels', () => {
     const huge = el('/html/body/main', { box: { x: 0, y: 0, width: 1280, height: 700 } });
     const tiny = el('/html/body/i', { box: { x: 0, y: 0, width: 3, height: 3 } });
     const result = proposeRegions([{ area, changes: [change(huge.elementId), change(tiny.elementId)] }], [huge, tiny], context);
     expect(result.proposals).toEqual([]);
-    expect(result.skipped.map((s) => s.reason)).toEqual(['covers more than half of the screenshot', 'narrower or shorter than 10 pixels']);
+    expect(result.skipped.map((s) => s.reason)).toEqual(['covers more than half of the screenshot', 'smaller than 16 square pixels']);
   });
 });

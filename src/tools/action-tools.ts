@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { REGION_ID_PATTERN, REGION_TYPE_NAMES, SMART_IGNORE_ONLY_TYPES, type Region, type RegionType } from '../domain/regions.js';
+import { REGION_ID_PATTERN, REGION_TYPE_NAMES, typedRegionIdleIn, type Region, type RegionType } from '../domain/regions.js';
 import { InvalidInputError } from '../errors.js';
 import { cleanString } from '../mcp/results.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
@@ -269,7 +269,7 @@ export const proposeRegions = defineTool({
     );
     const methods = [...new Set(result.proposals.map((p) => p.method))].join(', ') || 'none';
     const skipped = result.skipped.length > 0 ? ` ${result.skipped.length} skipped.` : '';
-    const strict = SMART_IGNORE_ONLY_TYPES.includes(type) && (await evidence.diffSource(result.screenshot)) !== 'smart_ignore';
+    const strict = typedRegionIdleIn(type, await evidence.buildStrategy(result.screenshot));
     return {
       summary: `${result.screenshot.name}: ${result.proposals.length} ${input.region_type} region proposal(s) (${methods}).${skipped}${strict ? STRICT_NOTE : ''} Apply only what the user approves.`,
       data: {

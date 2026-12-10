@@ -201,7 +201,7 @@ describe('ignore regions', () => {
 
   it('cannot be a speck', async () => {
     const result = await withShot().registry.call('smartui_edit_region', add({ region_type: 'select', x: 5, y: 5, width: 1, height: 1 }));
-    expect(text(result)).toContain('narrower or shorter than 10 pixels, the smallest the dashboard allows');
+    expect(text(result)).toContain('smaller than 16 square pixels');
   });
 });
 

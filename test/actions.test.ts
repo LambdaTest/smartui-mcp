@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { toRegion } from '../src/domain/regions.js';
+import { toRegion, typedRegionIdleIn } from '../src/domain/regions.js';
 import { basicAuthorization, HttpClient } from '../src/http/http-client.js';
 import { DesSmartUIApi } from '../src/smartui/smartui-api.js';
 import { data, testContext, text } from './helpers/context.js';
@@ -103,6 +103,7 @@ describe('region tools', () => {
   it('adds an ignore-colours region beside select regions, and says what it ignores', async () => {
     const { registry, api } = withBuild();
     api.mappings[0]!.regions = [toRegion({ x: 400, y: 20, width: 50, height: 50, type: 'select' })];
+    api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'smart-ignore' }));
     const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 600, height: 300 });
     expect(result.isError).toBeFalsy();
     expect(api.savedRegions[0]!.regions[1]).toMatchObject({ type: 'ignoreColors', x: 0, y: 0, width: 600, height: 300 });
@@ -121,6 +122,25 @@ describe('region tools', () => {
     // A plain ignore region works in strict builds too, so it gets no such note.
     const plain = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 700, y: 0, width: 50, height: 50 });
     expect(data(plain).takes_effect_in_this_build).toBeUndefined();
+  });
+
+  it('decides from the build\'s stored strategy alone whether a typed region does anything', () => {
+    expect(typedRegionIdleIn('ignoreColors', 'smart-ignore')).toBe(false);
+    // SmartUI compares a build with no stored strategy pixel by pixel.
+    expect(typedRegionIdleIn('floating', null)).toBe(true);
+    expect(typedRegionIdleIn('layout', 'p2p')).toBe(true);
+    expect(typedRegionIdleIn('ignoreColors', 'layout')).toBe(true);
+    // A strategy that could not be read says nothing either way.
+    expect(typedRegionIdleIn('ignoreColors', undefined)).toBe(false);
+    expect(typedRegionIdleIn('ignore', 'p2p')).toBe(false);
+  });
+
+  it('notes a typed region on a layout-mode screenshot only when the build is not Smart Ignore', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.ignoreTypes = ['layout'];
+    api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'smart-ignore' }));
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 600, height: 300 });
+    expect(data(result).takes_effect_in_this_build).toBeUndefined();
   });
 
   it('refuses any region over half the screenshot, whatever its type, and a floating content box outside the image', async () => {
