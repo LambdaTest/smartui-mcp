@@ -486,11 +486,11 @@ export class ActionsService {
     return image;
   }
 
-  async removeRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter; verified: boolean; leftOn: string[] }> {
+  async removeRegion(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter; verified: boolean; leftOn: string[]; coveredByCode: boolean }> {
     return this.oneAtATime(ref, () => this.removeRegionNow(ref, regionId));
   }
 
-  private async removeRegionNow(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter; verified: boolean; leftOn: string[] }> {
+  private async removeRegionNow(ref: ScreenshotRef, regionId: string): Promise<{ screenshot: Screenshot; regions: Region[]; after: ScreenshotAfter; verified: boolean; leftOn: string[]; coveredByCode: boolean }> {
     const { screenshot, mapping } = await this.regions(ref);
     const target = mapping.regions.find((r) => r.id === regionId);
     if (!target) {
@@ -507,12 +507,14 @@ export class ActionsService {
     const anchoredCopy = (raw['anchor'] as { enabled?: unknown } | undefined)?.enabled === true;
     const siblings = propagate && !anchoredCopy && !screenshot.document ? await this.otherBrowsersAt(ref, screenshot, mapping) : [];
     const { regions, after, verified } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId && storedOnBuild(r)).map((r) => r.raw), propagate, siblings);
-    if (regions.some((r) => r.id === regionId)) {
+    // A region SmartUI adds from the test code can share the id of a stored copy; only the stored one was removed.
+    if (regions.some((r) => r.id === regionId && storedOnBuild(r))) {
       throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the removal, but the region is still on the screenshot.', { hint: 'Read smartui_get_screenshot_regions before trying again.' });
     }
+    const coveredByCode = regions.some((r) => r.id === regionId && !storedOnBuild(r));
     const now = siblings.length > 0 ? await this.deps.api.getScreenshotMappings(ref.projectId, ref.buildId, screenshot.name).catch(() => null) : [];
     const leftOn = (now ?? []).filter((m) => siblings.some((s) => s.currentScreenshotId === m.currentScreenshotId) && m.regions.some((r) => r.id === regionId)).map((m) => m.browser);
-    return { screenshot, regions, after, verified, leftOn };
+    return { screenshot, regions, after, verified, leftOn, coveredByCode };
   }
 
   // Whether removing this region also removes its copies on the other browsers, viewports or pages.

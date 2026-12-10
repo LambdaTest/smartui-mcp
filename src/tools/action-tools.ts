@@ -331,8 +331,9 @@ export const editRegion = defineTool({
       const regionId = requireRegionId(input);
       const result = await actions.removeRegion(at, regionId);
       const left = result.leftOn.length > 0 ? ` It is still on ${result.leftOn.join(', ')}; remove it there too.` : '';
+      const code = result.coveredByCode ? ' A region from the test code (ignoreDOM or selectDOM) still covers the same place; change it there.' : '';
       return {
-        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left.${left} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
+        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left.${left}${code} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
         data: {
           regions: result.regions.map(presentRegion),
           screenshot_after: presentAfter(result.after),

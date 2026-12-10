@@ -200,6 +200,22 @@ describe('region tools', () => {
     expect(fresh.api.savedRegions).toEqual([]);
   });
 
+  it('removes a stored copy of a test-code region and says the test-code region still covers that place', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'dosBox' }), toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'domBox' })];
+    const save = api.saveRegions.bind(api);
+    // SmartUI adds the test-code region again on the read after the save.
+    api.saveRegions = async (request) => {
+      const report = await save(request);
+      api.mappings[0]!.regions.push(toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'domBox' }));
+      return report;
+    };
+    const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-0-120-600x90' });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.regions).toEqual([]);
+    expect(text(result)).toContain('A region from the test code (ignoreDOM or selectDOM) still covers the same place');
+  });
+
   it('leaves out a browser whose image cannot be read, and saves on the rest', async () => {
     const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
     api.builds.set('b-214', { ...build(), category: 'web' });
