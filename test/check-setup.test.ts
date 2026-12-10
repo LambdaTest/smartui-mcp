@@ -29,6 +29,10 @@ describe('smartui_check_setup', () => {
     refused.api.listProjects = async () => { throw new ApiError('Unauthorized', { status: 401, path: '/p' }); };
     expect(data(await refused.registry.call('smartui_check_setup', {}))).toMatchObject({ credentials: 'rejected' });
 
+    const busy = testContext();
+    busy.api.listProjects = async () => { throw new ApiError('Server error', { status: 503, path: '/p' }); };
+    expect(data(await busy.registry.call('smartui_check_setup', {}))).toMatchObject({ credentials: 'error' });
+
     const down = testContext();
     down.api.listProjects = async () => { throw new ApiError('SmartUI did not answer', { path: '/p' }); };
     const result = data(await down.registry.call('smartui_check_setup', {}));

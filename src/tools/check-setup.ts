@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { AppError, ErrorCode } from '../errors.js';
+import { ApiError, AppError, ErrorCode } from '../errors.js';
 import { defineTool, READ_ONLY } from '../mcp/tool.js';
 
 // The oldest patched release of each Node.js line this package supports; odd and older lines get no security fixes.
@@ -30,7 +30,7 @@ export const checkSetup = defineTool({
   hints: READ_ONLY,
   async run(_input, { setup, api }) {
     const host = new URL(setup.apiBaseUrl).hostname;
-    let credentials: 'missing' | 'accepted' | 'rejected' | 'not_allowed' | 'unreachable' = 'missing';
+    let credentials: 'missing' | 'accepted' | 'rejected' | 'not_allowed' | 'unreachable' | 'error' = 'missing';
     let problem: string | null = null;
     if (setup.username) {
       try {
@@ -38,7 +38,9 @@ export const checkSetup = defineTool({
         credentials = 'accepted';
       } catch (error) {
         const code = error instanceof AppError ? error.code : null;
-        credentials = code === ErrorCode.Auth || code === ErrorCode.Config ? 'rejected' : code === ErrorCode.Forbidden ? 'not_allowed' : 'unreachable';
+        // SmartUI answered with an error (a 5xx, a 429, an unexpected body): not a network problem, so not "unreachable".
+        const answered = error instanceof ApiError && error.status !== undefined;
+        credentials = code === ErrorCode.Auth || code === ErrorCode.Config ? 'rejected' : code === ErrorCode.Forbidden ? 'not_allowed' : answered ? 'error' : 'unreachable';
         problem = error instanceof AppError ? error.message : 'SmartUI did not answer.';
       }
     }
@@ -49,9 +51,10 @@ export const checkSetup = defineTool({
       credentials === 'rejected' ? 'Check LT_USERNAME and LT_ACCESS_KEY in the MCP client config; the access key is under Profile > Access key in TestMu AI.' :
       credentials === 'not_allowed' ? 'The credentials work, but this user cannot read SmartUI projects; ask an admin of the organisation.' :
       credentials === 'unreachable' ? `Check the network connection to ${host}, then try again.` :
+      credentials === 'error' ? 'SmartUI answered with an error; try again in a minute.' :
       !supported ? 'Update Node.js to 22.23.4, 24.22.1 or 26.12.1 or later; older releases get no security fixes.' : null;
     const who = setup.username ? ` for ${setup.username}` : '';
-    const state = { missing: 'credentials are not set', accepted: `credentials work${who}`, rejected: `SmartUI refused the credentials${who}`, not_allowed: `credentials work${who} but SmartUI projects are not allowed`, unreachable: `SmartUI could not be reached` }[credentials];
+    const state = { missing: 'credentials are not set', accepted: `credentials work${who}`, rejected: `SmartUI refused the credentials${who}`, not_allowed: `credentials work${who} but SmartUI projects are not allowed`, unreachable: 'SmartUI could not be reached', error: `SmartUI answered with an error${who}` }[credentials];
     return {
       summary: `${state[0]!.toUpperCase()}${state.slice(1)} (${setup.environment}, ${host}); ${WRITES[setup.writes] ?? setup.writes}; Node.js ${node} ${supported ? 'is supported' : 'is not supported'}; server ${setup.version}.${fix ? ` ${fix}` : ''}`,
       data: {

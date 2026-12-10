@@ -301,8 +301,12 @@ export const editRegion = defineTool({
       const where = await screenshotOf(input, context);
       if (input.action === 'remove') {
         const regionId = requireRegionId(input);
-        const { everywhere } = await context.actions.reachOfRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, regionId);
-        const reach = everywhere ? ' It was saved for every browser, viewport or page of this screenshot, and is removed from all of them.' : '';
+        const { everywhere, sameViewportOnly, resolution } = await context.actions.reachOfRegion({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, regionId);
+        const reach = sameViewportOnly
+          ? ` It was saved for every browser at ${resolution}, and is removed from all of them.`
+          : everywhere
+            ? ' It was saved for every browser, viewport or page of this screenshot, and is removed from all of them.'
+            : '';
         return `Remove region ${regionId} from ${where}.${reach} What it covered is compared again.`;
       }
       const { type, target: place } = requireAddInput(input);
@@ -311,34 +315,45 @@ export const editRegion = defineTool({
       const reach = input.all_pages
         ? ' It is saved on every page of the document.'
         : check.otherBrowsers.length > 0
-          ? ` It is also saved, at the same position, on ${check.otherBrowsers.join(', ')} at ${check.resolution}.`
+          ? ` It is also saved, at the same position, on ${check.otherBrowsers.join(', ')} at ${check.resolution}.${check.skipped.length > 0 ? ` Not on ${check.skipped.map((b) => `${b.browser} (${b.reason})`).join(', ')}.` : ''}`
           : check.anchored
             ? ' SmartUI also applies it to the other browsers and viewports of this screenshot, where it finds the element.'
             : '';
       const effect = type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
       const share = type === 'select' ? await comparedShare(input, context) : '';
-      return `Add ${type === 'ignore' ? 'an ignore' : 'a select'} region to ${where}, ${target}. ${effect}${share}${reach}`;
+      const action = `Add ${type === 'ignore' ? 'an ignore' : 'a select'} region to ${where}, ${target}. ${effect}${share}${reach}`;
+      return input.all_browsers ? { action, plan: { otherScreenshotIds: check.otherScreenshotIds } } : action;
     },
   },
-  async run(input, { actions }) {
+  async run(input, { actions }, plan) {
     const at = { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id };
     if (input.action === 'remove') {
       const regionId = requireRegionId(input);
       const result = await actions.removeRegion(at, regionId);
+      const left = result.leftOn.length > 0 ? ` It is still on ${result.leftOn.join(', ')}; remove it there too.` : '';
       return {
-        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left. ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
-        data: { regions: result.regions.map(presentRegion), screenshot_after: presentAfter(result.after), ...(result.verified ? {} : { saved_but_not_confirmed: true }) },
+        summary: `${result.screenshot.name}: removed ${regionId}; ${result.regions.length} region(s) left.${left} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
+        data: {
+          regions: result.regions.map(presentRegion),
+          screenshot_after: presentAfter(result.after),
+          ...(result.leftOn.length > 0 ? { still_on: result.leftOn } : {}),
+          ...(result.verified ? {} : { saved_but_not_confirmed: true }),
+        },
       };
     }
     const { type, target } = requireAddInput(input);
-    const result = await actions.addRegion(at, target, type, { allPages: input.all_pages, allBrowsers: input.all_browsers });
+    const asked = (plan as { otherScreenshotIds?: string[] } | undefined)?.otherScreenshotIds;
+    const result = await actions.addRegion(at, target, type, { allPages: input.all_pages, allBrowsers: input.all_browsers, expectedBrowsers: asked });
     const how = result.anchored ? ' anchored to the element' : '';
     // An anchored region lands only where SmartUI finds the element again, so "every page" may mean fewer.
     const reach = result.appliedTo
       ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).`
-      : result.otherBrowsers.length > 0
-        ? ` Also saved on ${result.otherBrowsers.join(', ')}.`
-        : '';
+      : [
+          result.otherBrowsers.savedOn.length > 0 ? ` Also saved on ${result.otherBrowsers.savedOn.join(', ')}.` : '',
+          result.otherBrowsers.notSavedOn.length > 0 ? ` Sent to ${result.otherBrowsers.notSavedOn.join(', ')}, but not there when read back.` : '',
+          result.otherBrowsers.unconfirmedOn.length > 0 ? ` Sent to ${result.otherBrowsers.unconfirmedOn.join(', ')}; could not read them back.` : '',
+          result.otherBrowsers.skipped.length > 0 ? ` Not sent to ${result.otherBrowsers.skipped.map((b) => `${b.browser} (${b.reason})`).join(', ')}.` : '',
+        ].join('');
     return {
       summary: `${result.screenshot.name}: added ${type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
       data: {
@@ -346,7 +361,10 @@ export const editRegion = defineTool({
         added: presentRegion(result.added),
         anchored: result.anchored,
         ...(result.appliedTo ? { applied_to: result.appliedTo } : {}),
-        ...(result.otherBrowsers.length > 0 ? { also_saved_on: result.otherBrowsers } : {}),
+        ...(result.otherBrowsers.savedOn.length > 0 ? { also_saved_on: result.otherBrowsers.savedOn } : {}),
+        ...(result.otherBrowsers.notSavedOn.length > 0 ? { not_saved_on: result.otherBrowsers.notSavedOn } : {}),
+        ...(result.otherBrowsers.unconfirmedOn.length > 0 ? { not_confirmed_on: result.otherBrowsers.unconfirmedOn } : {}),
+        ...(result.otherBrowsers.skipped.length > 0 ? { not_sent_to: result.otherBrowsers.skipped } : {}),
         regions: result.regions.map(presentRegion),
         screenshot_after: presentAfter(result.after),
       },
