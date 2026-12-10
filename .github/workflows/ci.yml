@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - stage
+      - prod
+  # Promote PRs are opened with the workflow token, which starts no workflows, so stage pushes are checked here.
+  push:
+    branches:
+      - stage
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        node-version: ["22", "24", "26"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      # The README tells people to install one exact version; it has to be the version this code is
+      - name: README pins the package version
+        run: |
+          node -e '
+            const version = require("./package.json").version;
+            const pins = [...require("fs").readFileSync("README.md", "utf8").matchAll(/@lambdatest\/smartui-mcp@([0-9][^\s"`]*)/g)].map(m => m[1]);
+            if (pins.length < 2 || pins.some(p => p !== version)) { console.error("::error::README pins " + JSON.stringify(pins) + ", package.json is " + version); process.exit(1); }
+            console.log("README pins " + version);
+          '
+
+      # Fails on anything in the tarball besides the built entry point and package metadata
+      - name: Check package contents
+        run: |
+          npm pack --dry-run --json | node -e '
+            const files = JSON.parse(require("fs").readFileSync(0, "utf8"))[0].files.map(f => f.path);
+            const allowed = new Set(["package.json", "README.md", "LICENSE", "dist/index.js", "dist/THIRD_PARTY_LICENSES.txt"]);
+            const extra = files.filter(f => !allowed.has(f));
+            console.log(files.join("\n"));
+            if (extra.length) { console.error("::error::unexpected files in package: " + extra.join(", ")); process.exit(1); }
+          '
