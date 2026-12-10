@@ -1,6 +1,6 @@
 import { screenshotLocation } from '../domain/artefact-path.js';
 import { MAX_REGION_FRACTION, MIN_REGION_AREA_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
-import { newRegionRecord, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
+import { newRegionRecord, regionTypesConflict, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
@@ -115,7 +115,12 @@ export interface RegionAddOptions {
   allBrowsers?: boolean | undefined;
   // The other browsers' screenshot ids the user was asked about; the save goes to exactly these or not at all.
   expectedBrowsers?: string[] | undefined;
+  // Floating regions only: how far, in pixels, the content may move in any direction.
+  floatBy?: number | undefined;
 }
+
+// Types whose region still compares something inside it, so a large one hides nothing outright.
+const PARTIAL_TYPES: readonly RegionType[] = ['ignoreColors', 'layout'];
 
 // A browser the region was not copied to, and why.
 export interface SkippedBrowser {
@@ -130,6 +135,12 @@ const DOM_BOX = 'domBox';
 const PROJECT_BOX = 'projectBox';
 function storedOnBuild(region: Region): boolean {
   return region.raw['boxType'] !== DOM_BOX && region.raw['boxType'] !== PROJECT_BOX;
+}
+
+function grow(box: Box, by: number, image: { width: number; height: number }): Box {
+  const x = Math.max(0, box.x - by);
+  const y = Math.max(0, box.y - by);
+  return { x, y, width: Math.min(image.width, box.x + box.width + by) - x, height: Math.min(image.height, box.y + box.height + by) - y };
 }
 
 export interface AddRegionResult {
@@ -315,20 +326,32 @@ export class ActionsService {
 
   private async checkedAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: RegionAddOptions) {
     const { screenshot, mapping } = await this.regions(ref);
-    // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
-    const other = mapping.regions.find((r) => r.type !== type);
+    // SmartUI drops select regions from a screenshot that also has plain ignore regions, so those two are never mixed;
+    // ignore-colours, layout and floating regions sit beside either.
+    const other = mapping.regions.find((r) => regionTypesConflict(r.type, type));
     if (other) {
       throw new InvalidInputError(
         `This screenshot has ${other.type} regions, and SmartUI uses either ignore or select regions on a screenshot, not both.`,
         `Remove the ${other.type} regions with smartui_edit_region (action remove) first, or add another ${other.type} region.`,
       );
     }
+    // The dashboard offers layout regions on PDF pages only.
+    if (type === 'layout' && !screenshot.document) {
+      throw new InvalidInputError('Layout regions apply to PDF pages only.', 'For a web or app screenshot, use ignore_colors, ignore or floating.');
+    }
+    if ((type === 'floating') !== (options.floatBy !== undefined)) {
+      throw new InvalidInputError(type === 'floating' ? 'A floating region needs float_by: how far, in pixels, the content may move.' : 'float_by is for floating regions only.');
+    }
     const image = await this.requireImageSize(screenshot);
-    const { rect, anchored } = await this.resolveTarget(ref, screenshot, target);
+    const resolved = await this.resolveTarget(ref, screenshot, target);
+    const anchored = resolved.anchored;
+    // A floating region is the content grown by float_by on every side, kept inside the image; the content is stored with it.
+    const content = type === 'floating' ? resolved.rect : undefined;
+    const rect = content ? grow(content, options.floatBy ?? 0, image) : resolved.rect;
     if (rect.x + rect.width > image.width || rect.y + rect.height > image.height) {
       throw new InvalidInputError(`The region falls outside the ${image.width}x${image.height} screenshot.`);
     }
-    if (rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
+    if (!PARTIAL_TYPES.includes(type) && rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
       throw new InvalidInputError('The region covers more than half of the screenshot, which would hide real changes.', 'Pick a smaller element or rectangle.');
     }
     if (rect.width * rect.height < MIN_REGION_AREA_PX) {
@@ -368,7 +391,7 @@ export class ActionsService {
         throw new InvalidInputError('The other browsers of this screenshot changed after the question was asked, so nothing was saved.', 'Ask again with the same input.');
       }
     }
-    return { screenshot, mapping, image, rect, anchored, siblings, skipped };
+    return { screenshot, mapping, image, rect, anchored, siblings, skipped, content };
   }
 
   // The other browsers at this viewport that can take the same region, each checked as the screenshot itself is.
@@ -381,7 +404,7 @@ export class ActionsService {
     const siblings: ScreenshotMapping[] = [];
     const skipped: SkippedBrowser[] = [];
     for (const sibling of candidates) {
-      const other = sibling.regions.find((r) => r.type !== type);
+      const other = sibling.regions.find((r) => regionTypesConflict(r.type, type));
       if (other) {
         throw new InvalidInputError(
           `${sibling.browser} has ${other.type} regions on this screenshot, and SmartUI uses either ignore or select regions on a screenshot, not both.`,
@@ -433,11 +456,11 @@ export class ActionsService {
     type: RegionType,
     options: RegionAddOptions,
   ): Promise<AddRegionResult> {
-    const { screenshot, mapping, image, rect, anchored, siblings, skipped } = await this.checkedAdd(ref, target, type, options);
+    const { screenshot, mapping, image, rect, anchored, siblings, skipped, content } = await this.checkedAdd(ref, target, type, options);
     // An anchored web region is saved for every browser and resolution, as the dashboard does; a pixel region for every
     // browser at this viewport when asked; on a PDF the caller picks one page or all.
     const applyToAll = screenshot.document ? options.allPages === true : anchored || siblings.length > 0;
-    const record = newRegionRecord(rect, type, image, { anchored, applyToAll });
+    const record = newRegionRecord(rect, type, image, { anchored, applyToAll, floatingContent: content });
     // Off omni, SmartUI takes the scope of new regions from the save itself, not from the region: the dashboard's
     // "apply to all" sends it this way. Regions already saved keep the scope they were created with.
     const build = siblings.length > 0 ? await this.deps.api.getBuild(ref.projectId, ref.buildId) : null;

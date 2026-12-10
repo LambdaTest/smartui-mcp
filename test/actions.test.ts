@@ -86,6 +86,57 @@ describe('status tools', () => {
 });
 
 describe('region tools', () => {
+  it('reads every SmartUI region type as itself, with a floating region\'s content', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [
+      toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignoreColors' }),
+      toRegion({ x: 10, y: 80, width: 100, height: 40, type: 'layout' }),
+      toRegion({ x: 0, y: 200, width: 300, height: 120, type: 'floating', floatingRegions: [{ x: 20, y: 220, width: 200, height: 60, type: 'floatingRegion' }] }),
+      toRegion({ x: 400, y: 20, width: 50, height: 50, type: 'select' }),
+    ];
+    const regions = data(await registry.call('smartui_get_screenshot_regions', shot)).regions;
+    expect(regions.map((r: { type: string }) => r.type)).toEqual(['ignore_colors', 'layout', 'floating', 'select']);
+    expect(regions[0].region_id).toBe('r-ignoreColors-10-20-100x40');
+    expect(regions[2].floating_content).toEqual([{ x: 20, y: 220, width: 200, height: 60 }]);
+  });
+
+  it('adds an ignore-colours region beside select regions, and says what it ignores', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 20, width: 50, height: 50, type: 'select' })];
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 1000, height: 700 });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ type: 'ignoreColors', x: 0, y: 0, width: 1000, height: 700 });
+    expect(data(result).added).toMatchObject({ region_id: 'r-ignoreColors-0-0-1000x700', type: 'ignore_colors' });
+  });
+
+  it('still refuses mixing plain ignore and select regions', async () => {
+    const { registry, api } = withBuild();
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'select', x: 0, y: 0, width: 50, height: 60 });
+    expect(text(result)).toContain('either ignore or select regions');
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('refuses a layout region on a web screenshot', async () => {
+    const { registry, api } = withBuild();
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'layout', x: 0, y: 0, width: 50, height: 60 });
+    expect(text(result)).toContain('Layout regions apply to PDF pages only');
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('saves a floating region as the content grown by float_by, kept inside the image, with the content stored in it', async () => {
+    const { registry, api } = withBuild();
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'floating', x: 5, y: 100, width: 200, height: 40, float_by: 20 });
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({
+      type: 'floating', x: 0, y: 80, width: 225, height: 80,
+      floatingRegions: [{ x: 5, y: 100, width: 200, height: 40, type: 'floatingRegion', boxType: 'dosBox', parentId: 'r-floating-0-80-225x80' }],
+    });
+    expect(data(result).added.floating_content).toEqual([{ x: 5, y: 100, width: 200, height: 40 }]);
+    const missing = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'floating', x: 5, y: 100, width: 200, height: 40 });
+    expect(text(missing)).toContain('needs float_by');
+    const stray = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 5, y: 100, width: 20, height: 40, float_by: 5 });
+    expect(text(stray)).toContain('float_by is for floating regions only');
+  });
+
   it('lists regions with stable ids, keeping the id it gave a copy re-fitted to another variant', async () => {
     const { registry, api } = withBuild();
     const result = await registry.call('smartui_get_screenshot_regions', shot);

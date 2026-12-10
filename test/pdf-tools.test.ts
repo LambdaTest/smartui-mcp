@@ -62,6 +62,14 @@ describe('PDF pages through the tools', () => {
     ]);
   });
 
+  it('saves a layout region on a PDF page', async () => {
+    const { registry, api } = withPdf();
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'page-1', region_type: 'layout', x: 100, y: 100, width: 400, height: 40 });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.regions[0]).toMatchObject({ type: 'layout' });
+    expect(text(result)).toContain('added layout region');
+  });
+
   it('saves a region on every page of the document when asked', async () => {
     const { registry, api } = withPdf();
     await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'page-1', region_type: 'ignore', x: 100, y: 100, width: 400, height: 40, all_pages: true });
