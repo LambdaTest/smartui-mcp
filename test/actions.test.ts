@@ -182,6 +182,42 @@ describe('region tools', () => {
     expect(data(asked).not_sent_to).toEqual([{ browser: 'firefox', reason: 'a ignore region already covers this place (r-ignore-0-0-50x60)' }]);
   });
 
+  it('never sends back the regions SmartUI adds from ignoreDOM or the project settings, and will not remove them', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    api.builds.set('b-214', { ...build(), category: 'web' });
+    api.mappings[0]!.regions.push(
+      toRegion({ x: 300, y: 120, width: 200, height: 40, type: 'ignore', boxType: 'domBox' }),
+      toRegion({ x: 0, y: 700, width: 400, height: 30, type: 'ignore', boxType: 'projectBox' }),
+    );
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(api.savedRegions[0]!.regions.map((r) => r['boxType'] ?? 'new')).toEqual(['dosBox', 'new']);
+
+    // SmartUI adds them again on every read; the fake keeps only what was saved, so the removal runs on a fresh build.
+    const fresh = withBuild();
+    fresh.api.mappings[0]!.regions.push(toRegion({ x: 300, y: 120, width: 200, height: 40, type: 'ignore', boxType: 'domBox' }));
+    const removal = await fresh.registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-300-120-200x40' });
+    expect(text(removal)).toContain("comes from the test code's ignoreDOM or selectDOM snapshot options");
+    expect(fresh.api.savedRegions).toEqual([]);
+  });
+
+  it('leaves out a browser whose image cannot be read, and saves on the rest', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.builds.set('b-214', { ...build(), category: 'web' });
+    api.screenshots.screenshots = api.screenshots.screenshots.filter((x) => x.id !== 'ss-ff');
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(data(result).also_saved_on).toEqual(['safari']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'firefox', reason: 'its image could not be read' }]);
+  });
+
+  it('on omni, leaves out a browser with no baseline when the screenshot holds an anchored region', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[2]!.baselineScreenshotId = null;
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(api.savedRegions[0]!.otherBrowsers?.map((b) => b.browser)).toEqual(['firefox']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'safari', reason: 'it has no baseline yet' }]);
+  });
+
   it('keeps a pixel region on one browser by default', async () => {
     const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
     await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60 });
