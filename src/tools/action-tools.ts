@@ -273,7 +273,9 @@ export const editRegion = defineTool({
     'action add saves an ignore region (changes inside it are not compared) or a select region (only changes inside it ' +
     'are compared): give region_type and either element_id to cover a page element (on omni projects SmartUI anchors ' +
     'the region to that element in every browser, resolution and later build) or x, y, width and height in ' +
-    'current-screenshot pixels. On a PDF page, all_pages: true saves it on every page of the document. A screenshot ' +
+    'current-screenshot pixels. On a PDF page, all_pages: true saves it on every page of the document. On a web or ' +
+    'app screenshot, all_browsers: true also saves a pixel region on the same screenshot of every other browser at ' +
+    'this viewport, at the same position. A screenshot ' +
     'holds either ignore or select regions, not both. action remove deletes one saved region by its region_id, from ' +
     'smartui_get_screenshot_regions; the other regions are kept. Either way it waits for SmartUI to compare the ' +
     'screenshot again and returns its new status in screenshot_after.',
@@ -288,6 +290,7 @@ export const editRegion = defineTool({
       width: pixels('Width in pixels', 1),
       height: pixels('Height in pixels', 1),
       all_pages: z.boolean().optional().describe('For add on PDF pages only: true to save the region on every page of the document'),
+      all_browsers: z.boolean().optional().describe('For add on web or app screenshots: true to also save the region on every other browser at this viewport'),
       region_id: z.string().regex(REGION_ID_PATTERN).optional().describe('For remove: region id, from smartui_get_screenshot_regions'),
     })
     .strict(),
@@ -303,9 +306,15 @@ export const editRegion = defineTool({
         return `Remove region ${regionId} from ${where}.${reach} What it covered is compared again.`;
       }
       const { type, target: place } = requireAddInput(input);
-      await context.actions.checkAdd({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, place, type, { allPages: input.all_pages });
+      const check = await context.actions.checkAdd({ projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id }, place, type, { allPages: input.all_pages, allBrowsers: input.all_browsers });
       const target = input.element_id ? `over the element ${input.element_id}` : `at x ${input.x}, y ${input.y}, ${input.width}x${input.height} pixels`;
-      const reach = input.all_pages ? ' It is saved on every page of the document.' : input.element_id ? ' SmartUI may also apply it to the other browsers and viewports of this screenshot.' : '';
+      const reach = input.all_pages
+        ? ' It is saved on every page of the document.'
+        : check.otherBrowsers.length > 0
+          ? ` It is also saved, at the same position, on ${check.otherBrowsers.join(', ')} at ${check.resolution}.`
+          : check.anchored
+            ? ' SmartUI also applies it to the other browsers and viewports of this screenshot, where it finds the element.'
+            : '';
       const effect = type === 'ignore' ? 'Changes inside it are no longer compared, in this build and later ones.' : 'Only changes inside it are compared, in this build and later ones.';
       const share = type === 'select' ? await comparedShare(input, context) : '';
       return `Add ${type === 'ignore' ? 'an ignore' : 'a select'} region to ${where}, ${target}. ${effect}${share}${reach}`;
@@ -322,10 +331,14 @@ export const editRegion = defineTool({
       };
     }
     const { type, target } = requireAddInput(input);
-    const result = await actions.addRegion(at, target, type, { allPages: input.all_pages });
+    const result = await actions.addRegion(at, target, type, { allPages: input.all_pages, allBrowsers: input.all_browsers });
     const how = result.anchored ? ' anchored to the element' : '';
     // An anchored region lands only where SmartUI finds the element again, so "every page" may mean fewer.
-    const reach = result.appliedTo ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).` : '';
+    const reach = result.appliedTo
+      ? ` SmartUI applied it to ${result.appliedTo.applied} of ${result.appliedTo.total} page(s) or variant(s).`
+      : result.otherBrowsers.length > 0
+        ? ` Also saved on ${result.otherBrowsers.join(', ')}.`
+        : '';
     return {
       summary: `${result.screenshot.name}: added ${type} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
       data: {
@@ -333,6 +346,7 @@ export const editRegion = defineTool({
         added: presentRegion(result.added),
         anchored: result.anchored,
         ...(result.appliedTo ? { applied_to: result.appliedTo } : {}),
+        ...(result.otherBrowsers.length > 0 ? { also_saved_on: result.otherBrowsers } : {}),
         regions: result.regions.map(presentRegion),
         screenshot_after: presentAfter(result.after),
       },

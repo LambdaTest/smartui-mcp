@@ -15,7 +15,17 @@ export interface ToolHints {
   openWorld: boolean;
 }
 
+// How this server was started, as the setup check reports it. Never the access key.
+export interface SetupInfo {
+  environment: string;
+  apiBaseUrl: string;
+  username: string | null;
+  writes: string;
+  version: string;
+}
+
 export interface ToolContext {
+  setup: SetupInfo;
   api: SmartUIApi;
   evidence: EvidenceService;
   review: ReviewService;

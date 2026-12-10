@@ -108,6 +108,13 @@ const ACTIONABLE: Record<Decision, ReadonlySet<ScreenshotStatus>> = {
   'approve-move': new Set<ScreenshotStatus>([...OPEN_STATUSES, 'approved']),
 };
 
+export interface RegionAddOptions {
+  // PDF pages only: save on every page of the document.
+  allPages?: boolean | undefined;
+  // Web and app screenshots: also save a pixel region on the other browsers at this viewport.
+  allBrowsers?: boolean | undefined;
+}
+
 export class ActionsService {
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -245,8 +252,8 @@ export class ActionsService {
     ref: ScreenshotRef,
     target: RegionTarget,
     type: RegionType,
-    options: { allPages?: boolean | undefined } = {},
-  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
+    options: RegionAddOptions = {},
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; otherBrowsers: string[]; after: ScreenshotAfter; verified: boolean }> {
     return this.oneAtATime(ref, () => this.addRegionNow(ref, target, type, options));
   }
 
@@ -267,11 +274,12 @@ export class ActionsService {
   }
 
   // Asked before the user is, so that nobody confirms a change that is then refused.
-  async checkAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: { allPages?: boolean | undefined } = {}): Promise<void> {
-    await this.checkedAdd(ref, target, type, options);
+  async checkAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: RegionAddOptions = {}): Promise<{ anchored: boolean; otherBrowsers: string[]; resolution: string }> {
+    const { anchored, siblings, mapping } = await this.checkedAdd(ref, target, type, options);
+    return { anchored, otherBrowsers: siblings.map((m) => m.browser), resolution: mapping.resolution };
   }
 
-  private async checkedAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: { allPages?: boolean | undefined }) {
+  private async checkedAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: RegionAddOptions) {
     const { screenshot, mapping } = await this.regions(ref);
     // SmartUI drops select regions from a screenshot that also has ignore regions, so the two are never mixed.
     const other = mapping.regions.find((r) => r.type !== type);
@@ -311,27 +319,49 @@ export class ActionsService {
     if (options.allPages && !screenshot.document) {
       throw new InvalidInputError('all_pages applies to PDF pages only.', 'Leave it out for a web or app screenshot.');
     }
-    return { screenshot, mapping, image, rect, anchored };
+    if (options.allBrowsers && screenshot.document) {
+      throw new InvalidInputError('all_browsers applies to web and app screenshots only.', 'For a PDF page, use all_pages.');
+    }
+    // An anchored region already reaches every browser and viewport; a pixel region is copied to the other browsers at this viewport.
+    const siblings = options.allBrowsers && !anchored ? await this.otherBrowsersAt(ref, screenshot, mapping) : [];
+    if (options.allBrowsers && !anchored && siblings.length === 0) {
+      throw new InvalidInputError(`No other browser took "${screenshot.name}" at ${mapping.resolution} in this build.`, 'Leave all_browsers out.');
+    }
+    const mixed = siblings.find((m) => m.regions.some((r) => r.type !== type));
+    if (mixed) {
+      throw new InvalidInputError(
+        `${mixed.browser} has ${type === 'ignore' ? 'select' : 'ignore'} regions on this screenshot, and SmartUI uses either ignore or select regions on a screenshot, not both.`,
+        `Leave all_browsers out, or remove those regions on ${mixed.browser} first.`,
+      );
+    }
+    return { screenshot, mapping, image, rect, anchored, siblings };
+  }
+
+  // The same screenshot taken by the other browsers of this build at the same viewport.
+  private async otherBrowsersAt(ref: ScreenshotRef, screenshot: Screenshot, mapping: ScreenshotMapping): Promise<ScreenshotMapping[]> {
+    const all = await this.deps.api.getScreenshotMappings(ref.projectId, ref.buildId, screenshot.name);
+    return all.filter((m) => m.page === null && m.resolution === mapping.resolution && m.currentScreenshotId !== mapping.currentScreenshotId && m.browser !== mapping.browser);
   }
 
   private async addRegionNow(
     ref: ScreenshotRef,
     target: RegionTarget,
     type: RegionType,
-    options: { allPages?: boolean | undefined },
-  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; after: ScreenshotAfter; verified: boolean }> {
-    const { screenshot, mapping, image, rect, anchored } = await this.checkedAdd(ref, target, type, options);
-    // An anchored web region is saved for every browser and resolution, as the dashboard does; on a PDF the caller picks one page or all.
-    const applyToAll = screenshot.document ? options.allPages === true : anchored;
+    options: RegionAddOptions,
+  ): Promise<{ screenshot: Screenshot; regions: Region[]; added: Region; anchored: boolean; appliedTo: RegionSaveReport['anchored']; otherBrowsers: string[]; after: ScreenshotAfter; verified: boolean }> {
+    const { screenshot, mapping, image, rect, anchored, siblings } = await this.checkedAdd(ref, target, type, options);
+    // An anchored web region is saved for every browser and resolution, as the dashboard does; a pixel region for every
+    // browser at this viewport when asked; on a PDF the caller picks one page or all.
+    const applyToAll = screenshot.document ? options.allPages === true : anchored || siblings.length > 0;
     const record = newRegionRecord(rect, type, image, { anchored, applyToAll });
-    const { regions, report, after, verified } = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record]);
+    const { regions, report, after, verified } = await this.saveAndReadBack(ref, screenshot, mapping, [...mapping.regions.map((r) => r.raw), record], false, siblings);
     const added = regions.find((r) => r.id === record.id);
     if (!added) {
       throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the region, but it is not on the screenshot now.', {
         hint: 'Another edit of this screenshot may have replaced it. Read smartui_get_screenshot_regions before adding it again.',
       });
     }
-    return { screenshot, regions, added, anchored, appliedTo: report.anchored, after, verified };
+    return { screenshot, regions, added, anchored, appliedTo: report.anchored, otherBrowsers: siblings.map((m) => m.browser), after, verified };
   }
 
   private async resolveTarget(ref: ScreenshotRef, screenshot: Screenshot, target: RegionTarget): Promise<{ rect: Box; anchored: boolean }> {
@@ -372,8 +402,12 @@ export class ActionsService {
       throw new NotFoundError(`Region ${regionId} is not on this screenshot.`, 'Use smartui_get_screenshot_regions to list region ids.');
     }
     // A region saved for every variant lives as a copy on each; removing it only here would leave the others behind.
-    const propagate = mapping.regions.find((r) => r.id === regionId)?.raw['applyToAll'] === true;
-    const { regions, after, verified } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate);
+    const raw = mapping.regions.find((r) => r.id === regionId)?.raw ?? {};
+    const propagate = raw['applyToAll'] === true;
+    // An anchored copy is found by SmartUI itself; a pixel copy is only reached through the other browsers named in the save.
+    const anchoredCopy = (raw['anchor'] as { enabled?: unknown } | undefined)?.enabled === true;
+    const siblings = propagate && !anchoredCopy && !screenshot.document ? await this.otherBrowsersAt(ref, screenshot, mapping) : [];
+    const { regions, after, verified } = await this.saveAndReadBack(ref, screenshot, mapping, mapping.regions.filter((r) => r.id !== regionId).map((r) => r.raw), propagate, siblings);
     if (regions.some((r) => r.id === regionId)) {
       throw new AppError(ErrorCode.Upstream, 'SmartUI accepted the removal, but the region is still on the screenshot.', { hint: 'Read smartui_get_screenshot_regions before trying again.' });
     }
@@ -542,6 +576,7 @@ export class ActionsService {
     mapping: ScreenshotMapping,
     regions: Record<string, unknown>[],
     propagateDeletions = false,
+    otherBrowsers: ScreenshotMapping[] = [],
   ): Promise<{ regions: Region[]; report: RegionSaveReport; after: ScreenshotAfter; verified: boolean }> {
     const build = requireFound(await this.deps.api.getBuild(ref.projectId, ref.buildId), `Build ${ref.buildId} was not found.`);
     if (screenshot.document && (!mapping.documentId || !mapping.page)) {
@@ -559,6 +594,9 @@ export class ActionsService {
       baselineScreenshotId: mapping.baselineScreenshotId,
       regions,
       propagateDeletions,
+      ...(otherBrowsers.length > 0
+        ? { otherBrowsers: otherBrowsers.map((m) => ({ browser: m.browser, currentScreenshotId: m.currentScreenshotId, baselineScreenshotId: m.baselineScreenshotId })) }
+        : {}),
       ...(screenshot.document && mapping.documentId && mapping.page
         ? {
             document: {

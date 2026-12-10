@@ -72,6 +72,10 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
   const history = new HistoryService({ api, evidence });
   // The dashboard's address is known for the two environments (EU or not); behind an overridden API address it is not.
   const links = dashboardLinks(config.apiBaseUrl === API_BASE_URL[config.environment] ? DASHBOARD_BASE_URL[config.environment] : null);
-  const registry = new ToolRegistry(overrides.tools ?? allTools, { api, evidence, review, actions, history, files, links, log }, config.writes);
+  const registry = new ToolRegistry(
+    overrides.tools ?? allTools,
+    { setup: { environment: config.environment, apiBaseUrl: config.apiBaseUrl, username: config.credentials?.username ?? null, writes: config.writes, version }, api, evidence, review, actions, history, files, links, log },
+    config.writes,
+  );
   return { server: createMcpServer(registry, version, config.inlineImages, log, config.writes, { environment: config.environment, apiBaseUrl: config.apiBaseUrl }), registry, log };
 }
