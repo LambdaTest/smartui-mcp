@@ -6,6 +6,13 @@ import type { Box } from './types.js';
 export const REGION_TYPES = ['ignore', 'select', 'ignoreColors', 'layout', 'floating'] as const;
 export type RegionType = (typeof REGION_TYPES)[number];
 
+// The tool's name for each type, used in every message the user or agent reads.
+export const REGION_TYPE_NAMES: Record<RegionType, string> = { ignore: 'ignore', select: 'select', ignoreColors: 'ignore_colors', layout: 'layout', floating: 'floating' };
+
+// SmartUI applies these types only in Smart Ignore comparisons; a strict (pixel by pixel) comparison uses plain
+// ignore and select regions alone.
+export const SMART_IGNORE_ONLY_TYPES: readonly RegionType[] = ['ignoreColors', 'layout', 'floating'];
+
 // Only plain ignore and select contradict each other; the other types sit beside either.
 export function regionTypesConflict(a: RegionType, b: RegionType): boolean {
   return (a === 'ignore' && b === 'select') || (a === 'select' && b === 'ignore');

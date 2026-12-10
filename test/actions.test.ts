@@ -103,10 +103,33 @@ describe('region tools', () => {
   it('adds an ignore-colours region beside select regions, and says what it ignores', async () => {
     const { registry, api } = withBuild();
     api.mappings[0]!.regions = [toRegion({ x: 400, y: 20, width: 50, height: 50, type: 'select' })];
-    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 1000, height: 700 });
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 600, height: 300 });
     expect(result.isError).toBeFalsy();
-    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ type: 'ignoreColors', x: 0, y: 0, width: 1000, height: 700 });
-    expect(data(result).added).toMatchObject({ region_id: 'r-ignoreColors-0-0-1000x700', type: 'ignore_colors' });
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ type: 'ignoreColors', x: 0, y: 0, width: 600, height: 300 });
+    expect(data(result).added).toMatchObject({ region_id: 'r-ignoreColors-0-0-600x300', type: 'ignore_colors' });
+    expect(data(result).takes_effect_in_this_build).toBeUndefined();
+  });
+
+  it('says an ignore-colours region changes nothing in a strict build, and still saves it for later Smart Ignore builds', async () => {
+    const { registry, api } = withBuild();
+    // The comparison mode is read for the build the screenshot's files belong to.
+    api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'p2p' }));
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 600, height: 300 });
+    expect(api.savedRegions).toHaveLength(1);
+    expect(data(result).takes_effect_in_this_build).toBe(false);
+    expect(text(result)).toContain('This build is compared pixel by pixel (strict)');
+    // A plain ignore region works in strict builds too, so it gets no such note.
+    const plain = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 700, y: 0, width: 50, height: 50 });
+    expect(data(plain).takes_effect_in_this_build).toBeUndefined();
+  });
+
+  it('refuses any region over half the screenshot, whatever its type, and a floating content box outside the image', async () => {
+    const { registry, api } = withBuild();
+    const big = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 1000, height: 700 });
+    expect(text(big)).toContain('more than half of the screenshot');
+    const outside = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'floating', x: 1250, y: 10, width: 100, height: 20, float_by: 5 });
+    expect(text(outside)).toContain('falls outside the 1280x800 screenshot');
+    expect(api.savedRegions).toEqual([]);
   });
 
   it('still refuses mixing plain ignore and select regions', async () => {

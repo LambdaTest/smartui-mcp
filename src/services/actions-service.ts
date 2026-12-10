@@ -1,6 +1,6 @@
 import { screenshotLocation } from '../domain/artefact-path.js';
 import { MAX_REGION_FRACTION, MIN_REGION_AREA_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
-import { newRegionRecord, regionTypesConflict, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
+import { newRegionRecord, REGION_TYPE_NAMES, regionTypesConflict, SMART_IGNORE_ONLY_TYPES, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
@@ -119,8 +119,6 @@ export interface RegionAddOptions {
   floatBy?: number | undefined;
 }
 
-// Types whose region still compares something inside it, so a large one hides nothing outright.
-const PARTIAL_TYPES: readonly RegionType[] = ['ignoreColors', 'layout'];
 
 // A browser the region was not copied to, and why.
 export interface SkippedBrowser {
@@ -151,6 +149,8 @@ export interface AddRegionResult {
   appliedTo: RegionSaveReport['anchored'];
   // For all_browsers: where the region was read back, where it was sent but is missing, and where it was not sent.
   otherBrowsers: { savedOn: string[]; notSavedOn: string[]; unconfirmedOn: string[]; skipped: SkippedBrowser[] };
+  // True when the region's type is applied only by Smart Ignore and this build is compared strictly.
+  strictBuild: boolean;
   after: ScreenshotAfter;
   verified: boolean;
 }
@@ -319,9 +319,9 @@ export class ActionsService {
     target: RegionTarget,
     type: RegionType,
     options: RegionAddOptions = {},
-  ): Promise<{ anchored: boolean; otherBrowsers: string[]; otherScreenshotIds: string[]; skipped: SkippedBrowser[]; resolution: string }> {
-    const { anchored, siblings, skipped, mapping } = await this.checkedAdd(ref, target, type, options);
-    return { anchored, otherBrowsers: siblings.map((m) => m.browser), otherScreenshotIds: siblings.map((m) => m.currentScreenshotId), skipped, resolution: mapping.resolution };
+  ): Promise<{ anchored: boolean; otherBrowsers: string[]; otherScreenshotIds: string[]; skipped: SkippedBrowser[]; resolution: string; strictBuild: boolean }> {
+    const { anchored, siblings, skipped, mapping, strictBuild } = await this.checkedAdd(ref, target, type, options);
+    return { anchored, otherBrowsers: siblings.map((m) => m.browser), otherScreenshotIds: siblings.map((m) => m.currentScreenshotId), skipped, resolution: mapping.resolution, strictBuild };
   }
 
   private async checkedAdd(ref: ScreenshotRef, target: RegionTarget, type: RegionType, options: RegionAddOptions) {
@@ -345,13 +345,16 @@ export class ActionsService {
     const image = await this.requireImageSize(screenshot);
     const resolved = await this.resolveTarget(ref, screenshot, target);
     const anchored = resolved.anchored;
+    if (resolved.rect.x + resolved.rect.width > image.width || resolved.rect.y + resolved.rect.height > image.height) {
+      throw new InvalidInputError(`The region falls outside the ${image.width}x${image.height} screenshot.`);
+    }
     // A floating region is the content grown by float_by on every side, kept inside the image; the content is stored with it.
     const content = type === 'floating' ? resolved.rect : undefined;
     const rect = content ? grow(content, options.floatBy ?? 0, image) : resolved.rect;
     if (rect.x + rect.width > image.width || rect.y + rect.height > image.height) {
       throw new InvalidInputError(`The region falls outside the ${image.width}x${image.height} screenshot.`);
     }
-    if (!PARTIAL_TYPES.includes(type) && rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
+    if (rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
       throw new InvalidInputError('The region covers more than half of the screenshot, which would hide real changes.', 'Pick a smaller element or rectangle.');
     }
     if (rect.width * rect.height < MIN_REGION_AREA_PX) {
@@ -361,7 +364,7 @@ export class ActionsService {
     // a save whose answer was lost. A second copy would also share the first one's id.
     const same = mapping.regions.find((r) => r.type === type && overlapShare(r.rect, rect) >= SAME_REGION_OVERLAP);
     if (same) {
-      throw new InvalidInputError(`A ${type} region already covers this place on the screenshot (${same.id}).`, 'Nothing needs adding. An element region saved from one browser is applied to the others as well.');
+      throw new InvalidInputError(`A ${REGION_TYPE_NAMES[type]} region already covers this place on the screenshot (${same.id}).`, 'Nothing needs adding. An element region saved from one browser is applied to the others as well.');
     }
     // The limit is on what the screenshot stops comparing, so regions already saved count towards it.
     if (type === 'ignore') {
@@ -391,7 +394,9 @@ export class ActionsService {
         throw new InvalidInputError('The other browsers of this screenshot changed after the question was asked, so nothing was saved.', 'Ask again with the same input.');
       }
     }
-    return { screenshot, mapping, image, rect, anchored, siblings, skipped, content };
+    // Saved either way, as later builds may be compared with Smart Ignore; but on a strict build it changes nothing now.
+    const strictBuild = SMART_IGNORE_ONLY_TYPES.includes(type) && (await this.deps.evidence.diffSource(screenshot)) !== 'smart_ignore';
+    return { screenshot, mapping, image, rect, anchored, siblings, skipped, content, strictBuild };
   }
 
   // The other browsers at this viewport that can take the same region, each checked as the screenshot itself is.
@@ -417,7 +422,7 @@ export class ActionsService {
       }
       const same = sibling.regions.find((r) => r.type === type && overlapShare(r.rect, rect) >= SAME_REGION_OVERLAP);
       if (same) {
-        skipped.push({ browser: sibling.browser, reason: `a ${type} region already covers this place (${same.id})` });
+        skipped.push({ browser: sibling.browser, reason: `a ${REGION_TYPE_NAMES[type]} region already covers this place (${same.id})` });
         continue;
       }
       const image = await this.deps.evidence
@@ -456,7 +461,7 @@ export class ActionsService {
     type: RegionType,
     options: RegionAddOptions,
   ): Promise<AddRegionResult> {
-    const { screenshot, mapping, image, rect, anchored, siblings, skipped, content } = await this.checkedAdd(ref, target, type, options);
+    const { screenshot, mapping, image, rect, anchored, siblings, skipped, content, strictBuild } = await this.checkedAdd(ref, target, type, options);
     // An anchored web region is saved for every browser and resolution, as the dashboard does; a pixel region for every
     // browser at this viewport when asked; on a PDF the caller picks one page or all.
     const applyToAll = screenshot.document ? options.allPages === true : anchored || siblings.length > 0;
@@ -478,7 +483,7 @@ export class ActionsService {
     const savedOn = now === null ? [] : siblings.filter(held).map((m) => m.browser);
     const notSavedOn = now === null ? [] : siblings.filter((m) => !held(m)).map((m) => m.browser);
     const unconfirmedOn = now === null ? siblings.map((m) => m.browser) : [];
-    return { screenshot, regions, added, anchored, appliedTo: report.anchored, otherBrowsers: { savedOn, notSavedOn, unconfirmedOn, skipped }, after, verified };
+    return { screenshot, regions, added, anchored, appliedTo: report.anchored, otherBrowsers: { savedOn, notSavedOn, unconfirmedOn, skipped }, strictBuild, after, verified };
   }
 
   private async resolveTarget(ref: ScreenshotRef, screenshot: Screenshot, target: RegionTarget): Promise<{ rect: Box; anchored: boolean }> {

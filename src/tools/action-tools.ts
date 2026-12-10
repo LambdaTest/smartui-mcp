@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { REGION_ID_PATTERN, type Region, type RegionType } from '../domain/regions.js';
+import { REGION_ID_PATTERN, REGION_TYPE_NAMES, SMART_IGNORE_ONLY_TYPES, type Region, type RegionType } from '../domain/regions.js';
 import { InvalidInputError } from '../errors.js';
 import { cleanString } from '../mcp/results.js';
 import { defineTool, READ_ONLY, type ToolHints } from '../mcp/tool.js';
@@ -175,16 +175,20 @@ function targetsOf(input: { screenshot_ids?: string[] | undefined; whole_build?:
 const ref = { project_id: projectId, build_id: buildId, screenshot_id: screenshotId };
 
 // The tool's names for SmartUI's region types.
-const TYPE_NAMES: Record<RegionType, string> = { ignore: 'ignore', select: 'select', ignoreColors: 'ignore_colors', layout: 'layout', floating: 'floating' };
+const TYPE_NAMES = REGION_TYPE_NAMES;
 const fromTypeName = (name: string): RegionType => (Object.entries(TYPE_NAMES).find(([, n]) => n === name)?.[0] ?? name) as RegionType;
 // What each region type does to changes inside it, for questions and results.
 const TYPE_EFFECT: Record<RegionType, string> = {
   ignore: 'Changes inside it are no longer compared, in this build and later ones.',
   select: 'Only changes inside it are compared, in this build and later ones.',
-  ignoreColors: 'Colour-only changes inside it are no longer flagged; changes of text, shape or position still are.',
+  ignoreColors:
+    'Inside it SmartUI compares a black-and-white version of the page, so changes that keep the same light and dark pattern (most colour changes) are no longer flagged; a change from light to dark still is, and so is any change that alters that pattern.',
   layout: 'Inside it only the structure is compared (elements added, removed or moved), not their content.',
   floating: 'The content inside it may move within it without being flagged; other changes still are.',
 };
+// Said whenever such a region is added to a build that is compared strictly.
+const STRICT_NOTE =
+  ' This build is compared pixel by pixel (strict), where SmartUI applies only ignore and select regions: the region is saved, but it changes nothing in this comparison. It takes effect in builds compared with Smart Ignore.';
 const ARTICLE: Record<RegionType, string> = { ignore: 'an ignore', select: 'a select', ignoreColors: 'an ignore-colours', layout: 'a layout', floating: 'a floating' };
 
 function presentRegion(region: Region) {
@@ -229,7 +233,7 @@ function afterSentence(after: ScreenshotAfter): string {
 const pixels = (what: string, min = 0) => z.number().int().min(min).max(100_000).optional().describe(what);
 const regionType = z
   .enum(['ignore', 'select', 'ignore_colors', 'layout', 'floating'])
-  .describe('ignore skips changes inside the region; select compares only inside it; ignore_colors skips colour-only changes inside it; layout (PDF pages only) compares only structure inside it; floating lets the content move within float_by pixels');
+  .describe('ignore skips changes inside the region; select compares only inside it; ignore_colors skips changes that keep the same light and dark pattern; layout (PDF pages only) compares only structure inside it; floating lets the content move within float_by pixels. ignore_colors, layout and floating take effect only in Smart Ignore comparisons');
 const proposalType = z.enum(['ignore', 'select', 'ignore_colors']).describe('ignore to skip changes, select to compare only there, ignore_colors to skip colour-only changes');
 const elementId = z
   .string()
@@ -255,18 +259,21 @@ export const proposeRegions = defineTool({
     })
     .strict(),
   hints: READ_ONLY,
-  async run(input, { actions }) {
+  async run(input, { actions, evidence }) {
+    const type = fromTypeName(input.region_type);
     const result = await actions.proposeRegions(
       { projectId: input.project_id, buildId: input.build_id, screenshotId: input.screenshot_id },
-      fromTypeName(input.region_type),
+      type,
       input.area_ids,
       input.element_ids,
     );
     const methods = [...new Set(result.proposals.map((p) => p.method))].join(', ') || 'none';
     const skipped = result.skipped.length > 0 ? ` ${result.skipped.length} skipped.` : '';
+    const strict = SMART_IGNORE_ONLY_TYPES.includes(type) && (await evidence.diffSource(result.screenshot)) !== 'smart_ignore';
     return {
-      summary: `${result.screenshot.name}: ${result.proposals.length} ${input.region_type} region proposal(s) (${methods}).${skipped} Apply only what the user approves.`,
+      summary: `${result.screenshot.name}: ${result.proposals.length} ${input.region_type} region proposal(s) (${methods}).${skipped}${strict ? STRICT_NOTE : ''} Apply only what the user approves.`,
       data: {
+        ...(strict ? { takes_effect_in_this_build: false } : {}),
         screenshot: presentScreenshot(result.screenshot),
         anchoring_available: result.canAnchor,
         proposals: result.proposals.map((p) => ({
@@ -288,9 +295,11 @@ export const editRegion = defineTool({
   title: 'Add or remove a region on a screenshot',
   description:
     'action add saves a region of one of SmartUI\'s types: ignore (changes inside are not compared), select (only ' +
-    'changes inside are compared), ignore_colors (colour-only changes inside are not flagged; text, shape and position ' +
-    'still are), layout (PDF pages only: only structure is compared inside), or floating (the content may move by up to ' +
-    'float_by pixels without being flagged; give the content as element_id or rectangle). Give region_type and either ' +
+    'changes inside are compared), ignore_colors (changes that keep the same light and dark pattern, such as most ' +
+    'colour changes, are not flagged), layout (PDF pages only: only structure is compared inside), or floating (the ' +
+    'content may move by up to float_by pixels without being flagged; give the content as element_id or rectangle). ' +
+    'SmartUI applies ignore_colors, layout and floating only in Smart Ignore comparisons; on a strict build they are ' +
+    'saved but change nothing there. Give region_type and either ' +
     'element_id to cover a page element (on omni projects SmartUI anchors ' +
     'the region to that element in every browser, resolution and later build) or x, y, width and height in ' +
     'current-screenshot pixels. On a PDF page, all_pages: true saves it on every page of the document. On a web or ' +
@@ -343,7 +352,7 @@ export const editRegion = defineTool({
             : '';
       const content = type === 'floating' ? `, with the content allowed to move up to ${input.float_by} pixels in any direction` : '';
       const share = type === 'select' ? await comparedShare(input, context) : '';
-      const action = `Add ${ARTICLE[type]} region to ${where}, ${target}${content}. ${TYPE_EFFECT[type]}${share}${reach}`;
+      const action = `Add ${ARTICLE[type]} region to ${where}, ${target}${content}. ${TYPE_EFFECT[type]}${share}${check.strictBuild ? STRICT_NOTE : ''}${reach}`;
       return input.all_browsers ? { action, plan: { otherScreenshotIds: check.otherScreenshotIds } } : action;
     },
   },
@@ -378,11 +387,12 @@ export const editRegion = defineTool({
           result.otherBrowsers.skipped.length > 0 ? ` Not sent to ${result.otherBrowsers.skipped.map((b) => `${b.browser} (${b.reason})`).join(', ')}.` : '',
         ].join('');
     return {
-      summary: `${result.screenshot.name}: added ${TYPE_NAMES[type]} region ${result.added.id}${how}; ${result.regions.length} region(s) now.${reach} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
+      summary: `${result.screenshot.name}: added ${TYPE_NAMES[type]} region ${result.added.id}${how};${result.strictBuild ? STRICT_NOTE : ''} ${result.regions.length} region(s) now.${reach} ${result.verified ? afterSentence(result.after) : UNVERIFIED_SAVE}`,
       data: {
         ...(result.verified ? {} : { saved_but_not_confirmed: true }),
         added: presentRegion(result.added),
         anchored: result.anchored,
+        ...(result.strictBuild ? { takes_effect_in_this_build: false } : {}),
         ...(result.appliedTo ? { applied_to: result.appliedTo } : {}),
         ...(result.otherBrowsers.savedOn.length > 0 ? { also_saved_on: result.otherBrowsers.savedOn } : {}),
         ...(result.otherBrowsers.notSavedOn.length > 0 ? { not_saved_on: result.otherBrowsers.notSavedOn } : {}),

@@ -69,7 +69,7 @@ describe('confirm mode, with a client that can ask the user', () => {
     const confirm = async (action: string) => (asked.push(action), 'accepted' as const);
     await ctx.registry.call('smartui_edit_region', { action: 'add', ...region, region_type: 'ignore_colors' }, { confirm });
     await ctx.registry.call('smartui_edit_region', { action: 'add', ...region, region_type: 'floating', y: 300, float_by: 12 }, { confirm });
-    expect(asked[0]).toBe('Add an ignore-colours region to "Account" (chrome 1366), at x 100, y 100, 400x30 pixels. Colour-only changes inside it are no longer flagged; changes of text, shape or position still are.');
+    expect(asked[0]).toContain('Add an ignore-colours region to "Account" (chrome 1366), at x 100, y 100, 400x30 pixels. Inside it SmartUI compares a black-and-white version of the page');
     expect(asked[1]).toContain('with the content allowed to move up to 12 pixels in any direction. The content inside it may move within it without being flagged');
   });
 
