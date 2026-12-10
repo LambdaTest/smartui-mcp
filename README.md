@@ -118,7 +118,7 @@ What the package reads, sends and writes on your machine, and how to report a vu
 | `smartui_get_setup_guide` | Steps to add SmartUI to a project, for Playwright, Selenium, Cypress, Puppeteer, WebdriverIO or a plain list of URLs |
 | `smartui_clean_local_files` | Deletes local crops, finished reviews and the download cache, or the saved review of one build |
 | `smartui_set_screenshot_status` | Approve, reject, or approve and move screenshots to the baseline |
-| `smartui_edit_region` | Add or remove a region: ignore, select, ignore_colors (colour-only changes not flagged), layout (PDF pages: structure only) or floating (content may move by `float_by` pixels); `all_browsers` also saves a pixel region on every other browser at the same viewport |
+| `smartui_edit_region` | Add or remove a region: ignore, select, ignore_colors (colour-only changes not flagged), layout (structure only; screenshots with page structure, such as web and PDF) or floating (content may move by `float_by` pixels); `all_browsers` also saves a pixel region on every other browser at the same viewport |
 | `smartui_run_ai_diff` | Asks Visual AI to describe a screenshot's changes; can spend AI credits |
 | `smartui_ai_summary_action` | One action on a build's AI summary: generate it (spends AI credits), approve or reject a group, make an AI ignore rule from a group or a change, undo, delete a rule, list the rules |
 | `smartui_create_project` | Creates a SmartUI project |

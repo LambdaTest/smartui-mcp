@@ -139,11 +139,22 @@ describe('region tools', () => {
     expect(api.savedRegions).toEqual([]);
   });
 
-  it('refuses a layout region on a web screenshot', async () => {
+  it('adds a layout region on a web screenshot taken with its page structure, as the dashboard offers', async () => {
     const { registry, api } = withBuild();
+    api.mappings[0]!.testType = 'smartui-cli';
     const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'layout', x: 0, y: 0, width: 50, height: 60 });
-    expect(text(result)).toContain('Layout regions apply to PDF pages only');
-    expect(api.savedRegions).toEqual([]);
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ type: 'layout' });
+  });
+
+  it('refuses a layout region on a screenshot type without page structure', async () => {
+    for (const testType of ['storybook', 'figma-web-sdk', 'v2-upload', 'real-device-app', 'lambdatest-java-app-sdk', 'xcui-real-device']) {
+      const { registry, api } = withBuild();
+      api.mappings[0]!.testType = testType;
+      const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'layout', x: 0, y: 0, width: 50, height: 60 });
+      expect(text(result)).toContain(`which SmartUI does not capture for ${testType} screenshots`);
+      expect(api.savedRegions).toEqual([]);
+    }
   });
 
   it('saves a floating region as the content grown by float_by, kept inside the image, with the content stored in it', async () => {
@@ -547,7 +558,7 @@ describe('DesSmartUIApi writes', () => {
     // DES decodes the raw query string, so the padding must not arrive as %3D.
     expect(calls[0]?.url.search).toContain('screenshotName=QWNjb3VudA==');
     expect(mappings).toEqual([
-      { browser: 'chrome', resolution: '1366x768', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 's1', baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
+      { browser: 'chrome', resolution: '1366x768', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 's1', testType: null, baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
     ]);
   });
 

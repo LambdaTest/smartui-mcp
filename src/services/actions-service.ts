@@ -1,6 +1,6 @@
 import { screenshotLocation } from '../domain/artefact-path.js';
-import { MAX_REGION_FRACTION, MIN_REGION_AREA_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
-import { newRegionRecord, REGION_TYPE_NAMES, regionTypesConflict, SMART_IGNORE_ONLY_TYPES, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
+import { MAX_REGION_FRACTION, MIN_REGION_SIDE_PX, proposeRegions, type RegionProposal, type SkippedProposal } from '../domain/region-proposals.js';
+import { layoutRegionsOffered, newRegionRecord, REGION_TYPE_NAMES, regionTypesConflict, SMART_IGNORE_ONLY_TYPES, toRegion, type AIDiff, type Region, type RegionType, type ScreenshotMapping } from '../domain/regions.js';
 import type { Box, Build, Screenshot, ScreenshotStatus } from '../domain/types.js';
 import { AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { stopIfCancelled } from '../mcp/cancellation.js';
@@ -335,9 +335,12 @@ export class ActionsService {
         `Remove the ${other.type} regions with smartui_edit_region (action remove) first, or add another ${other.type} region.`,
       );
     }
-    // The dashboard offers layout regions on PDF pages only.
-    if (type === 'layout' && !screenshot.document) {
-      throw new InvalidInputError('Layout regions apply to PDF pages only.', 'For a web or app screenshot, use ignore_colors, ignore or floating.');
+    // The dashboard offers layout regions wherever the screenshot was taken with its page structure (web and PDF).
+    if (type === 'layout' && !layoutRegionsOffered(mapping.testType)) {
+      throw new InvalidInputError(
+        `Layout regions need the page structure, which SmartUI does not capture for ${mapping.testType} screenshots.`,
+        'Use ignore_colors, ignore or floating.',
+      );
     }
     if ((type === 'floating') !== (options.floatBy !== undefined)) {
       throw new InvalidInputError(type === 'floating' ? 'A floating region needs float_by: how far, in pixels, the content may move.' : 'float_by is for floating regions only.');
@@ -357,8 +360,8 @@ export class ActionsService {
     if (rect.width * rect.height > MAX_REGION_FRACTION * image.width * image.height) {
       throw new InvalidInputError('The region covers more than half of the screenshot, which would hide real changes.', 'Pick a smaller element or rectangle.');
     }
-    if (rect.width * rect.height < MIN_REGION_AREA_PX) {
-      throw new InvalidInputError(`The region is smaller than ${MIN_REGION_AREA_PX} square pixels.`, 'Pick the element or area that actually changes.');
+    if (rect.width < MIN_REGION_SIDE_PX || rect.height < MIN_REGION_SIDE_PX) {
+      throw new InvalidInputError(`The region is narrower or shorter than ${MIN_REGION_SIDE_PX} pixels, the smallest the dashboard allows.`, 'Pick the element or area that actually changes.');
     }
     // The same place is often asked for twice: once per browser, though one save reaches them all, or again after
     // a save whose answer was lost. A second copy would also share the first one's id.

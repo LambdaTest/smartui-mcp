@@ -233,7 +233,7 @@ function afterSentence(after: ScreenshotAfter): string {
 const pixels = (what: string, min = 0) => z.number().int().min(min).max(100_000).optional().describe(what);
 const regionType = z
   .enum(['ignore', 'select', 'ignore_colors', 'layout', 'floating'])
-  .describe('ignore skips changes inside the region; select compares only inside it; ignore_colors skips changes that keep the same light and dark pattern; layout (PDF pages only) compares only structure inside it; floating lets the content move within float_by pixels. ignore_colors, layout and floating take effect only in Smart Ignore comparisons');
+  .describe('ignore skips changes inside the region; select compares only inside it; ignore_colors skips changes that keep the same light and dark pattern; layout compares only structure inside it (screenshots taken with their page structure); floating lets the content move within float_by pixels. ignore_colors, layout and floating take effect only in Smart Ignore comparisons');
 const proposalType = z.enum(['ignore', 'select', 'ignore_colors']).describe('ignore to skip changes, select to compare only there, ignore_colors to skip colour-only changes');
 const elementId = z
   .string()
@@ -296,7 +296,7 @@ export const editRegion = defineTool({
   description:
     'action add saves a region of one of SmartUI\'s types: ignore (changes inside are not compared), select (only ' +
     'changes inside are compared), ignore_colors (changes that keep the same light and dark pattern, such as most ' +
-    'colour changes, are not flagged), layout (PDF pages only: only structure is compared inside), or floating (the ' +
+    'colour changes, are not flagged), layout (only structure is compared inside; for screenshots taken with their page structure, such as web and PDF), or floating (the ' +
     'content may move by up to float_by pixels without being flagged; give the content as element_id or rectangle). ' +
     'SmartUI applies ignore_colors, layout and floating only in Smart Ignore comparisons; on a strict build they are ' +
     'saved but change nothing there. Give region_type and either ' +

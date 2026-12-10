@@ -481,6 +481,7 @@ export class DesSmartUIApi implements SmartUIApi {
           totalPages: pages,
           ignoreTypes: parseIgnoreTypes(shot?.ignoreType),
           currentScreenshotId: currentId,
+          testType: mapping.tobeComparedScreenshotData?.testType || null,
           baselineScreenshotId: mapping.baselineScreenshotData?.screenshotId || null,
           regions: (mapping.tobeComparedScreenshotData?.rectangles ?? []).map((r) => toRegion(r as never)),
         });

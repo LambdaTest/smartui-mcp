@@ -13,6 +13,17 @@ export const REGION_TYPE_NAMES: Record<RegionType, string> = { ignore: 'ignore',
 // ignore and select regions alone.
 export const SMART_IGNORE_ONLY_TYPES: readonly RegionType[] = ['ignoreColors', 'layout', 'floating'];
 
+// The dashboard offers layout regions only on screenshots taken with their page structure. These test types have
+// none: Storybook, Figma, single API uploads, real devices, Espresso, XCUI and the app SDKs. An unknown type counts
+// as having it, as in the dashboard.
+const NO_PAGE_STRUCTURE = ['core-smartui-package', 'storybook', 'storybook-dom', 'storybook-static', 'figma-web-sdk', 'figma-app-sdk', 'v2-upload'];
+const NO_PAGE_STRUCTURE_PATTERNS = [/^real-device/, /espresso/, /xcui/, /app-sdk$/];
+export function layoutRegionsOffered(testType: string | null | undefined): boolean {
+  if (!testType) return true;
+  if (NO_PAGE_STRUCTURE.includes(testType)) return false;
+  return !NO_PAGE_STRUCTURE_PATTERNS.some((re) => re.test(testType));
+}
+
 // Only plain ignore and select contradict each other; the other types sit beside either.
 export function regionTypesConflict(a: RegionType, b: RegionType): boolean {
   return (a === 'ignore' && b === 'select') || (a === 'select' && b === 'ignore');
@@ -37,6 +48,8 @@ export interface ScreenshotMapping {
   totalPages: number;
   // Comparison modes set on this screenshot when it was taken, such as "layout".
   ignoreTypes: string[];
+  // How the screenshot was taken (such as smartui-cli, storybook, real-device-app); null when SmartUI does not say.
+  testType?: string | null;
   currentScreenshotId: string;
   baselineScreenshotId: string | null;
   regions: Region[];

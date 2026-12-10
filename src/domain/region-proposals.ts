@@ -43,7 +43,8 @@ export interface ProposalContext {
 // A region over half the screenshot hides more than it protects (a real change inside it goes unseen), and one under
 // 16 square pixels is noise.
 export const MAX_REGION_FRACTION = 0.5;
-export const MIN_REGION_AREA_PX = 16;
+// The dashboard draws no region narrower or shorter than 10 pixels (MIN_RECT_SIZE).
+export const MIN_REGION_SIDE_PX = 10;
 
 export function proposeRegions(
   areas: readonly { area: Area; changes: readonly ElementChange[] | null }[],
@@ -138,8 +139,8 @@ function addIfSized(proposals: RegionProposal[], skipped: SkippedProposal[], con
   const reason =
     size > MAX_REGION_FRACTION * context.image.width * context.image.height
       ? 'covers more than half of the screenshot'
-      : size < MIN_REGION_AREA_PX
-        ? `smaller than ${MIN_REGION_AREA_PX} square pixels`
+      : rect.width < MIN_REGION_SIDE_PX || rect.height < MIN_REGION_SIDE_PX
+        ? `narrower or shorter than ${MIN_REGION_SIDE_PX} pixels`
         : null;
   if (reason) skipped.push({ areaId: proposal.areaId, elementId: proposal.element?.elementId ?? null, reason });
   else proposals.push({ ...proposal, rect });

@@ -93,7 +93,7 @@ describe('PDF pages through the tools', () => {
     expect(api.savedRegions[0]).toMatchObject({ document: { allPages: false }, regions: [expect.objectContaining({ applyToAll: false })] });
     api.mappings.push({ browser: 'chrome', resolution: '1366', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 'web-1', baselineScreenshotId: null, regions: [] });
     api.setJson(screenshot().artefacts.current!, {});
-    const web = await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'web-1', region_type: 'ignore', x: 1, y: 1, width: 5, height: 5, all_pages: true });
+    const web = await registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'web-1', region_type: 'ignore', x: 1, y: 1, width: 12, height: 12, all_pages: true });
     expect(text(web)).toContain('all_pages applies to PDF pages only');
   });
 
