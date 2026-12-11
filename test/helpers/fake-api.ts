@@ -49,6 +49,8 @@ export class FakeSmartUIApi implements SmartUIApi {
   createdAs: string | null = null;
   defaultStrategy: string | null = 'single_baseline';
 
+  async verifyAccess(): Promise<void> {}
+
   async listProjects(search?: string): Promise<Project[]> {
     return search ? this.projects.filter((p) => p.name.toLowerCase().includes(search.toLowerCase())) : this.projects;
   }
@@ -135,6 +137,9 @@ export class FakeSmartUIApi implements SmartUIApi {
   async saveRegions(request: SaveRegionsRequest): Promise<RegionSaveReport> {
     this.savedRegions.push(request);
     const mapping = this.mappings.find((m) => m.currentScreenshotId === request.currentScreenshotId);
+    // As SmartUI does: only a saved-for-all region that was on the edited screenshot and is gone from the save is
+    // removed from the other browsers; their other regions are never touched.
+    const removed = request.propagateDeletions ? (mapping?.regions ?? []).filter((r) => r.raw['applyToAll'] === true && !request.regions.some((x) => x['id'] === r.id)).map((r) => r.id) : [];
     if (mapping) mapping.regions = request.regions.map((r) => toRegion(r as never));
     // As SmartUI does for an "apply to all" save: the regions saved for every browser are merged into the other browsers named.
     if (!this.dropOtherBrowsers) {
@@ -142,7 +147,7 @@ export class FakeSmartUIApi implements SmartUIApi {
         const target = this.mappings.find((m) => m.currentScreenshotId === other.currentScreenshotId);
         if (!target) continue;
         const shared = request.regions.filter((r) => r['applyToAll'] === true).map((r) => toRegion(r as never));
-        const kept = target.regions.filter((r) => !shared.some((x) => x.id === r.id) && !(request.propagateDeletions && r.raw['applyToAll'] === true && !request.regions.some((x) => x['id'] === r.id)));
+        const kept = target.regions.filter((r) => !shared.some((x) => x.id === r.id) && !removed.includes(r.id));
         target.regions = [...kept, ...shared];
       }
     }

@@ -159,13 +159,16 @@ export class EvidenceService {
 
   // Regions change the comparison, so what was read for a screenshot name is dropped when its regions are saved. The
   // server also recomputes the screenshot's diff boxes, so the cached copies of those artefacts are invalidated too.
-  async forgetRegions(buildId: string, screenshot: Screenshot): Promise<void> {
+  // alsoIds names the other variants of the same screenshot (browsers, viewports or pages) the save reached:
+  // SmartUI compares those again too, so what is held for them is dropped as well.
+  async forgetRegions(buildId: string, screenshot: Screenshot, alsoIds: readonly string[] = []): Promise<void> {
     this.mappings.delete(`${buildId}|${screenshot.document?.name ?? screenshot.name}`);
-    for (const key of this.strictBoxes.keys()) if (key.startsWith(`${screenshot.id}|`)) this.strictBoxes.delete(key);
+    const ids = [...new Set([screenshot.id, ...alsoIds])];
+    for (const key of this.strictBoxes.keys()) if (ids.some((id) => key.startsWith(`${id}|`))) this.strictBoxes.delete(key);
     const location = screenshotLocation(screenshot.artefacts);
     const invalidate = this.deps.artefacts.invalidate?.bind(this.deps.artefacts);
     if (location && invalidate) {
-      const keys = [diffBoxesKey(location, screenshot.id), layoutDiffsKey(location, screenshot.id)].filter((key): key is string => key !== null);
+      const keys = ids.flatMap((id) => [diffBoxesKey(location, id), layoutDiffsKey(location, id)]).filter((key): key is string => key !== null);
       await Promise.all(keys.map((key) => invalidate(key)));
     }
   }
