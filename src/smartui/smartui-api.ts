@@ -12,6 +12,8 @@ import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
 export interface SmartUIApi {
   listProjects(search?: string): Promise<Project[]>;
+  // Asks SmartUI now, never from a held answer, whether it accepts the credentials; throws as any other call would.
+  verifyAccess(): Promise<void>;
   getLatestBuild(projectId: string): Promise<Build | null>;
   getBuild(projectId: string, buildId: string): Promise<Build | null>;
   // Whether the project has GDPR compliance on, which decides the dashboard it is shown in; null when it cannot be read.
@@ -253,6 +255,12 @@ export class DesSmartUIApi implements SmartUIApi {
   private readonly gdprUnknownAt = new Map<string, number>();
 
   // The project list is slow on a large account, and paging through it asks for the same list each time.
+  // A project search for a name no project has: the smallest request that needs valid credentials and SmartUI access.
+  async verifyAccess(): Promise<void> {
+    const raw = await this.http.json('POST', API_PATH.PROJECTS, { body: { Keyword: 'smartui-mcp-setup-check' } });
+    parse(projectListDto, raw, API_PATH.PROJECTS);
+  }
+
   listProjects(search?: string): Promise<Project[]> {
     const aborted = cancelledIfAborted<Project[]>();
     if (aborted) return aborted;

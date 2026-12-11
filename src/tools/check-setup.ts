@@ -34,7 +34,7 @@ export const checkSetup = defineTool({
     let problem: string | null = null;
     if (setup.username) {
       try {
-        await api.listProjects();
+        await api.verifyAccess();
         credentials = 'accepted';
       } catch (error) {
         const code = error instanceof AppError ? error.code : null;

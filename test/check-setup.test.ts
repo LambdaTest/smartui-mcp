@@ -17,7 +17,7 @@ describe('smartui_check_setup', () => {
     const ctx = testContext();
     ctx.context.setup.username = null;
     let called = false;
-    ctx.api.listProjects = async () => { called = true; return []; };
+    ctx.api.verifyAccess = async () => { called = true; };
     const result = await ctx.registry.call('smartui_check_setup', {});
     expect(data(result)).toMatchObject({ credentials: 'missing' });
     expect(data(result).fix).toContain('LT_USERNAME and LT_ACCESS_KEY');
@@ -26,15 +26,15 @@ describe('smartui_check_setup', () => {
 
   it('tells refused credentials apart from a network failure', async () => {
     const refused = testContext();
-    refused.api.listProjects = async () => { throw new ApiError('Unauthorized', { status: 401, path: '/p' }); };
+    refused.api.verifyAccess = async () => { throw new ApiError('Unauthorized', { status: 401, path: '/p' }); };
     expect(data(await refused.registry.call('smartui_check_setup', {}))).toMatchObject({ credentials: 'rejected' });
 
     const busy = testContext();
-    busy.api.listProjects = async () => { throw new ApiError('Server error', { status: 503, path: '/p' }); };
+    busy.api.verifyAccess = async () => { throw new ApiError('Server error', { status: 503, path: '/p' }); };
     expect(data(await busy.registry.call('smartui_check_setup', {}))).toMatchObject({ credentials: 'error' });
 
     const down = testContext();
-    down.api.listProjects = async () => { throw new ApiError('SmartUI did not answer', { path: '/p' }); };
+    down.api.verifyAccess = async () => { throw new ApiError('SmartUI did not answer', { path: '/p' }); };
     const result = data(await down.registry.call('smartui_check_setup', {}));
     expect(result).toMatchObject({ credentials: 'unreachable' });
     expect(result.fix).toContain('api.lambdatest.com');
