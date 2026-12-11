@@ -351,6 +351,27 @@ describe('region tools', () => {
     expect(api.savedRegions).toEqual([]);
   });
 
+  it('does not refuse when the edited screenshot has no baseline, as SmartUI then writes only the browsers named', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[0]!.baselineScreenshotId = null;
+    api.mappings[1]!.regions = [toRegion({ x: 1, y: 0, width: 50, height: 60, type: 'ignore' })];
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.otherBrowsers?.map((b) => b.browser)).toEqual(['safari']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'firefox', reason: 'a ignore region already covers this place (r-ignore-1-0-50x60)' }]);
+  });
+
+  it('does not refuse when another browser already holds the very same region', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[1]!.regions = [toRegion({ x: 0, y: 0, width: 50, height: 60, type: 'ignore' })];
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(result.isError).toBeFalsy();
+    expect(data(result).also_saved_on).toEqual(['safari']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'firefox', reason: 'a ignore region already covers this place (r-ignore-0-0-50x60)' }]);
+  });
+
   it('reports a browser it left out as saved when SmartUI put the region there anyway', async () => {
     const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
     api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
@@ -395,6 +416,30 @@ describe('region tools', () => {
     const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-0-120-600x90' });
     expect(result.isError).toBeFalsy();
     expect(api.savedRegions[0]).toMatchObject({ regions: [], propagateDeletions: true });
+  });
+
+  it('invalidates the stored diff files of every variant it is told a save reached', async () => {
+    const { context } = testContext({ keptFiles: true });
+    const invalidated: string[] = [];
+    const store = (context.evidence as unknown as { deps: { artefacts: { invalidate(key: string): Promise<void> } } }).deps.artefacts;
+    const invalidate = store.invalidate.bind(store);
+    store.invalidate = async (key) => {
+      invalidated.push(key);
+      return invalidate(key);
+    };
+    await context.evidence.forgetRegions('b-214', screenshot({ id: 'ss-1' }), ['ss-ff']);
+    expect(invalidated.filter((key) => key.includes('/ss-1.')).length).toBeGreaterThan(0);
+    expect(invalidated.filter((key) => key.includes('/ss-ff.')).length).toBeGreaterThan(0);
+  });
+
+  it('stops an edit whose screenshot cannot be looked up, instead of running it outside the lock', async () => {
+    const { registry, context, api } = withBuild();
+    context.evidence.findScreenshot = async () => {
+      throw new Error('network down');
+    };
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60 });
+    expect(result.isError).toBe(true);
+    expect(api.savedRegions).toEqual([]);
   });
 
   it('drops what it holds for the other browsers a save reached, not only for the one edited', async () => {

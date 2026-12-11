@@ -314,10 +314,14 @@ export class ActionsService {
   // One save can also write the lists of the screenshot's other browsers, viewports or pages, so edits wait per
   // screenshot name (or document), not per screenshot.
   private async oneAtATime<T>(ref: ScreenshotRef, work: () => Promise<T>): Promise<T> {
-    // A screenshot that cannot be found waits on its own id; the work then reports that it is missing.
+    // A screenshot that is not in the build waits on its own id; the work then reports that it is missing. Any other
+    // failure to look it up stops the edit here: running it without knowing its name would run it outside the lock.
     const name = await this.deps.evidence.findScreenshot(ref).then(
       (shot) => `name:${shot.document?.name ?? shot.name}`,
-      () => `id:${ref.screenshotId}`,
+      (error: unknown) => {
+        if (error instanceof NotFoundError) return `id:${ref.screenshotId}`;
+        throw error;
+      },
     );
     const key = `${ref.buildId}|${name}`;
     const run = (this.edits.get(key) ?? Promise.resolve()).then(work, work);
@@ -423,8 +427,11 @@ export class ActionsService {
     const candidates = await this.otherBrowsersAt(ref, screenshot, mapping);
     const build = await this.deps.api.getBuild(ref.projectId, ref.buildId);
     // On an omni project SmartUI sends a save that holds an anchored region for every variant only to variants with a baseline.
-    // SmartUI fans out when the save holds any anchored region and any region for every variant; the new one always is.
-    const fansOut = build?.category === 'omni' && mapping.regions.some((r) => (r.raw['anchor'] as { enabled?: unknown } | undefined)?.enabled === true);
+    // SmartUI fans out when the save holds any anchored region and any region for every variant (the new one always
+    // is), and only when the edited screenshot has a baseline to find the other variants by; without one it writes
+    // exactly the browsers the save names.
+    const fansOut =
+      build?.category === 'omni' && Boolean(mapping.baselineScreenshotId) && mapping.regions.some((r) => (r.raw['anchor'] as { enabled?: unknown } | undefined)?.enabled === true);
     const siblings: ScreenshotMapping[] = [];
     const skipped: SkippedVariant[] = [];
     const newId = regionId(rect, type);
@@ -469,7 +476,8 @@ export class ActionsService {
     }
     // With an anchored region on the screenshot SmartUI picks the browsers itself: every one at this viewport that has
     // a baseline gets the region, whatever the save names. So none of those can be left out; the save is refused.
-    const cannotSkip = fansOut ? skipped.filter((s) => s.reason !== NO_BASELINE) : [];
+    // A browser that already holds this very region is no obstacle: SmartUI writes the same region over it.
+    const cannotSkip = fansOut ? skipped.filter((s) => s.reason !== NO_BASELINE && !s.hadIt) : [];
     if (cannotSkip.length > 0) {
       throw new InvalidInputError(
         `This screenshot holds an element region, so SmartUI itself saves a region for every browser on all of them, and ${cannotSkip.map((s) => `${s.browser} cannot take it (${s.reason})`).join('; ')}.`,
