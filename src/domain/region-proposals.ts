@@ -122,8 +122,9 @@ export function selectorsFor(element: PageElement, all: readonly PageElement[]):
   return selectors;
 }
 
-function optionsKey(type: RegionType): 'ignoreDOM' | 'selectDOM' {
-  return type === 'select' ? 'selectDOM' : 'ignoreDOM';
+// The snapshot option of the SmartUI SDKs and CLI that does the same as each region type.
+function optionsKey(type: RegionType): 'ignoreDOM' | 'selectDOM' | 'ignoreColors' {
+  return type === 'select' ? 'selectDOM' : type === 'ignoreColors' ? 'ignoreColors' : 'ignoreDOM';
 }
 
 function snapshotSnippet(name: string, options: Record<string, Record<string, string[]>>): string {

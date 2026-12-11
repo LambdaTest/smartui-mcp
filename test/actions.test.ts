@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { toRegion } from '../src/domain/regions.js';
+import { toRegion, typedRegionIdleIn } from '../src/domain/regions.js';
 import { basicAuthorization, HttpClient } from '../src/http/http-client.js';
 import { DesSmartUIApi } from '../src/smartui/smartui-api.js';
 import { data, testContext, text } from './helpers/context.js';
@@ -86,6 +86,111 @@ describe('status tools', () => {
 });
 
 describe('region tools', () => {
+  it('reads every SmartUI region type as itself, with a floating region\'s content', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [
+      toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignoreColors' }),
+      toRegion({ x: 10, y: 80, width: 100, height: 40, type: 'layout' }),
+      toRegion({ x: 0, y: 200, width: 300, height: 120, type: 'floating', floatingRegions: [{ x: 20, y: 220, width: 200, height: 60, type: 'floatingRegion' }] }),
+      toRegion({ x: 400, y: 20, width: 50, height: 50, type: 'select' }),
+    ];
+    const regions = data(await registry.call('smartui_get_screenshot_regions', shot)).regions;
+    expect(regions.map((r: { type: string }) => r.type)).toEqual(['ignore_colors', 'layout', 'floating', 'select']);
+    expect(regions[0].region_id).toBe('r-ignoreColors-10-20-100x40');
+    expect(regions[2].floating_content).toEqual([{ x: 20, y: 220, width: 200, height: 60 }]);
+  });
+
+  it('adds an ignore-colours region beside select regions, and says what it ignores', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 20, width: 50, height: 50, type: 'select' })];
+    api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'smart-ignore' }));
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 600, height: 300 });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ type: 'ignoreColors', x: 0, y: 0, width: 600, height: 300 });
+    expect(data(result).added).toMatchObject({ region_id: 'r-ignoreColors-0-0-600x300', type: 'ignore_colors' });
+    expect(data(result).takes_effect_in_this_build).toBeUndefined();
+  });
+
+  it('says an ignore-colours region changes nothing in a strict build, and still saves it for later Smart Ignore builds', async () => {
+    const { registry, api } = withBuild();
+    // The comparison mode is read for the build the screenshot's files belong to.
+    api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'p2p' }));
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 600, height: 300 });
+    expect(api.savedRegions).toHaveLength(1);
+    expect(data(result).takes_effect_in_this_build).toBe(false);
+    expect(text(result)).toContain('This build is compared pixel by pixel (strict)');
+    // A plain ignore region works in strict builds too, so it gets no such note.
+    const plain = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 700, y: 0, width: 50, height: 50 });
+    expect(data(plain).takes_effect_in_this_build).toBeUndefined();
+  });
+
+  it('decides from the build\'s stored strategy alone whether a typed region does anything', () => {
+    expect(typedRegionIdleIn('ignoreColors', 'smart-ignore')).toBe(false);
+    // SmartUI compares a build with no stored strategy pixel by pixel.
+    expect(typedRegionIdleIn('floating', null)).toBe(true);
+    expect(typedRegionIdleIn('layout', 'p2p')).toBe(true);
+    expect(typedRegionIdleIn('ignoreColors', 'layout')).toBe(true);
+    // A strategy that could not be read says nothing either way.
+    expect(typedRegionIdleIn('ignoreColors', undefined)).toBe(false);
+    expect(typedRegionIdleIn('ignore', 'p2p')).toBe(false);
+  });
+
+  it('notes a typed region on a layout-mode screenshot only when the build is not Smart Ignore', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.ignoreTypes = ['layout'];
+    api.builds.set('6472f03f-0275-4376-abec-2f163e8e23d1', build({ id: 'b', comparisonStrategy: 'smart-ignore' }));
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 600, height: 300 });
+    expect(data(result).takes_effect_in_this_build).toBeUndefined();
+  });
+
+  it('refuses any region over half the screenshot, whatever its type, and a floating content box outside the image', async () => {
+    const { registry, api } = withBuild();
+    const big = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore_colors', x: 0, y: 0, width: 1000, height: 700 });
+    expect(text(big)).toContain('more than half of the screenshot');
+    const outside = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'floating', x: 1250, y: 10, width: 100, height: 20, float_by: 5 });
+    expect(text(outside)).toContain('falls outside the 1280x800 screenshot');
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('still refuses mixing plain ignore and select regions', async () => {
+    const { registry, api } = withBuild();
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'select', x: 0, y: 0, width: 50, height: 60 });
+    expect(text(result)).toContain('either ignore or select regions');
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('adds a layout region on a web screenshot taken with its page structure, as the dashboard offers', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.testType = 'smartui-cli';
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'layout', x: 0, y: 0, width: 50, height: 60 });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ type: 'layout' });
+  });
+
+  it('refuses a layout region on a screenshot type without page structure', async () => {
+    for (const testType of ['storybook', 'figma-web-sdk', 'v2-upload', 'real-device-app', 'lambdatest-java-app-sdk', 'xcui-real-device']) {
+      const { registry, api } = withBuild();
+      api.mappings[0]!.testType = testType;
+      const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'layout', x: 0, y: 0, width: 50, height: 60 });
+      expect(text(result)).toContain(`which SmartUI does not capture for ${testType} screenshots`);
+      expect(api.savedRegions).toEqual([]);
+    }
+  });
+
+  it('saves a floating region as the content grown by float_by, kept inside the image, with the content stored in it', async () => {
+    const { registry, api } = withBuild();
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'floating', x: 5, y: 100, width: 200, height: 40, float_by: 20 });
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({
+      type: 'floating', x: 0, y: 80, width: 225, height: 80,
+      floatingRegions: [{ x: 5, y: 100, width: 200, height: 40, type: 'floatingRegion', boxType: 'dosBox', parentId: 'r-floating-0-80-225x80' }],
+    });
+    expect(data(result).added.floating_content).toEqual([{ x: 5, y: 100, width: 200, height: 40 }]);
+    const missing = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'floating', x: 5, y: 100, width: 200, height: 40 });
+    expect(text(missing)).toContain('needs float_by');
+    const stray = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 5, y: 100, width: 20, height: 40, float_by: 5 });
+    expect(text(stray)).toContain('float_by is for floating regions only');
+  });
+
   it('lists regions with stable ids, keeping the id it gave a copy re-fitted to another variant', async () => {
     const { registry, api } = withBuild();
     const result = await registry.call('smartui_get_screenshot_regions', shot);
@@ -129,6 +234,313 @@ describe('region tools', () => {
     api.mappings[0]!.regions = [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', applyToAll: true, anchor: { enabled: true } })];
     await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
     expect(api.savedRegions[0]).toMatchObject({ regions: [], propagateDeletions: true });
+  });
+
+  // Other browsers of the same screenshot: a row in the screenshot list (for its image) and a mapping (for its regions).
+  function withBrowsers(...others: [browser: string, id: string, resolution?: string][]) {
+    const ctx = withBuild();
+    for (const [browser, id, resolution = '1366x768'] of others) {
+      ctx.api.screenshots.screenshots.push(screenshot({ id, status: 'changes_found' }));
+      ctx.api.mappings.push({ ...ctx.api.mappings[0]!, browser, resolution, currentScreenshotId: id, baselineScreenshotId: `base-${id}`, regions: [] });
+    }
+    return ctx;
+  }
+
+  it('saves a pixel region on every other browser at the same viewport when asked, and reports where it landed', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf'], ['chrome', 'ss-wide', '1920x1080']);
+    api.builds.set('b-214', { ...build(), category: 'web' });
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    const saved = api.savedRegions[0]!;
+    expect(saved.otherBrowsers).toEqual([
+      { browser: 'firefox', currentScreenshotId: 'ss-ff', baselineScreenshotId: 'base-ss-ff' },
+      { browser: 'safari', currentScreenshotId: 'ss-sf', baselineScreenshotId: 'base-ss-sf' },
+    ]);
+    expect(saved.regions[1]).toMatchObject({ applyToAll: true });
+    expect(saved.regions[1]).not.toHaveProperty('anchor');
+    // Off omni the save itself carries the scope, as the dashboard's "apply to all" does.
+    expect(saved.propagateDeletions).toBe(true);
+    expect(data(result).also_saved_on).toEqual(['firefox', 'safari']);
+    expect(text(result)).toContain('Also saved on firefox, safari');
+  });
+
+  it('does not report a browser as saved when SmartUI did not keep the region there', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    api.dropOtherBrowsers = true;
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(data(result).also_saved_on).toBeUndefined();
+    expect(data(result).not_saved_on).toEqual(['firefox']);
+    expect(text(result)).toContain('not there when read back');
+  });
+
+  it('keeps the save scope off on omni projects (the fixture build), where SmartUI reads it from the region', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(api.savedRegions[0]!.propagateDeletions).toBe(false);
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ applyToAll: true });
+  });
+
+  it('leaves out a browser the region does not fit or already covers, and says why', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[1]!.regions = [toRegion({ x: 0, y: 0, width: 50, height: 60, type: 'ignore' })];
+    const asked = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(api.savedRegions[0]!.otherBrowsers?.map((b) => b.browser)).toEqual(['safari']);
+    expect(data(asked).not_sent_to).toEqual([{ browser: 'firefox', reason: 'a ignore region already covers this place (r-ignore-0-0-50x60)' }]);
+  });
+
+  it('never sends back the regions SmartUI adds from ignoreDOM or the project settings, and will not remove them', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    api.builds.set('b-214', { ...build(), category: 'web' });
+    api.mappings[0]!.regions.push(
+      toRegion({ x: 300, y: 120, width: 200, height: 40, type: 'ignore', boxType: 'domBox' }),
+      toRegion({ x: 0, y: 700, width: 400, height: 30, type: 'ignore', boxType: 'projectBox' }),
+    );
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(api.savedRegions[0]!.regions.map((r) => r['boxType'] ?? 'new')).toEqual(['dosBox', 'new']);
+
+    // SmartUI adds them again on every read; the fake keeps only what was saved, so the removal runs on a fresh build.
+    const fresh = withBuild();
+    fresh.api.mappings[0]!.regions.push(toRegion({ x: 300, y: 120, width: 200, height: 40, type: 'ignore', boxType: 'domBox' }));
+    const removal = await fresh.registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-300-120-200x40' });
+    expect(text(removal)).toContain("comes from the test code's ignoreDOM or selectDOM snapshot options");
+    expect(fresh.api.savedRegions).toEqual([]);
+  });
+
+  it('removes a stored copy of a test-code region and says the test-code region still covers that place', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'dosBox' }), toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'domBox' })];
+    const save = api.saveRegions.bind(api);
+    // SmartUI adds the test-code region again on the read after the save.
+    api.saveRegions = async (request) => {
+      const report = await save(request);
+      api.mappings[0]!.regions.push(toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'domBox' }));
+      return report;
+    };
+    const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-0-120-600x90' });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.regions).toEqual([]);
+    expect(text(result)).toContain('A region from the test code (ignoreDOM or selectDOM) still covers the same place');
+  });
+
+  it('leaves out a browser whose image cannot be read, and saves on the rest', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.builds.set('b-214', { ...build(), category: 'web' });
+    api.screenshots.screenshots = api.screenshots.screenshots.filter((x) => x.id !== 'ss-ff');
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(data(result).also_saved_on).toEqual(['safari']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'firefox', reason: 'its image could not be read' }]);
+  });
+
+  it('on omni, leaves out a browser with no baseline when the screenshot holds an anchored region', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[2]!.baselineScreenshotId = null;
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(api.savedRegions[0]!.otherBrowsers?.map((b) => b.browser)).toEqual(['firefox']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'safari', reason: 'it has no baseline yet' }]);
+  });
+
+  it('refuses all_browsers when SmartUI would pick the browsers itself and one of them cannot take the region', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    // An anchored region on the screenshot makes SmartUI send a save to every browser with a baseline, whatever is named.
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[1]!.regions = [toRegion({ x: 1, y: 0, width: 50, height: 60, type: 'ignore' })];
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('firefox cannot take it (a ignore region already covers this place');
+    expect(text(result)).toContain('Leave all_browsers out');
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('does not refuse when the edited screenshot has no baseline, as SmartUI then writes only the browsers named', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[0]!.baselineScreenshotId = null;
+    api.mappings[1]!.regions = [toRegion({ x: 1, y: 0, width: 50, height: 60, type: 'ignore' })];
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]!.otherBrowsers?.map((b) => b.browser)).toEqual(['safari']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'firefox', reason: 'a ignore region already covers this place (r-ignore-1-0-50x60)' }]);
+  });
+
+  it('does not refuse when another browser already holds the very same region', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[1]!.regions = [toRegion({ x: 0, y: 0, width: 50, height: 60, type: 'ignore' })];
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(result.isError).toBeFalsy();
+    expect(data(result).also_saved_on).toEqual(['safari']);
+    expect(data(result).not_sent_to).toEqual([{ browser: 'firefox', reason: 'a ignore region already covers this place (r-ignore-0-0-50x60)' }]);
+  });
+
+  it('reports a browser it left out as saved when SmartUI put the region there anyway', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    api.mappings[0]!.regions = [toRegion({ x: 400, y: 400, width: 60, height: 60, type: 'ignore', anchor: { enabled: true } })];
+    api.mappings[2]!.baselineScreenshotId = null;
+    const save = api.saveRegions.bind(api);
+    api.saveRegions = async (request) => {
+      const report = await save(request);
+      api.mappings[2]!.regions = [toRegion(request.regions.at(-1) as never)];
+      return report;
+    };
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(data(result).also_saved_on).toEqual(['firefox', 'safari']);
+    expect(data(result).not_sent_to).toBeUndefined();
+  });
+
+  it('makes edits of the same screenshot name wait for each other, across browsers', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    api.builds.set('b-214', { ...build(), category: 'web' });
+    api.mappings[0]!.regions = [];
+    let inFlight = 0;
+    let most = 0;
+    const save = api.saveRegions.bind(api);
+    api.saveRegions = async (request) => {
+      most = Math.max(most, ++inFlight);
+      await new Promise((done) => setTimeout(done, 20));
+      const report = await save(request);
+      inFlight--;
+      return report;
+    };
+    await Promise.all([
+      registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true }),
+      registry.call('smartui_edit_region', { action: 'add', ...target, screenshot_id: 'ss-ff', region_type: 'ignore', x: 300, y: 300, width: 40, height: 40 }),
+    ]);
+    expect(most).toBe(1);
+    // Firefox keeps both: the region saved for every browser from chrome, and its own.
+    expect(api.mappings[1]!.regions.map((r) => r.id).sort()).toEqual(['r-ignore-0-0-50x60', 'r-ignore-300-300-40x40']);
+  });
+
+  it('removes the stored copy when a test-code region with the same id is listed first', async () => {
+    const { registry, api } = withBuild();
+    api.mappings[0]!.regions = [toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'domBox' }), toRegion({ x: 0, y: 120, width: 600, height: 90, type: 'ignore', boxType: 'dosBox', applyToAll: true })];
+    const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-0-120-600x90' });
+    expect(result.isError).toBeFalsy();
+    expect(api.savedRegions[0]).toMatchObject({ regions: [], propagateDeletions: true });
+  });
+
+  it('invalidates the stored diff files of every variant it is told a save reached', async () => {
+    const { context } = testContext({ keptFiles: true });
+    const invalidated: string[] = [];
+    const store = (context.evidence as unknown as { deps: { artefacts: { invalidate(key: string): Promise<void> } } }).deps.artefacts;
+    const invalidate = store.invalidate.bind(store);
+    store.invalidate = async (key) => {
+      invalidated.push(key);
+      return invalidate(key);
+    };
+    await context.evidence.forgetRegions('b-214', screenshot({ id: 'ss-1' }), ['ss-ff']);
+    expect(invalidated.filter((key) => key.includes('/ss-1.')).length).toBeGreaterThan(0);
+    expect(invalidated.filter((key) => key.includes('/ss-ff.')).length).toBeGreaterThan(0);
+  });
+
+  it('stops an edit whose screenshot cannot be looked up, instead of running it outside the lock', async () => {
+    const { registry, context, api } = withBuild();
+    context.evidence.findScreenshot = async () => {
+      throw new Error('network down');
+    };
+    const result = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60 });
+    expect(result.isError).toBe(true);
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('drops what it holds for the other browsers a save reached, not only for the one edited', async () => {
+    const { registry, context } = withBrowsers(['firefox', 'ss-ff'], ['safari', 'ss-sf']);
+    const forgotten: string[][] = [];
+    const forget = context.evidence.forgetRegions.bind(context.evidence);
+    context.evidence.forgetRegions = async (buildId, screenshot, alsoIds = []) => {
+      forgotten.push([...alsoIds]);
+      return forget(buildId, screenshot, alsoIds);
+    };
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(forgotten[0]).toEqual(['ss-ff', 'ss-sf']);
+    expect(forgotten.at(-1)).toEqual(expect.arrayContaining(['ss-1', 'ss-ff', 'ss-sf']));
+  });
+
+  it('leaves the other browsers\' own saved-for-all regions alone when adding one for every browser', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    api.builds.set('b-214', { ...build(), category: 'web' });
+    // Firefox holds a saved-for-all region chrome never got; SmartUI removes only what was on the edited screenshot.
+    api.mappings[1]!.regions = [toRegion({ x: 500, y: 500, width: 40, height: 40, type: 'ignore', applyToAll: true })];
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(api.savedRegions[0]!.regions.map((r) => r['id'] ?? 'stored')).toContain('r-ignore-0-0-50x60');
+    expect(api.mappings[1]!.regions.map((r) => r.id).sort()).toEqual(['r-ignore-0-0-50x60', 'r-ignore-500-500-40x40']);
+  });
+
+  it('keeps a pixel region on one browser by default', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60 });
+    expect(api.savedRegions[0]!.otherBrowsers).toBeUndefined();
+    expect(api.savedRegions[0]!.regions[1]).toMatchObject({ applyToAll: false });
+  });
+
+  it('refuses all_browsers with no other browser at the viewport, or when another browser holds the other region type', async () => {
+    const alone = withBuild();
+    const none = await alone.registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(text(none)).toContain('No other browser of "pricing" at 1366x768 can take this region');
+    expect(alone.api.savedRegions).toEqual([]);
+
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    api.mappings[1]!.regions = [toRegion({ x: 5, y: 5, width: 40, height: 40, type: 'select' })];
+    const mixed = await registry.call('smartui_edit_region', { action: 'add', ...shot, region_type: 'ignore', x: 0, y: 0, width: 50, height: 60, all_browsers: true });
+    expect(text(mixed)).toContain('firefox has select regions');
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('saves only to the browsers the user was asked about', async () => {
+    const { context, api } = withBrowsers(['firefox', 'ss-ff']);
+    await expect(
+      context.actions.addRegion({ projectId: 'p1', buildId: 'b-214', screenshotId: 'ss-1' }, { rect: { x: 0, y: 0, width: 50, height: 60 } }, 'ignore', { allBrowsers: true, expectedBrowsers: ['ss-ff', 'ss-late'] }),
+    ).rejects.toThrow('changed after the question was asked');
+    expect(api.savedRegions).toEqual([]);
+  });
+
+  it('removes a pixel region saved for every browser from the other browsers at the viewport too, and says where it stayed', async () => {
+    const { registry, api } = withBrowsers(['firefox', 'ss-ff']);
+    api.mappings[0]!.regions = [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', applyToAll: true })];
+    api.mappings[1]!.regions = [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', applyToAll: true })];
+    const result = await registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
+    expect(api.savedRegions[0]).toMatchObject({ regions: [], propagateDeletions: true, otherBrowsers: [{ browser: 'firefox', currentScreenshotId: 'ss-ff', baselineScreenshotId: 'base-ss-ff' }] });
+    expect(data(result).still_on).toBeUndefined();
+
+    const kept = withBrowsers(['firefox', 'ss-ff']);
+    kept.api.dropOtherBrowsers = true;
+    kept.api.mappings[0]!.regions = [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', applyToAll: true })];
+    kept.api.mappings[1]!.regions = [toRegion({ x: 10, y: 20, width: 100, height: 40, type: 'ignore', applyToAll: true })];
+    const left = await kept.registry.call('smartui_edit_region', { action: 'remove', ...shot, region_id: 'r-ignore-10-20-100x40' });
+    expect(data(left).still_on).toEqual(['firefox']);
+  });
+
+  it('checks access with SmartUI itself, never from a project list it already holds', async () => {
+    let requests = 0;
+    const fetchImpl = vi.fn(async () => {
+      requests++;
+      return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const http = new HttpClient({ baseUrl: 'https://api.lambdatest.com', authorization: () => basicAuthorization('u', 'k'), log: { debug() {}, info() {}, warn() {}, error() {} } as never, fetchImpl });
+    const api = new DesSmartUIApi(http);
+    await api.listProjects();
+    await api.listProjects();
+    expect(requests).toBe(1);
+    await api.verifyAccess();
+    await api.verifyAccess();
+    expect(requests).toBe(3);
+  });
+
+  it('sends one screenshot pair per browser, with only this screenshot marked as the one edited', async () => {
+    const calls: { body: unknown }[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ body: JSON.parse(String(init?.body)) });
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const http = new HttpClient({ baseUrl: 'https://api.lambdatest.com', authorization: () => basicAuthorization('u', 'k'), log: { debug() {}, info() {}, warn() {}, error() {} } as never, fetchImpl });
+    await new DesSmartUIApi(http).saveRegions({
+      projectId: 'p1', projectCategory: 'web', buildId: 'b-214', screenshotName: 'pricing', resolution: '1366x768', browser: 'chrome',
+      currentScreenshotId: 'ss-1', baselineScreenshotId: 'base-1', regions: [], propagateDeletions: false,
+      otherBrowsers: [{ browser: 'firefox', currentScreenshotId: 'ss-ff', baselineScreenshotId: null }],
+    });
+    expect((calls[0]!.body as { tobeComparedScreenshotids: unknown }).tobeComparedScreenshotids).toEqual([
+      { configuration: 'chrome', tobeComparedScreenshotId: 'ss-1', baselineScreenshotId: 'base-1', isActive: true },
+      { configuration: 'firefox', tobeComparedScreenshotId: 'ss-ff', baselineScreenshotId: '', isActive: false },
+    ]);
   });
 
   it('refuses to remove a region that is not there, without saving', async () => {
@@ -308,7 +720,7 @@ describe('DesSmartUIApi writes', () => {
     // DES decodes the raw query string, so the padding must not arrive as %3D.
     expect(calls[0]?.url.search).toContain('screenshotName=QWNjb3VudA==');
     expect(mappings).toEqual([
-      { browser: 'chrome', resolution: '1366x768', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 's1', baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
+      { browser: 'chrome', resolution: '1366x768', page: null, documentId: null, totalPages: 0, ignoreTypes: [], currentScreenshotId: 's1', testType: null, baselineScreenshotId: 'b1', regions: [expect.objectContaining({ id: 'r-ignore-1-2-3x4' })] },
     ]);
   });
 

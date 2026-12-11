@@ -12,6 +12,8 @@ import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
 export interface SmartUIApi {
   listProjects(search?: string): Promise<Project[]>;
+  // Asks SmartUI now, never from a held answer, whether it accepts the credentials; throws as any other call would.
+  verifyAccess(): Promise<void>;
   getLatestBuild(projectId: string): Promise<Build | null>;
   getBuild(projectId: string, buildId: string): Promise<Build | null>;
   // Whether the project has GDPR compliance on, which decides the dashboard it is shown in; null when it cannot be read.
@@ -103,6 +105,8 @@ export interface SaveRegionsRequest {
   regions: Record<string, unknown>[];
   // Also removes, from every other browser and resolution, the saved-for-all regions missing from this list.
   propagateDeletions: boolean;
+  // Other browsers of this screenshot at the same viewport: the save also reaches them, for a region saved for every browser.
+  otherBrowsers?: { browser: string; currentScreenshotId: string; baselineScreenshotId: string | null }[];
   // Set for a PDF page: regions are stored per document page, on this page or on every page.
   document?: { name: string; id: string; page: number; totalPages: number; allPages: boolean; baselineBuildId: string | null };
 }
@@ -251,6 +255,12 @@ export class DesSmartUIApi implements SmartUIApi {
   private readonly gdprUnknownAt = new Map<string, number>();
 
   // The project list is slow on a large account, and paging through it asks for the same list each time.
+  // A project search for a name no project has: the smallest request that needs valid credentials and SmartUI access.
+  async verifyAccess(): Promise<void> {
+    const raw = await this.http.json('POST', API_PATH.PROJECTS, { body: { Keyword: 'smartui-mcp-setup-check' } });
+    parse(projectListDto, raw, API_PATH.PROJECTS);
+  }
+
   listProjects(search?: string): Promise<Project[]> {
     const aborted = cancelledIfAborted<Project[]>();
     if (aborted) return aborted;
@@ -479,6 +489,7 @@ export class DesSmartUIApi implements SmartUIApi {
           totalPages: pages,
           ignoreTypes: parseIgnoreTypes(shot?.ignoreType),
           currentScreenshotId: currentId,
+          testType: mapping.tobeComparedScreenshotData?.testType || null,
           baselineScreenshotId: mapping.baselineScreenshotData?.screenshotId || null,
           regions: (mapping.tobeComparedScreenshotData?.rectangles ?? []).map((r) => toRegion(r as never)),
         });
@@ -528,6 +539,12 @@ export class DesSmartUIApi implements SmartUIApi {
         rectangles: request.regions,
         tobeComparedScreenshotids: [
           { configuration: request.browser, ...pair, isActive: true },
+          ...(request.otherBrowsers ?? []).map((other) => ({
+            configuration: other.browser,
+            tobeComparedScreenshotId: other.currentScreenshotId,
+            baselineScreenshotId: other.baselineScreenshotId ?? '',
+            isActive: false,
+          })),
         ],
         applyToAllPages: request.propagateDeletions,
       },

@@ -8,6 +8,7 @@ import { getCrops } from './get-crops.js';
 import { getDiffAreas } from './get-diff-areas.js';
 import { getDom } from './get-dom.js';
 import { getDomChanges } from './get-dom-changes.js';
+import { checkSetup } from './check-setup.js';
 import { getSetupGuide } from './get-setup-guide.js';
 import { getScreenshotHistory } from './get-screenshot-history.js';
 import { listProjects } from './list-projects.js';
@@ -37,4 +38,5 @@ export const allTools: readonly ToolDefinition[] = [
   aiSummaryAction,
   createProject,
   getSetupGuide,
+  checkSetup,
 ];

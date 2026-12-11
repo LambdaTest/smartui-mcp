@@ -95,7 +95,7 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
   });
   const files = new LocalFilesService({ cropDir, reviewDir, cacheDir: fs.mkdtempSync(path.join(os.tmpdir(), 'smartui-mcp-cache-')) });
   const history = new HistoryService({ api, evidence });
-  const context: ToolContext = { api, evidence, review, actions, history, files, links: dashboardLinks({ standard: 'https://smartui.example.com', eu: 'https://eu-smartui.example.com' }), log: silentLogger };
+  const context: ToolContext = { setup: { environment: 'prod', apiBaseUrl: 'https://api.lambdatest.com', username: 'tester', writes: options.writes ?? 'auto', version: '0.0.0-test' }, api, evidence, review, actions, history, files, links: dashboardLinks({ standard: 'https://smartui.example.com', eu: 'https://eu-smartui.example.com' }), log: silentLogger };
   return { api, cropper, differ, pdfText, cropDir, reviewDir, evidence, review, actions, sleeps, context, registry: new ToolRegistry(allTools, context, options.writes ?? 'auto', options.now) };
 }
 
