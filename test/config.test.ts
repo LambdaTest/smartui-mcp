@@ -60,13 +60,19 @@ describe('stored login', () => {
     expect(loadConfig({ env: {}, homedir }).credentials).toEqual({ username: 'stored-user', accessKey: 'stored-key' });
   });
 
+  it('uses the stored login when only one of LT_USERNAME and LT_ACCESS_KEY is set', () => {
+    const homedir = homeWithLogin({ username: 'stored-user', access_key: 'stored-key' });
+    expect(loadConfig({ env: { LT_USERNAME: 'u' }, homedir }).credentials).toEqual({ username: 'stored-user', accessKey: 'stored-key' });
+  });
+
   it('prefers credentials from the environment over the stored login', () => {
     const homedir = homeWithLogin({ username: 'stored-user', access_key: 'stored-key' });
     expect(loadConfig({ env: { LT_USERNAME: 'u', LT_ACCESS_KEY: 'k' }, homedir }).credentials).toEqual({ username: 'u', accessKey: 'k' });
   });
 
-  it('uses the stored login only for production and ignores an incomplete file', () => {
+  it('uses the stored login only for production at its default address and ignores an incomplete file', () => {
     expect(loadConfig({ env: { SMARTUI_ENV: 'stage' }, homedir: homeWithLogin({ username: 'u', access_key: 'k' }) }).credentials).toBeUndefined();
+    expect(loadConfig({ env: { SMARTUI_API_URL: 'https://api.testmuai.com' }, homedir: homeWithLogin({ username: 'u', access_key: 'k' }) }).credentials).toBeUndefined();
     expect(loadConfig({ env: {}, homedir: homeWithLogin({ username: 'u' }) }).credentials).toBeUndefined();
   });
 });

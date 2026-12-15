@@ -61,7 +61,7 @@ export function loadConfig(options: LoadConfigOptions): Config {
     inlineImages: env[ENV_VAR.INLINE_IMAGES],
     writes: env[ENV_VAR.WRITES],
     apiBaseUrl: apiBaseUrl(env[ENV_VAR.API_URL], env[ENV_VAR.ENVIRONMENT]),
-    credentials: fromEnv ?? (env[ENV_VAR.ENVIRONMENT] === 'prod' ? readStoredCredentials(userHome) : undefined),
+    credentials: fromEnv ?? (env[ENV_VAR.ENVIRONMENT] === 'prod' && !env[ENV_VAR.API_URL] ? readStoredCredentials(userHome) : undefined),
   };
 }
 
