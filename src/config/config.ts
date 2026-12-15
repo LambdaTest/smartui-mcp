@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod/v4';
@@ -51,14 +52,16 @@ export function loadConfig(options: LoadConfigOptions): Config {
   const env = parsed.data;
   const username = env[ENV_VAR.USERNAME];
   const accessKey = env[ENV_VAR.ACCESS_KEY];
+  const userHome = options.homedir ?? os.homedir();
+  const fromEnv = username && accessKey ? { username, accessKey } : undefined;
   return {
     environment: env[ENV_VAR.ENVIRONMENT],
-    homeDir: homeFolder(env[ENV_VAR.HOME], options.homedir ?? os.homedir()),
+    homeDir: homeFolder(env[ENV_VAR.HOME], userHome),
     logLevel: env[ENV_VAR.LOG_LEVEL],
     inlineImages: env[ENV_VAR.INLINE_IMAGES],
     writes: env[ENV_VAR.WRITES],
     apiBaseUrl: apiBaseUrl(env[ENV_VAR.API_URL], env[ENV_VAR.ENVIRONMENT]),
-    credentials: username && accessKey ? { username, accessKey } : undefined,
+    credentials: fromEnv ?? (env[ENV_VAR.ENVIRONMENT] === 'prod' ? readStoredCredentials(userHome) : undefined),
   };
 }
 
@@ -95,10 +98,27 @@ export function requireCredentials(config: Config): Credentials {
   if (config.credentials) return config.credentials;
   throw new ConfigError(
     `${ENV_VAR.USERNAME} and ${ENV_VAR.ACCESS_KEY} are not set.`,
-    `Add them to the env block of this MCP server in your client config.`,
+    `Run \`smartui login\` in a terminal, or add them to the env block of this MCP server in your client config, then restart the client.`,
   );
 }
 
 function definedOnly(env: NodeJS.ProcessEnv): Record<string, string> {
   return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+}
+
+// Written by `smartui login` in the user's home folder, never the working folder; production credentials only.
+export function storedCredentialsPath(userHome: string): string {
+  return path.join(userHome, '.testmuai', 'smartui', 'credentials.json');
+}
+
+// A missing or unreadable file means no stored login, so setup reports credentials as not set.
+function readStoredCredentials(userHome: string): Credentials | undefined {
+  try {
+    const stored = JSON.parse(fs.readFileSync(storedCredentialsPath(userHome), 'utf8')) as { username?: unknown; access_key?: unknown };
+    const username = typeof stored.username === 'string' ? stored.username.trim() : '';
+    const accessKey = typeof stored.access_key === 'string' ? stored.access_key.trim() : '';
+    return username && accessKey ? { username, accessKey } : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -37,7 +37,7 @@ Settings come only from the `env` block of the client config. The server reads n
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LT_USERNAME`, `LT_ACCESS_KEY` | none | Your TestMu AI credentials. Tools return a setup error until both are set. |
+| `LT_USERNAME`, `LT_ACCESS_KEY` | none | Your TestMu AI credentials. When they are not set, production reads the login that `smartui login` stores in `~/.testmuai/smartui/credentials.json`. Tools return a setup error until one of the two gives both. |
 | `SMARTUI_MCP_HOME` | `~/.smartui-mcp` | Folder for downloaded files and review state. An absolute path (a leading `~` is expanded) to a folder of its own; `/` and your home folder are refused. |
 | `SMARTUI_MCP_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr. |
 | `SMARTUI_MCP_INLINE_IMAGES` | `auto` | `auto` sends image crops inline to clients known to show them and file paths to the rest; `always` and `never` force one or the other. |

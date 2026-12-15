@@ -75,4 +75,4 @@ export class ApiError extends AppError {
 const MAYBE_APPLIED_HINT = 'The change may have been applied anyway. Read the current state before sending it again.';
 // SmartUI answers 403 to a valid key that lacks a project permission, or when the org has the feature turned off.
 const FORBIDDEN_HINT = 'The credentials work, but this user or organisation is not allowed to do this; the reason is in the message.';
-const AUTH_HINT = 'Check LT_USERNAME and LT_ACCESS_KEY in the MCP server config; the access key is under Profile > Access key in TestMu AI.';
+const AUTH_HINT = 'Run `smartui login` again, or check LT_USERNAME and LT_ACCESS_KEY in the MCP server config; the access key is under Profile > Access key in TestMu AI.';

@@ -47,8 +47,8 @@ export const checkSetup = defineTool({
     const node = process.versions.node;
     const supported = nodeSupported(node);
     const fix =
-      credentials === 'missing' ? 'Set LT_USERNAME and LT_ACCESS_KEY in the env block of this server in the MCP client config, then restart the client.' :
-      credentials === 'rejected' ? 'Check LT_USERNAME and LT_ACCESS_KEY in the MCP client config; the access key is under Profile > Access key in TestMu AI.' :
+      credentials === 'missing' ? 'Run `smartui login` in a terminal, or set LT_USERNAME and LT_ACCESS_KEY in the env block of this server in the MCP client config, then restart the client.' :
+      credentials === 'rejected' ? 'Run `smartui login` again, or check LT_USERNAME and LT_ACCESS_KEY in the MCP client config; the access key is under Profile > Access key in TestMu AI.' :
       credentials === 'not_allowed' ? 'The credentials work, but this user cannot read SmartUI projects; ask an admin of the organisation.' :
       credentials === 'unreachable' ? `Check the network connection to ${host}, then try again.` :
       credentials === 'error' ? 'SmartUI answered with an error; try again in a minute.' :
