@@ -20,6 +20,8 @@ export interface SetupInfo {
   environment: string;
   apiBaseUrl: string;
   username: string | null;
+  credentialSource: 'environment' | 'stored_login' | null;
+  storedLoginUsable: boolean;
   writes: string;
   version: string;
 }
