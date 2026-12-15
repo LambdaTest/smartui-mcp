@@ -14,7 +14,7 @@ You need:
 Claude Code:
 
 ```bash
-claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -- npx -y @lambdatest/smartui-mcp@0.2.0
+claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -- npx -y @lambdatest/smartui-mcp@0.2.1
 ```
 
 Other clients (`mcpServers` JSON):
@@ -24,7 +24,7 @@ Other clients (`mcpServers` JSON):
   "mcpServers": {
     "smartui": {
       "command": "npx",
-      "args": ["-y", "@lambdatest/smartui-mcp@0.2.0"],
+      "args": ["-y", "@lambdatest/smartui-mcp@0.2.1"],
       "env": { "LT_USERNAME": "<username>", "LT_ACCESS_KEY": "<access key>" }
     }
   }
@@ -83,7 +83,7 @@ What a change does and does not do, in every mode:
 To switch, set the variable in the `env` block of the server in your MCP client config and restart the client:
 
 ```bash
-claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -e SMARTUI_MCP_WRITES=auto -- npx -y @lambdatest/smartui-mcp@0.2.0
+claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -e SMARTUI_MCP_WRITES=auto -- npx -y @lambdatest/smartui-mcp@0.2.1
 ```
 
 ```json
