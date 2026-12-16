@@ -27,40 +27,102 @@ describe('DesSmartUIApi', () => {
     const { api, calls } = apiWith((url) =>
       url.pathname === '/des-smartui/3.0/project' ? json({ data: [{ projectId: 'p1', name: 'Checkout', projectToken: 'secret' }] }) : undefined,
     );
-    const projects = await api.listProjects('check');
+    const list = await api.listProjects('check');
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ Keyword: 'check', sortByLastUpdated: 'desc', limit: 1000, offset: 0 });
-    expect(projects).toEqual([expect.objectContaining({ id: 'p1', name: 'Checkout' })]);
-    expect(JSON.stringify(projects)).not.toContain('secret');
+    expect(list).toEqual({ projects: [expect.objectContaining({ id: 'p1', name: 'Checkout' })], complete: true, totalInAccount: null });
+    expect(JSON.stringify(list)).not.toContain('secret');
   });
 
-  it('asks SmartUI for the most recently updated projects and reads every page past its 1000-row cap', async () => {
-    const row = (i: number) => ({ projectId: `p${i}`, name: `n${i}`, updateTimestamp: i === 0 ? '0001-01-01T00:00:00Z' : `2026-12-16T10:00:${String(i % 60).padStart(2, '0')}Z` });
-    const all = Array.from({ length: 2464 }, (_, i) => row(i));
-    const { api, calls } = apiWith((url, init) => {
-      if (url.pathname !== '/des-smartui/3.0/project') return undefined;
-      const { limit, offset } = JSON.parse(String(init?.body)) as { limit: number; offset: number };
-      return json({ data: all.slice(offset, offset + limit), actualProjects: all.length });
-    });
-    const projects = await api.listProjects();
-    expect(calls.map((c) => JSON.parse(String(c.init?.body)))).toEqual([0, 1000, 2000].map((offset) => ({ sortByLastUpdated: 'desc', limit: 1000, offset })));
-    expect(projects).toHaveLength(2464);
-    expect(projects.map((p) => p.id)).toEqual(all.map((p) => p.projectId));
-    expect(projects[1]?.updatedAt).toBe('2026-12-16T10:00:01Z');
-    expect(projects[0]?.updatedAt).toBeNull();
-  });
+  describe('the project list walk', () => {
+    type Row = { projectId: string; updateTimestamp: string };
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 16, 0, minute)).toISOString().replace('.000', '');
+    // n projects, the first updated most recently, as DES sorts them.
+    const rows = (n: number, from = 0): Row[] => Array.from({ length: n }, (_, i) => ({ projectId: `p${from + i}`, updateTimestamp: at(100_000 - from - i) }));
+    // A DES that pages `all` as asked; reply can change the answer for one request, before() runs ahead of each.
+    function des(all: Row[], options: { counted?: (all: Row[]) => number; reply?: (offset: number, n: number) => Response | undefined; before?: (n: number) => void; clock?: { ms: number } } = {}) {
+      const offsets: number[] = [];
+      const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        const { offset, limit } = JSON.parse(String(init?.body)) as { offset: number; limit: number };
+        options.before?.(offsets.length);
+        offsets.push(offset);
+        const replaced = options.reply?.(offset, offsets.length - 1);
+        if (replaced) return replaced;
+        return json({ data: all.slice(offset, offset + limit), actualProjects: options.counted ? options.counted(all) : all.length });
+      });
+      const http = new HttpClient({ baseUrl: 'https://api.example.com', authorization: () => basicAuthorization('u', 'k'), fetchImpl, sleep: async () => {} });
+      const clock = options.clock;
+      return { api: new DesSmartUIApi(http, clock ? () => clock.ms : Date.now), offsets };
+    }
 
-  it('stops after a full last page when SmartUI says that was all, and keeps one copy of a project pushed onto the next page', async () => {
-    const page = (offset: number) => Array.from({ length: 1000 }, (_, i) => ({ projectId: `p${offset + i}` }));
-    const { api, calls } = apiWith((url, init) => {
-      if (url.pathname !== '/des-smartui/3.0/project') return undefined;
-      const { offset } = JSON.parse(String(init?.body)) as { offset: number };
-      // A project is updated while the list is read, which pushes p999 down to head the second page as well.
-      return json({ data: offset === 0 ? page(0) : [{ projectId: 'p999' }, ...page(1000).slice(1)], actualProjects: 2000 });
+    it('asks for the most recently updated projects, reads every page past the 1000-row cap, then the first again', async () => {
+      const all = rows(2464);
+      all[5] = { projectId: 'p5', updateTimestamp: '0001-01-01T00:00:00Z' };
+      const { api, offsets } = des(all);
+      const list = await api.listProjects();
+      expect(offsets).toEqual([0, 1000, 2000, 0]);
+      expect(list).toMatchObject({ complete: true, totalInAccount: 2464 });
+      expect(list.projects).toHaveLength(2464);
+      expect(list.projects[0]).toMatchObject({ id: 'p0', updatedAt: at(100_000) });
+      // A project with no date goes last.
+      expect(list.projects.at(-1)).toMatchObject({ id: 'p5', updatedAt: null });
     });
-    const projects = await api.listProjects();
-    expect(calls).toHaveLength(2);
-    expect(projects).toHaveLength(1999);
-    expect(new Set(projects.map((p) => p.id)).size).toBe(1999);
+
+    it('keeps a project updated during the walk, found by reading the first page again', async () => {
+      const all = rows(2000);
+      // After the first page is read, p1500 gets a build: it moves to the top and p0..p999 shift down one place.
+      const { api, offsets } = des(all, {
+        before: (n) => {
+          if (n !== 1) return;
+          const [moved] = all.splice(1500, 1);
+          all.unshift({ ...moved!, updateTimestamp: at(200_000) });
+        },
+      });
+      const list = await api.listProjects();
+      expect(offsets).toEqual([0, 1000, 0]);
+      expect(list.complete).toBe(true);
+      expect(list.projects).toHaveLength(2000);
+      expect(new Set(list.projects.map((p) => p.id)).size).toBe(2000);
+      expect(list.projects[0]).toMatchObject({ id: 'p1500', updatedAt: at(200_000) });
+    });
+
+    it('reads on when a failed count makes DES give the page length as the total', async () => {
+      const { api, offsets } = des(rows(1500), { counted: () => 1000 });
+      const list = await api.listProjects();
+      expect(offsets).toEqual([0, 1000, 0]);
+      expect(list).toMatchObject({ complete: true, totalInAccount: null });
+      expect(list.projects).toHaveLength(1500);
+    });
+
+    it('keeps the pages already read when a later one fails, and says the list is incomplete', async () => {
+      // The legacy path panics on an offset past the end, which drops the connection; a 500 or a timeout is the same here.
+      const { api } = des(rows(3000), { reply: (offset) => (offset === 2000 ? new Response('upstream connect error', { status: 502 }) : undefined) });
+      const list = await api.listProjects();
+      expect(list).toMatchObject({ complete: false, totalInAccount: 3000 });
+      expect(list.projects).toHaveLength(2000);
+    });
+
+    it('fails only when the first page fails', async () => {
+      const { api } = des(rows(10), { reply: () => new Response('down', { status: 500 }) });
+      await expect(api.listProjects()).rejects.toMatchObject({ status: 500 });
+    });
+
+    it('stops at the page cap and says the list is incomplete', async () => {
+      const { api, offsets } = des(rows(12_000));
+      const list = await api.listProjects();
+      expect(offsets).toEqual([...Array.from({ length: 10 }, (_, i) => i * 1000), 0]);
+      expect(list).toMatchObject({ complete: false, totalInAccount: 12_000 });
+      expect(list.projects).toHaveLength(10_000);
+    });
+
+    it('stops when the time budget runs out and says the list is incomplete', async () => {
+      const clock = { ms: 0 };
+      // Every page takes 15 s, so the budget of 40 s is gone after three of them.
+      const { api, offsets } = des(rows(5000), { clock, before: () => void (clock.ms += 15_000) });
+      const list = await api.listProjects();
+      expect(offsets).toEqual([0, 1000, 2000]);
+      expect(list).toMatchObject({ complete: false, totalInAccount: 5000 });
+      expect(list.projects).toHaveLength(3000);
+    });
   });
 
   it('takes the latest build from the newest-created list, not latestBuild=true', async () => {

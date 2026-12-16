@@ -169,7 +169,7 @@ describe('a call the client cancelled', () => {
     const other = c.api.listProjects();
     cancel.abort();
     await expect(cancelled).rejects.toMatchObject({ code: 'cancelled' });
-    expect(await other).toHaveLength(1);
+    expect((await other).projects).toHaveLength(1);
     expect(c.to(PROJECTS)).toBe(1);
   });
 

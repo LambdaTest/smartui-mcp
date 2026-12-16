@@ -1,9 +1,10 @@
 import type { ArtefactRead } from '../artefacts/artefact-store.js';
-import { API_PATH, PROJECT_LIST, REUSE } from '../constants/index.js';
+import { API_PATH, HTTP, PROJECT_LIST, REUSE } from '../constants/index.js';
 import type { z } from 'zod/v4';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
+import { byLastUpdate, updatedMs } from '../domain/projects.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
-import type { Box, Build, BuildIssues, BuildScreenshots, Project, ScreenshotNetworkErrors, ScreenshotStatus } from '../domain/types.js';
+import type { Box, Build, BuildIssues, BuildScreenshots, Project, ProjectList, ScreenshotNetworkErrors, ScreenshotStatus } from '../domain/types.js';
 import type { HttpClient } from '../http/http-client.js';
 import { cancelledIfAborted, detached, raceCancel } from '../mcp/cancellation.js';
 import { aiDiffDto, buildErrorsDto, buildIssuesDto, aiGroupActionDto, aiHiddenChangesDto, aiIgnoreRuleDto, aiIgnoreRulesDto, aiRuleDeletedDto, aiScreenshotChangesDto, aiSummaryDto, aiSummaryStatusDto, aiUndoDto, buildListDto, buildScreenshotsDto, comparisonDto, createdProjectDto, projectListDto, savedRegionsDto, testinfoDto } from './dto.js';
@@ -11,8 +12,8 @@ import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
 export interface SmartUIApi {
-  // Every project that matches, most recently updated first.
-  listProjects(search?: string): Promise<Project[]>;
+  // The projects that match, most recently updated first, and whether that is all of them.
+  listProjects(search?: string): Promise<ProjectList>;
   // Asks SmartUI now, never from a held answer, whether it accepts the credentials; throws as any other call would.
   verifyAccess(): Promise<void>;
   getLatestBuild(projectId: string): Promise<Build | null>;
@@ -247,7 +248,7 @@ export class DesSmartUIApi implements SmartUIApi {
   ) {}
 
   private readonly lists = new Map<string, { at: number; value: Promise<BuildScreenshots> }>();
-  private readonly projectLists = new Map<string, { at: number; value: Promise<Project[]> }>();
+  private readonly projectLists = new Map<string, { at: number; value: Promise<ProjectList> }>();
   private readonly layoutModes = new Map<string, { at: number; value: Promise<{ names: string[]; layout: string[]; complete: boolean }> }>();
   // Set when the project is created and never changed, so it is kept for the life of the process.
   private readonly gdpr = new Map<string, boolean>();
@@ -262,8 +263,8 @@ export class DesSmartUIApi implements SmartUIApi {
     parse(projectListDto, raw, API_PATH.PROJECTS);
   }
 
-  listProjects(search?: string): Promise<Project[]> {
-    const aborted = cancelledIfAborted<Project[]>();
+  listProjects(search?: string): Promise<ProjectList> {
+    const aborted = cancelledIfAborted<ProjectList>();
     if (aborted) return aborted;
     const key = search ?? '';
     const known = this.projectLists.get(key);
@@ -276,19 +277,58 @@ export class DesSmartUIApi implements SmartUIApi {
   }
 
   // Sorted by DES, not here: it sends at most one page, and only its own sort decides which projects are on it.
-  private async readProjectPages(search: string | undefined): Promise<Project[]> {
+  // Each page costs DES a latest-build lookup per project, but the full view is kept: latest_build_status needs it.
+  // Only the first page failing fails the list; a later one that fails, or the cap or time budget, leaves it incomplete.
+  private async readProjectPages(search: string | undefined): Promise<ProjectList> {
+    const deadline = this.now() + PROJECT_LIST.BUDGET_MS;
     const projects = new Map<string, Project>();
-    for (let page = 0; page < PROJECT_LIST.MAX_PAGES; page += 1) {
-      const body = { ...(search ? { Keyword: search } : {}), sortByLastUpdated: 'desc', limit: PROJECT_LIST.PAGE_SIZE, offset: page * PROJECT_LIST.PAGE_SIZE };
-      const dto = parse(projectListDto, await this.http.json('POST', API_PATH.PROJECTS, { body }), API_PATH.PROJECTS);
-      const rows = dto.data ?? [];
-      // A project updated between two reads moves to the top and pushes the rest down, so the last of one page can head
-      // the next as well; the first sighting is kept.
-      for (const row of rows) if (!projects.has(row.projectId)) projects.set(row.projectId, toProject(row));
-      const pageWasFull = rows.length >= PROJECT_LIST.PAGE_SIZE;
-      if (!pageWasFull || (dto.actualProjects != null && (page + 1) * PROJECT_LIST.PAGE_SIZE >= dto.actualProjects)) break;
+    const keep = (rows: Project[]) => {
+      for (const project of rows) {
+        const held = projects.get(project.id);
+        if (!held || updatedMs(project) > updatedMs(held)) projects.set(project.id, project);
+      }
+    };
+    const first = await this.readProjectPage(search, 0, HTTP.TIMEOUT_MS);
+    keep(first.projects);
+    // On a failed count DES answers with the page length instead, so a full first page counted at exactly one page
+    // says nothing about what is behind it.
+    const counted = first.projects.length >= PROJECT_LIST.PAGE_SIZE && first.counted === PROJECT_LIST.PAGE_SIZE ? null : first.counted;
+    let read = first.projects.length;
+    let pages = 1;
+    let complete = true;
+    const more = (rows: number) => rows >= PROJECT_LIST.PAGE_SIZE && !(counted !== null && counted > PROJECT_LIST.PAGE_SIZE && read >= counted);
+    let lastRows = first.projects.length;
+    while (more(lastRows)) {
+      const left = deadline - this.now();
+      if (pages >= PROJECT_LIST.MAX_PAGES || left <= 0) {
+        complete = false;
+        break;
+      }
+      const page = await this.readProjectPage(search, read, Math.min(HTTP.TIMEOUT_MS, left)).catch(() => null);
+      if (!page) {
+        complete = false;
+        break;
+      }
+      keep(page.projects);
+      read += page.projects.length;
+      lastRows = page.projects.length;
+      pages += 1;
     }
-    return [...projects.values()];
+    // A project updated or created during the walk moves to the top after the first page was read, and the rest
+    // shift down a place; reading the first page again finds it, and the shifted ones are merged by id.
+    if (pages > 1) {
+      const left = deadline - this.now();
+      const again = left > 0 ? await this.readProjectPage(search, 0, Math.min(HTTP.TIMEOUT_MS, left)).catch(() => null) : null;
+      if (again) keep(again.projects);
+      else complete = false;
+    }
+    return { projects: byLastUpdate([...projects.values()]), complete, totalInAccount: counted };
+  }
+
+  private async readProjectPage(search: string | undefined, offset: number, timeoutMs: number): Promise<{ projects: Project[]; counted: number | null }> {
+    const body = { ...(search ? { Keyword: search } : {}), sortByLastUpdated: 'desc', limit: PROJECT_LIST.PAGE_SIZE, offset };
+    const dto = parse(projectListDto, await this.http.json('POST', API_PATH.PROJECTS, { body, timeoutMs }), API_PATH.PROJECTS);
+    return { projects: (dto.data ?? []).map(toProject), counted: dto.actualProjects ?? null };
   }
 
   // DES's latestBuild=true means most recently updated and drops the number and date; the list is newest-created first.
@@ -424,7 +464,7 @@ export class DesSmartUIApi implements SmartUIApi {
       builds = parse(buildListDto, raw, API_PATH.BUILDS).data ?? [];
     } catch (error) {
       if (!(error instanceof ApiError && (error.status === 404 || error.status === 400))) return null;
-      const named = await this.listProjects(projectId).then((projects) => projects.find((project) => project.name === projectId)).catch(() => undefined);
+      const named = await this.listProjects(projectId).then((list) => list.projects.find((project) => project.name === projectId)).catch(() => undefined);
       if (named) return new InvalidInputError(`"${projectId}" is a project name, not a project_id.`, `Call again with project_id "${named.id}".`);
       return new NotFoundError(`Project "${projectId}" was not found.`, 'Find the project_id with smartui_list_projects.');
     }

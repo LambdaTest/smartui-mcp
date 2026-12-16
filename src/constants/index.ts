@@ -55,10 +55,12 @@ export const PAGE = {
 } as const;
 
 // DES returns at most 1000 projects per request whatever limit is asked for, so a larger account is read in pages.
-// The page cap bounds the work for a very large account; the list is then the most recently updated projects.
+// The page cap and the time budget bound the work for a very large account; the list is then the most recently
+// updated projects, marked incomplete.
 export const PROJECT_LIST = {
   PAGE_SIZE: 1000,
   MAX_PAGES: 10,
+  BUDGET_MS: 40_000,
 } as const;
 
 export const CACHE = {

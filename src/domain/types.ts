@@ -19,6 +19,15 @@ export interface Project {
   updatedAt: string | null;
 }
 
+export interface ProjectList {
+  // Most recently updated first.
+  projects: Project[];
+  // False when the list stopped early (page cap, time budget or a page that failed), so a project can be missing.
+  complete: boolean;
+  // How many projects match in the account, as SmartUI counts them; null when its count cannot be trusted.
+  totalInAccount: number | null;
+}
+
 export interface Build {
   id: string;
   number: number | null;

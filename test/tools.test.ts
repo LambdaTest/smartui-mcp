@@ -49,6 +49,28 @@ describe('smartui_list_projects', () => {
     expect(data(second).page).toEqual({ page: 2, limit: 2, total: 5, has_more: true });
     expect(data(last).page).toEqual({ page: 3, limit: 2, total: 5, has_more: false });
   });
+
+  it('says when SmartUI\'s list could only be read in part, and does not claim its last page is the end', async () => {
+    api.projects = Array.from({ length: 3 }, (_, i) => project(`p${i}`, `2026-12-0${i + 1}T00:00:00Z`));
+    api.projectsComplete = false;
+    api.projectsTotal = 2464;
+    const first = await registry.call('smartui_list_projects', { limit: 2 });
+    expect(data(first)).toMatchObject({ complete: false, total_in_account: 2464, page: { total: 3, has_more: true } });
+    expect(text(first)).toContain('Only part of the list could be read (3 of 2464 in the account)');
+    const last = await registry.call('smartui_list_projects', { limit: 2, page: 2 });
+    expect(data(last).page).toEqual({ page: 2, limit: 2, total: 3, has_more: null });
+  });
+
+  it('does not call a project id missing when the list it was looked for in is incomplete', async () => {
+    api.projects = [{ ...project('01M9B3YP3N2YP38Z849CJPDJG2', '2026-12-01T00:00:00Z'), name: 'checkout' }];
+    api.projectsComplete = false;
+    const missing = await registry.call('smartui_list_projects', { search: '01M9B3YP3N2YP38Z849CJPDJG9' });
+    expect(data(missing)).toMatchObject({ projects: [], complete: false });
+    expect(text(missing)).toContain('may still exist');
+    const found = await registry.call('smartui_list_projects', { search: '01M9B3YP3N2YP38Z849CJPDJG2' });
+    expect(data(found).complete).toBeUndefined();
+    expect(data(found).page.has_more).toBe(false);
+  });
 });
 
 describe('smartui_get_build', () => {
