@@ -14,7 +14,7 @@ You need:
 Claude Code:
 
 ```bash
-claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -- npx -y @lambdatest/smartui-mcp@0.2.0
+claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -- npx -y @lambdatest/smartui-mcp@0.2.1
 ```
 
 Other clients (`mcpServers` JSON):
@@ -24,7 +24,7 @@ Other clients (`mcpServers` JSON):
   "mcpServers": {
     "smartui": {
       "command": "npx",
-      "args": ["-y", "@lambdatest/smartui-mcp@0.2.0"],
+      "args": ["-y", "@lambdatest/smartui-mcp@0.2.1"],
       "env": { "LT_USERNAME": "<username>", "LT_ACCESS_KEY": "<access key>" }
     }
   }
@@ -37,7 +37,7 @@ Settings come only from the `env` block of the client config. The server reads n
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LT_USERNAME`, `LT_ACCESS_KEY` | none | Your TestMu AI credentials. Tools return a setup error until both are set. |
+| `LT_USERNAME`, `LT_ACCESS_KEY` | none | Your TestMu AI credentials. Unless both are set, production at the default API address reads the login that `smartui login` stores in `~/.testmuai/smartui/credentials.json`. Tools return a setup error until one of the two gives both. |
 | `SMARTUI_MCP_HOME` | `~/.smartui-mcp` | Folder for downloaded files and review state. An absolute path (a leading `~` is expanded) to a folder of its own; `/` and your home folder are refused. |
 | `SMARTUI_MCP_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr. |
 | `SMARTUI_MCP_INLINE_IMAGES` | `auto` | `auto` sends image crops inline to clients known to show them and file paths to the rest; `always` and `never` force one or the other. |
@@ -83,7 +83,7 @@ What a change does and does not do, in every mode:
 To switch, set the variable in the `env` block of the server in your MCP client config and restart the client:
 
 ```bash
-claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -e SMARTUI_MCP_WRITES=auto -- npx -y @lambdatest/smartui-mcp@0.2.0
+claude mcp add smartui -s user -e LT_USERNAME=<username> -e LT_ACCESS_KEY=<access key> -e SMARTUI_MCP_WRITES=auto -- npx -y @lambdatest/smartui-mcp@0.2.1
 ```
 
 ```json

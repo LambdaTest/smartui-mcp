@@ -74,7 +74,7 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
   const links = dashboardLinks(config.apiBaseUrl === API_BASE_URL[config.environment] ? DASHBOARD_BASE_URL[config.environment] : null);
   const registry = new ToolRegistry(
     overrides.tools ?? allTools,
-    { setup: { environment: config.environment, apiBaseUrl: config.apiBaseUrl, username: config.credentials?.username ?? null, writes: config.writes, version }, api, evidence, review, actions, history, files, links, log },
+    { setup: { environment: config.environment, apiBaseUrl: config.apiBaseUrl, username: config.credentials?.username ?? null, credentialSource: config.credentialSource, storedLoginUsable: config.storedLoginUsable, writes: config.writes, version }, api, evidence, review, actions, history, files, links, log },
     config.writes,
   );
   return { server: createMcpServer(registry, version, config.inlineImages, log, config.writes, { environment: config.environment, apiBaseUrl: config.apiBaseUrl }), registry, log };

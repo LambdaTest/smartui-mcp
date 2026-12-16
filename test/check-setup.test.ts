@@ -22,6 +22,16 @@ describe('smartui_check_setup', () => {
     expect(data(result)).toMatchObject({ credentials: 'missing' });
     expect(data(result).fix).toContain('LT_USERNAME and LT_ACCESS_KEY');
     expect(called).toBe(false);
+    ctx.context.setup.storedLoginUsable = false;
+    expect(data(await ctx.registry.call('smartui_check_setup', {})).fix).toContain('used only for production');
+  });
+
+  it('says where refused credentials came from and how to fix that source', async () => {
+    const ctx = testContext();
+    ctx.api.verifyAccess = async () => { throw new ApiError('Unauthorized', { status: 401, path: '/p' }); };
+    expect(data(await ctx.registry.call('smartui_check_setup', {}))).toMatchObject({ credentials: 'rejected', credentials_source: 'environment', fix: expect.stringContaining('take priority') });
+    ctx.context.setup.credentialSource = 'stored_login';
+    expect(data(await ctx.registry.call('smartui_check_setup', {})).fix).toContain('run it again');
   });
 
   it('tells refused credentials apart from a network failure', async () => {
