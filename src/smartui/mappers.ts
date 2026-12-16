@@ -14,6 +14,7 @@ export function toProject(dto: ProjectDto): Project {
     baselineStrategy: dto.baselineStrategy || null,
     buildCount: dto.total ?? null,
     latestBuildStatus: dto.recentBuildStatus?.status ?? null,
+    updatedAt: validTimestamp(dto.updateTimestamp),
   };
 }
 
@@ -110,7 +111,7 @@ export function toStatus(raw: string | null | undefined): ScreenshotStatus {
   return STATUS_MAP[(raw ?? '').trim().toLowerCase()] ?? 'other';
 }
 
-// The latest-build lookup returns Go's zero time when it has no date.
+// DES returns Go's zero time when it has no date.
 function validTimestamp(value: string | null | undefined): string | null {
   if (!value || value.startsWith('0001-01-01')) return null;
   return value;

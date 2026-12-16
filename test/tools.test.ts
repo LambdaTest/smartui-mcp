@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import type { Project } from '../src/domain/types.js';
 import type { ToolRegistry } from '../src/mcp/registry.js';
 import { data, testContext, text } from './helpers/context.js';
 import type { FakeSmartUIApi } from './helpers/fake-api.js';
@@ -12,15 +13,41 @@ beforeEach(() => {
 });
 
 describe('smartui_list_projects', () => {
+  const project = (id: string, updatedAt: string | null): Project => ({
+    id, name: `Checkout ${id}`, platform: 'web', type: null, category: null, baselineStrategy: 'single_baseline', buildCount: 1, latestBuildStatus: null, updatedAt,
+  });
+  const ids = (result: Awaited<ReturnType<ToolRegistry['call']>>) => data(result).projects.map((p: { project_id: string }) => p.project_id);
+
   it('pages the matching projects', async () => {
-    api.projects = Array.from({ length: 3 }, (_, i) => ({
-      id: `p${i}`, name: `Checkout ${i}`, platform: 'web', type: null, category: null, baselineStrategy: i === 3 ? 'git_branching' : 'single_baseline', buildCount: i, latestBuildStatus: null,
-    }));
+    api.projects = Array.from({ length: 3 }, (_, i) => project(`p${i}`, null));
     const result = await registry.call('smartui_list_projects', { search: 'checkout', limit: 2 });
     expect(result.isError).toBeUndefined();
     expect(data(result).projects).toHaveLength(2);
     expect(data(result).page).toEqual({ page: 1, limit: 2, total: 3, has_more: true });
     expect(text(result)).toContain('3 project(s) matching "checkout"');
+  });
+
+  it('lists the most recently updated first and shows when each was updated', async () => {
+    api.projects = [project('old', '2026-01-05T10:00:00Z'), project('newest', '2026-12-16T10:32:45Z'), project('middle', '2026-07-17T12:42:49Z')];
+    const result = await registry.call('smartui_list_projects', {});
+    expect(ids(result)).toEqual(['newest', 'middle', 'old']);
+    expect(data(result).projects[0]).toMatchObject({ project_id: 'newest', updated_at: '2026-12-16T10:32:45Z' });
+  });
+
+  it('puts projects with no update time last and keeps SmartUI\'s order among ties', async () => {
+    api.projects = [project('none-a', null), project('tie-a', '2026-12-01T00:00:00Z'), project('bad', 'not a date'), project('tie-b', '2026-12-01T00:00:00Z'), project('latest', '2026-12-02T00:00:00Z'), project('none-b', null)];
+    expect(ids(await registry.call('smartui_list_projects', {}))).toEqual(['latest', 'tie-a', 'tie-b', 'none-a', 'bad', 'none-b']);
+  });
+
+  it('sorts the whole list before cutting it into pages', async () => {
+    // SmartUI's order is by creation here, so a page cut before sorting would hold the wrong projects.
+    api.projects = Array.from({ length: 5 }, (_, i) => project(`p${i}`, `2026-12-0${i + 1}T00:00:00Z`));
+    const first = await registry.call('smartui_list_projects', { limit: 2 });
+    const second = await registry.call('smartui_list_projects', { limit: 2, page: 2 });
+    const last = await registry.call('smartui_list_projects', { limit: 2, page: 3 });
+    expect([ids(first), ids(second), ids(last)]).toEqual([['p4', 'p3'], ['p2', 'p1'], ['p0']]);
+    expect(data(second).page).toEqual({ page: 2, limit: 2, total: 5, has_more: true });
+    expect(data(last).page).toEqual({ page: 3, limit: 2, total: 5, has_more: false });
   });
 });
 

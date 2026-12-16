@@ -1,5 +1,5 @@
 import type { ArtefactRead } from '../artefacts/artefact-store.js';
-import { API_PATH, REUSE } from '../constants/index.js';
+import { API_PATH, PROJECT_LIST, REUSE } from '../constants/index.js';
 import type { z } from 'zod/v4';
 import { ApiError, AppError, ErrorCode, InvalidInputError, NotFoundError } from '../errors.js';
 import { toRegion, type AIDiff, type ScreenshotMapping } from '../domain/regions.js';
@@ -11,6 +11,7 @@ import { parse } from './parse.js';
 import { toBuild, toProject, toScreenshot, toStatus } from './mappers.js';
 
 export interface SmartUIApi {
+  // Every project that matches, most recently updated first.
   listProjects(search?: string): Promise<Project[]>;
   // Asks SmartUI now, never from a held answer, whether it accepts the credentials; throws as any other call would.
   verifyAccess(): Promise<void>;
@@ -268,12 +269,26 @@ export class DesSmartUIApi implements SmartUIApi {
     const known = this.projectLists.get(key);
     if (known && this.now() - known.at < REUSE.PROJECT_LIST_MS) return raceCancel(known.value);
     // Shared by every caller for this key, so run it detached from any one call's signal and race each caller against its own.
-    const value = detached(() =>
-      this.http.json('POST', API_PATH.PROJECTS, { body: search ? { Keyword: search } : {} }).then((raw) => (parse(projectListDto, raw, API_PATH.PROJECTS).data ?? []).map(toProject)),
-    );
+    const value = detached(() => this.readProjectPages(search));
     this.projectLists.set(key, { at: this.now(), value });
     value.catch(() => this.projectLists.delete(key));
     return raceCancel(value);
+  }
+
+  // Sorted by DES, not here: it sends at most one page, and only its own sort decides which projects are on it.
+  private async readProjectPages(search: string | undefined): Promise<Project[]> {
+    const projects = new Map<string, Project>();
+    for (let page = 0; page < PROJECT_LIST.MAX_PAGES; page += 1) {
+      const body = { ...(search ? { Keyword: search } : {}), sortByLastUpdated: 'desc', limit: PROJECT_LIST.PAGE_SIZE, offset: page * PROJECT_LIST.PAGE_SIZE };
+      const dto = parse(projectListDto, await this.http.json('POST', API_PATH.PROJECTS, { body }), API_PATH.PROJECTS);
+      const rows = dto.data ?? [];
+      // A project updated between two reads moves to the top and pushes the rest down, so the last of one page can head
+      // the next as well; the first sighting is kept.
+      for (const row of rows) if (!projects.has(row.projectId)) projects.set(row.projectId, toProject(row));
+      const pageWasFull = rows.length >= PROJECT_LIST.PAGE_SIZE;
+      if (!pageWasFull || (dto.actualProjects != null && (page + 1) * PROJECT_LIST.PAGE_SIZE >= dto.actualProjects)) break;
+    }
+    return [...projects.values()];
   }
 
   // DES's latestBuild=true means most recently updated and drops the number and date; the list is newest-created first.

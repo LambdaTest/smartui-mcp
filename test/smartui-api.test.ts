@@ -28,9 +28,39 @@ describe('DesSmartUIApi', () => {
       url.pathname === '/des-smartui/3.0/project' ? json({ data: [{ projectId: 'p1', name: 'Checkout', projectToken: 'secret' }] }) : undefined,
     );
     const projects = await api.listProjects('check');
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ Keyword: 'check' });
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ Keyword: 'check', sortByLastUpdated: 'desc', limit: 1000, offset: 0 });
     expect(projects).toEqual([expect.objectContaining({ id: 'p1', name: 'Checkout' })]);
     expect(JSON.stringify(projects)).not.toContain('secret');
+  });
+
+  it('asks SmartUI for the most recently updated projects and reads every page past its 1000-row cap', async () => {
+    const row = (i: number) => ({ projectId: `p${i}`, name: `n${i}`, updateTimestamp: i === 0 ? '0001-01-01T00:00:00Z' : `2026-12-16T10:00:${String(i % 60).padStart(2, '0')}Z` });
+    const all = Array.from({ length: 2464 }, (_, i) => row(i));
+    const { api, calls } = apiWith((url, init) => {
+      if (url.pathname !== '/des-smartui/3.0/project') return undefined;
+      const { limit, offset } = JSON.parse(String(init?.body)) as { limit: number; offset: number };
+      return json({ data: all.slice(offset, offset + limit), actualProjects: all.length });
+    });
+    const projects = await api.listProjects();
+    expect(calls.map((c) => JSON.parse(String(c.init?.body)))).toEqual([0, 1000, 2000].map((offset) => ({ sortByLastUpdated: 'desc', limit: 1000, offset })));
+    expect(projects).toHaveLength(2464);
+    expect(projects.map((p) => p.id)).toEqual(all.map((p) => p.projectId));
+    expect(projects[1]?.updatedAt).toBe('2026-12-16T10:00:01Z');
+    expect(projects[0]?.updatedAt).toBeNull();
+  });
+
+  it('stops after a full last page when SmartUI says that was all, and keeps one copy of a project pushed onto the next page', async () => {
+    const page = (offset: number) => Array.from({ length: 1000 }, (_, i) => ({ projectId: `p${offset + i}` }));
+    const { api, calls } = apiWith((url, init) => {
+      if (url.pathname !== '/des-smartui/3.0/project') return undefined;
+      const { offset } = JSON.parse(String(init?.body)) as { offset: number };
+      // A project is updated while the list is read, which pushes p999 down to head the second page as well.
+      return json({ data: offset === 0 ? page(0) : [{ projectId: 'p999' }, ...page(1000).slice(1)], actualProjects: 2000 });
+    });
+    const projects = await api.listProjects();
+    expect(calls).toHaveLength(2);
+    expect(projects).toHaveLength(1999);
+    expect(new Set(projects.map((p) => p.id)).size).toBe(1999);
   });
 
   it('takes the latest build from the newest-created list, not latestBuild=true', async () => {
