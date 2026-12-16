@@ -14,6 +14,8 @@ export const projectDto = z.object({
   baselineStrategy: str,
   total: num,
   recentBuildStatus: z.object({ status: str }).nullish(),
+  // Moved to now when a build of the project starts and when the project is renamed or its settings change.
+  updateTimestamp: str,
 });
 
 export const projectListDto = z.object({ data: z.array(projectDto).nullish(), total: num });

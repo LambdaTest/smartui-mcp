@@ -268,8 +268,9 @@ export class DesSmartUIApi implements SmartUIApi {
     const known = this.projectLists.get(key);
     if (known && this.now() - known.at < REUSE.PROJECT_LIST_MS) return raceCancel(known.value);
     // Shared by every caller for this key, so run it detached from any one call's signal and race each caller against its own.
+    // SmartUI sorts, as the dashboard asks it to, and answers with at most PROJECT_LIST_MAX projects.
     const value = detached(() =>
-      this.http.json('POST', API_PATH.PROJECTS, { body: search ? { Keyword: search } : {} }).then((raw) => (parse(projectListDto, raw, API_PATH.PROJECTS).data ?? []).map(toProject)),
+      this.http.json('POST', API_PATH.PROJECTS, { body: { ...(search ? { Keyword: search } : {}), sortByLastUpdated: 'desc' } }).then((raw) => (parse(projectListDto, raw, API_PATH.PROJECTS).data ?? []).map(toProject)),
     );
     this.projectLists.set(key, { at: this.now(), value });
     value.catch(() => this.projectLists.delete(key));

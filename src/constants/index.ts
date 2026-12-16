@@ -15,6 +15,9 @@ export const DASHBOARD_BASE_URL: Record<Environment, { standard: string; eu: str
   stage: { standard: 'https://stage-smartui.lambdatestinternal.com', eu: 'https://stage-eu-smartui.lambdatestinternal.com' },
 };
 
+// The most projects SmartUI's project list answers with in one request.
+export const PROJECT_LIST_MAX = 1000;
+
 export const API_PATH = {
   PROJECTS: '/des-smartui/3.0/project',
   BUILDS: '/des-smartui/3.0/build',

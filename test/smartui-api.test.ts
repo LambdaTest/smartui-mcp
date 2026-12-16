@@ -28,9 +28,25 @@ describe('DesSmartUIApi', () => {
       url.pathname === '/des-smartui/3.0/project' ? json({ data: [{ projectId: 'p1', name: 'Checkout', projectToken: 'secret' }] }) : undefined,
     );
     const projects = await api.listProjects('check');
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ Keyword: 'check' });
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ Keyword: 'check', sortByLastUpdated: 'desc' });
     expect(projects).toEqual([expect.objectContaining({ id: 'p1', name: 'Checkout' })]);
     expect(JSON.stringify(projects)).not.toContain('secret');
+  });
+
+  // TE-40509: SmartUI sorts the list by last update, as the dashboard asks it to; the package keeps its order.
+  it('asks SmartUI for the most recently updated projects first and keeps its order and dates', async () => {
+    const { api, calls } = apiWith((url) =>
+      url.pathname === '/des-smartui/3.0/project'
+        ? json({ data: [
+            { projectId: 'new', name: 'Updated today', updateTimestamp: '2026-12-16T10:32:45Z' },
+            { projectId: 'old', name: 'Updated last year', updateTimestamp: '2025-01-02T03:04:05Z' },
+            { projectId: 'none', name: 'No date', updateTimestamp: '0001-01-01T00:00:00Z' },
+          ] })
+        : undefined,
+    );
+    const projects = await api.listProjects();
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ sortByLastUpdated: 'desc' });
+    expect(projects.map((p) => [p.id, p.updatedAt])).toEqual([['new', '2026-12-16T10:32:45Z'], ['old', '2025-01-02T03:04:05Z'], ['none', null]]);
   });
 
   it('takes the latest build from the newest-created list, not latestBuild=true', async () => {
