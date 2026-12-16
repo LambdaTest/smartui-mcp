@@ -271,8 +271,13 @@ export class DesSmartUIApi implements SmartUIApi {
     if (known && this.now() - known.at < REUSE.PROJECT_LIST_MS) return raceCancel(known.value);
     // Shared by every caller for this key, so run it detached from any one call's signal and race each caller against its own.
     const value = detached(() => this.readProjectPages(search));
-    this.projectLists.set(key, { at: this.now(), value });
-    value.catch(() => this.projectLists.delete(key));
+    const entry = { at: this.now(), value };
+    this.projectLists.set(key, entry);
+    // Callers waiting now share an incomplete list, but the next call reads it again instead of reusing it.
+    const forget = () => {
+      if (this.projectLists.get(key) === entry) this.projectLists.delete(key);
+    };
+    value.then((list) => list.complete || forget(), forget);
     return raceCancel(value);
   }
 

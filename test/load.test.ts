@@ -100,6 +100,27 @@ describe('the project list', () => {
     await c.api.listProjects();
     expect(c.to(PROJECTS)).toBe(3);
   });
+
+  it('is read again on the next call when it came back incomplete, and reused once it is complete', async () => {
+    const full = Array.from({ length: 1000 }, (_, i) => ({ projectId: `p${i}` }));
+    let secondPageFails = true;
+    const c = client((url, init) => {
+      if (url.pathname !== PROJECTS) return undefined;
+      const { offset } = JSON.parse(String(init?.body)) as { offset: number };
+      if (offset === 0) return json({ data: full, actualProjects: 1500 });
+      return secondPageFails ? json({ message: 'down' }, 500) : json({ data: [{ projectId: 'p1000' }], actualProjects: 1500 });
+    });
+    expect((await c.api.listProjects()).complete).toBe(false);
+    const afterIncomplete = c.to(PROJECTS);
+    secondPageFails = false;
+    const list = await c.api.listProjects();
+    expect(c.to(PROJECTS)).toBeGreaterThan(afterIncomplete);
+    expect(list).toMatchObject({ complete: true });
+    expect(list.projects).toHaveLength(1001);
+    const afterComplete = c.to(PROJECTS);
+    await c.api.listProjects();
+    expect(c.to(PROJECTS)).toBe(afterComplete);
+  });
 });
 
 describe('retries', () => {
