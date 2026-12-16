@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ArtefactRead } from '../../src/artefacts/artefact-store.js';
 import type { ScreenshotMapping } from '../../src/domain/regions.js';
 import { toRegion } from '../../src/domain/regions.js';
-import type { Build, BuildIssues, BuildScreenshots, Project, ProjectList, Screenshot, ScreenshotNetworkErrors } from '../../src/domain/types.js';
+import type { Build, BuildIssues, BuildScreenshots, Project, Screenshot, ScreenshotNetworkErrors } from '../../src/domain/types.js';
 import type {
   AIDiffRequest,
   AIDiffResult,
@@ -51,12 +51,8 @@ export class FakeSmartUIApi implements SmartUIApi {
 
   async verifyAccess(): Promise<void> {}
 
-  // False to simulate a project list SmartUI could only partly give; totalInAccount is then what it counted.
-  projectsComplete = true;
-  projectsTotal: number | null = null;
-  async listProjects(search?: string): Promise<ProjectList> {
-    const projects = search ? this.projects.filter((p) => p.name.toLowerCase().includes(search.toLowerCase())) : this.projects;
-    return { projects, complete: this.projectsComplete, totalInAccount: this.projectsTotal };
+  async listProjects(search?: string): Promise<Project[]> {
+    return search ? this.projects.filter((p) => p.name.toLowerCase().includes(search.toLowerCase())) : this.projects;
   }
 
   async getLatestBuild(): Promise<Build | null> {

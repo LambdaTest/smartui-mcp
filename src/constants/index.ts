@@ -15,6 +15,9 @@ export const DASHBOARD_BASE_URL: Record<Environment, { standard: string; eu: str
   stage: { standard: 'https://stage-smartui.lambdatestinternal.com', eu: 'https://stage-eu-smartui.lambdatestinternal.com' },
 };
 
+// The most projects SmartUI's project list answers with in one request.
+export const PROJECT_LIST_MAX = 1000;
+
 export const API_PATH = {
   PROJECTS: '/des-smartui/3.0/project',
   BUILDS: '/des-smartui/3.0/build',
@@ -52,15 +55,6 @@ export const HTTP = {
 export const PAGE = {
   DEFAULT_LIMIT: 25,
   MAX_LIMIT: 100,
-} as const;
-
-// DES returns at most 1000 projects per request whatever limit is asked for, so a larger account is read in pages.
-// The page cap and the time budget bound the work for a very large account; the list is then the most recently
-// updated projects, marked incomplete.
-export const PROJECT_LIST = {
-  PAGE_SIZE: 1000,
-  MAX_PAGES: 10,
-  BUDGET_MS: 40_000,
 } as const;
 
 export const CACHE = {

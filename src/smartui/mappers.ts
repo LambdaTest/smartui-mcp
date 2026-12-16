@@ -111,7 +111,7 @@ export function toStatus(raw: string | null | undefined): ScreenshotStatus {
   return STATUS_MAP[(raw ?? '').trim().toLowerCase()] ?? 'other';
 }
 
-// DES returns Go's zero time when it has no date.
+// SmartUI returns Go's zero time when it has no date.
 function validTimestamp(value: string | null | undefined): string | null {
   if (!value || value.startsWith('0001-01-01')) return null;
   return value;

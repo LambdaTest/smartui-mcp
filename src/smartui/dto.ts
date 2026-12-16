@@ -13,13 +13,12 @@ export const projectDto = z.object({
   projectCategory: str,
   baselineStrategy: str,
   total: num,
+  recentBuildStatus: z.object({ status: str }).nullish(),
   // Moved to now when a build of the project starts and when the project is renamed or its settings change.
   updateTimestamp: str,
-  recentBuildStatus: z.object({ status: str }).nullish(),
 });
 
-// actualProjects counts every project that matches; data holds one page of them.
-export const projectListDto = z.object({ data: z.array(projectDto).nullish(), total: num, actualProjects: num });
+export const projectListDto = z.object({ data: z.array(projectDto).nullish(), total: num });
 
 export const buildDto = z.object({
   buildId: z.string(),

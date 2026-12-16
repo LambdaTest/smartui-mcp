@@ -15,17 +15,8 @@ export interface Project {
   baselineStrategy: string | null;
   buildCount: number | null;
   latestBuildStatus: string | null;
-  // When a build last started or the project was last changed, as SmartUI's "last updated"; null when not known.
+  // SmartUI's "last updated": when a build last started or the project last changed; null when not known.
   updatedAt: string | null;
-}
-
-export interface ProjectList {
-  // Most recently updated first.
-  projects: Project[];
-  // False when the list stopped early (page cap, time budget or a page that failed), so a project can be missing.
-  complete: boolean;
-  // How many projects match in the account, as SmartUI counts them; null when its count cannot be trusted.
-  totalInAccount: number | null;
 }
 
 export interface Build {

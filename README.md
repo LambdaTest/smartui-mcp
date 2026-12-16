@@ -100,7 +100,7 @@ What the package reads, sends and writes on your machine, and how to report a vu
 
 | Tool | What it does |
 | --- | --- |
-| `smartui_list_projects` | Projects in the account, most recently updated first, with each one's `updated_at`; optionally filtered by name or project id |
+| `smartui_list_projects` | Projects in the account, most recently updated first, with each one's `updated_at`; optionally filtered by name |
 | `smartui_get_build` | One build with screenshot counts per status (the latest when `build_id` is left out), or the most recent builds with `last` |
 | `smartui_list_screenshots` | Screenshots of a build, filtered by status, name, browser or viewport |
 | `smartui_get_diff_areas` | Where one screenshot differs from its baseline, as numbered areas |
