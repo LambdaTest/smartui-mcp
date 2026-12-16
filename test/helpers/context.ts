@@ -78,7 +78,8 @@ export function testContext(options: { budget?: Partial<EvidenceBudget>; maxGrou
   const actions = new ActionsService({
     api,
     evidence,
-    approver: () => 'qa-user',
+    // As the app sends it: SmartUI records the signed-in account only for approver 'user'.
+    approver: () => 'user',
     sleep: async (ms) => {
       sleeps.push(ms);
     },

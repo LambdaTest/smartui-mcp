@@ -67,7 +67,9 @@ export function createApp(config: Config, version: string, overrides: AppOverrid
     (report) => log.debug('local files pruned', { ...report, keptReviews: report.keptReviews.length }),
     (error: unknown) => log.warn('local file prune failed', { error: String(error) }),
   );
-  const actions = new ActionsService({ api, evidence, approver: () => requireCredentials(config).username });
+  // DES records approved_by from the signed-in account only when approver is 'user', as the dashboard sends it;
+  // the username left approved_by empty (operation/approve.go, 16 Dec 2026 audit).
+  const actions = new ActionsService({ api, evidence, approver: () => 'user' });
   const review = new ReviewService({ api, evidence, files, store: new FileReviewStore(path.join(envHome, 'reviews')), aiSummary: (projectId, buildId) => actions.aiSummaryView(projectId, buildId) });
   const history = new HistoryService({ api, evidence });
   // The dashboard's address is known for the two environments (EU or not); behind an overridden API address it is not.
