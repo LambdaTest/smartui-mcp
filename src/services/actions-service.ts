@@ -80,6 +80,7 @@ export type RegionTarget = { rect: Box } | { elementId: string };
 export interface ActionsServiceDeps {
   api: SmartUIApi;
   evidence: EvidenceService;
+  // The approver value sent with a decision: 'user', so SmartUI records the signed-in account.
   approver: () => string;
   sleep?: (ms: number) => Promise<void>;
   aiDiffPollMs?: number;
