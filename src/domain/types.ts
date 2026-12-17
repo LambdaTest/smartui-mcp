@@ -15,6 +15,8 @@ export interface Project {
   baselineStrategy: string | null;
   buildCount: number | null;
   latestBuildStatus: string | null;
+  // SmartUI's "last updated": when a build last started or the project last changed; null when not known.
+  updatedAt: string | null;
 }
 
 export interface Build {

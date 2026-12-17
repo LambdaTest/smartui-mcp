@@ -117,7 +117,7 @@ describe('the builds of a project', () => {
 describe('the projects of an account', () => {
   it('are found by project id as well as by name, and say their baseline strategy', async () => {
     const ctx = testContext();
-    const project = (id: string, name: string, baselineStrategy: string) => ({ id, name, platform: 'omni', type: null, category: 'omni', baselineStrategy, buildCount: 1, latestBuildStatus: null });
+    const project = (id: string, name: string, baselineStrategy: string) => ({ id, name, platform: 'omni', type: null, category: 'omni', baselineStrategy, buildCount: 1, latestBuildStatus: null, updatedAt: null });
     ctx.api.projects = [project(P, 'te27113', 'single_baseline'), project('01M9B3YP3N2YP38Z849CJPDJG2', 'te38581-mcp-created', 'git_branching')];
     const byId = await ctx.registry.call('smartui_list_projects', { search: '01M9B3YP3N2YP38Z849CJPDJG2' });
     expect(data(byId).projects).toMatchObject([{ project_id: '01M9B3YP3N2YP38Z849CJPDJG2', name: 'te38581-mcp-created', baseline_strategy: 'git_branching' }]);

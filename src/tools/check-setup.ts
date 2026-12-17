@@ -22,7 +22,8 @@ export const checkSetup = defineTool({
   name: 'smartui_check_setup',
   title: 'Check the SmartUI MCP setup',
   description:
-    'Check that this server is set up to work: whether LT_USERNAME and LT_ACCESS_KEY are set and accepted by SmartUI, ' +
+    'Check that this server is set up to work: whether its credentials are set, where they came from (LT_USERNAME and ' +
+    'LT_ACCESS_KEY, or the login stored by smartui login) and whether SmartUI accepts them, ' +
     'which environment and API host it uses, the write mode (SMARTUI_MCP_WRITES), the Node.js version and whether it ' +
     'is supported, and the server version. Call it when another tool fails with a setup or credential error, or when ' +
     'the user asks whether SmartUI MCP is connected. Read-only.',
@@ -47,8 +48,12 @@ export const checkSetup = defineTool({
     const node = process.versions.node;
     const supported = nodeSupported(node);
     const fix =
-      credentials === 'missing' ? 'Set LT_USERNAME and LT_ACCESS_KEY in the env block of this server in the MCP client config, then restart the client.' :
-      credentials === 'rejected' ? 'Check LT_USERNAME and LT_ACCESS_KEY in the MCP client config; the access key is under Profile > Access key in TestMu AI.' :
+      credentials === 'missing' ? (setup.storedLoginUsable
+        ? 'Run `smartui login` in a terminal, or set LT_USERNAME and LT_ACCESS_KEY in the env block of this server in the MCP client config, then restart the client.'
+        : 'Set LT_USERNAME and LT_ACCESS_KEY in the env block of this server in the MCP client config, then restart the client. The login stored by `smartui login` is used only for production at the default API address.') :
+      credentials === 'rejected' ? (setup.credentialSource === 'stored_login'
+        ? 'These came from the login stored by `smartui login`: run it again with a current access key (Profile > Access key in TestMu AI), then restart the client.'
+        : 'These came from LT_USERNAME and LT_ACCESS_KEY, which take priority over `smartui login`: fix them in the env block of this server in the MCP client config (the access key is under Profile > Access key in TestMu AI), then restart the client.') :
       credentials === 'not_allowed' ? 'The credentials work, but this user cannot read SmartUI projects; ask an admin of the organisation.' :
       credentials === 'unreachable' ? `Check the network connection to ${host}, then try again.` :
       credentials === 'error' ? 'SmartUI answered with an error; try again in a minute.' :
@@ -60,6 +65,7 @@ export const checkSetup = defineTool({
       data: {
         credentials,
         ...(setup.username ? { username: setup.username } : {}),
+        ...(setup.credentialSource ? { credentials_source: setup.credentialSource } : {}),
         ...(problem ? { problem } : {}),
         environment: setup.environment,
         api_host: host,

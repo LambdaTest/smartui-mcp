@@ -16,6 +16,7 @@ export function presentProject(project: Project) {
     baseline_strategy: project.baselineStrategy,
     build_count: project.buildCount,
     latest_build_status: project.latestBuildStatus,
+    updated_at: project.updatedAt,
   };
 }
 

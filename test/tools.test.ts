@@ -14,13 +14,25 @@ beforeEach(() => {
 describe('smartui_list_projects', () => {
   it('pages the matching projects', async () => {
     api.projects = Array.from({ length: 3 }, (_, i) => ({
-      id: `p${i}`, name: `Checkout ${i}`, platform: 'web', type: null, category: null, baselineStrategy: i === 3 ? 'git_branching' : 'single_baseline', buildCount: i, latestBuildStatus: null,
+      id: `p${i}`, name: `Checkout ${i}`, platform: 'web', type: null, category: null, baselineStrategy: i === 3 ? 'git_branching' : 'single_baseline', buildCount: i, latestBuildStatus: null, updatedAt: null,
     }));
     const result = await registry.call('smartui_list_projects', { search: 'checkout', limit: 2 });
     expect(result.isError).toBeUndefined();
     expect(data(result).projects).toHaveLength(2);
     expect(data(result).page).toEqual({ page: 1, limit: 2, total: 3, has_more: true });
     expect(text(result)).toContain('3 project(s) matching "checkout"');
+  });
+
+  it('shows updated_at and says when SmartUI returned its maximum of projects', async () => {
+    api.projects = Array.from({ length: 1000 }, (_, i) => ({
+      id: `p${i}`, name: `Project ${i}`, platform: 'web', type: null, category: null, baselineStrategy: null, buildCount: 1, latestBuildStatus: null,
+      updatedAt: i === 0 ? '2026-12-16T10:32:45Z' : null,
+    }));
+    const result = await registry.call('smartui_list_projects', {});
+    expect(result.isError).toBeFalsy();
+    const text = result.content.map((c) => ('text' in c ? c.text : '')).join('\n');
+    expect(text).toContain('maximum of 1000');
+    expect(text).toContain('"updated_at":"2026-12-16T10:32:45Z"');
   });
 });
 
